@@ -25,7 +25,7 @@ public struct ReefScene: Plate {
         )
     }
 
-    public var glowStrength: Float { 0.15 }
+    public var glowStrength: Float { 0.24 }
 
     // MARK: - Palette
 
@@ -98,13 +98,6 @@ public struct ReefScene: Plate {
         return glyphs[i]
     }
 
-    /// Hard tone plateaus: clean engraved bands instead of a noisy gradient.
-    @inline(__always)
-    private func banded(_ d: Double, _ step: Double) -> Double {
-        let q = (d / step).rounded(.down)
-        return max(step * 0.55, q * step)
-    }
-
     private func put(_ canvas: inout GlyphCanvas, _ c: Int, _ r: Int, _ d: Double, _ ink: Ink, _ glyphs: [UInt8]) {
         guard d > 0.02 else { return }
         canvas.put(x: c, y: r, glyph: level(d, glyphs), ink: ink, density: Float(max(0.05, min(1, d))))
@@ -123,7 +116,7 @@ public struct ReefScene: Plate {
         // One crossing every half period; the fish slows and turns at the edges.
         let period = 96.0
         let ang = 2 * Double.pi * time / period
-        let worldX = 0.5 * aspect + 0.265 * aspect * sin(ang)
+        let worldX = 0.5 * aspect + 0.245 * aspect * sin(ang)
         let facing = tanh(cos(ang) * 5.5)          // quick, smooth mirror at the turn
         let turn = 1 - abs(facing)                 // 0 cruising, 1 mid-turn
         let bulge = 1.0 + 0.22 * turn
@@ -133,19 +126,36 @@ public struct ReefScene: Plate {
         let cx = worldX / aspect * Double(cols)
         let cy = (0.470 + bob + drift) * Double(rows)
 
-        // body: nose to peduncle, about 2.2 : 1 on screen
-        let bodyLen = 0.300 * Double(cols)          // cells
+        // body: nose to peduncle, a hero two fifths of the frame across
+        let bodyLen = 0.400 * Double(cols)          // cells
         let a = bodyLen / 2.0                       // half body length, cells
-        var b = bodyLen * cellAspect / 4.40         // half body height, cells
-        let bMax = 0.140 * Double(rows)
+        var b = bodyLen * cellAspect / 4.40         // half body height, 2.2 : 1
+        let bMax = 0.170 * Double(rows)             // height cap for ultrawide frames
         if b > bMax { b = bMax }
         guard a > 3.0, b > 1.0 else { return }
 
-        let c0 = max(0, Int(cx - 1.50 * a))
-        let c1 = min(cols - 1, Int(cx + 1.05 * a) + 1)
+        let c0 = max(0, Int(cx - 1.56 * a))
+        let c1 = min(cols - 1, Int(cx + 1.56 * a) + 1)
         let r0 = max(0, Int(cy - 1.50 * b * bulge))
         let r1 = min(rows - 1, Int(cy + 1.45 * b * bulge) + 1)
         guard c0 <= c1, r0 <= r1 else { return }
+
+        // Solid body tones, light to heavy. Never a dot inside the silhouette.
+        let plus = canvas.glyphIndex(of: "+")
+        let star = canvas.glyphIndex(of: "*")
+        let hash = canvas.glyphIndex(of: "#")
+        let pct = canvas.glyphIndex(of: "%")
+        let atSign = canvas.glyphIndex(of: "@")
+
+        @inline(__always) func tone(_ w: Double) -> UInt8 {
+            let i = Int(max(0, min(1, w)) * 3 + 0.5)
+            switch i {
+            case 0: return plus
+            case 1: return star
+            case 2: return hash
+            default: return pct
+            }
+        }
 
         let wPhase = time * 1.85
         let flutter = sin(time * 2.35 + 0.7) * 0.24
@@ -194,14 +204,20 @@ public struct ReefScene: Plate {
                 let p2 = pu * pu + pv * pv
                 if p2 <= 1.0 && abs(v) < 1.6 {
                     let rad = p2.squareRoot()
-                    var d = 0.50
+                    var glyph = star
+                    var d = 0.80
                     var ink = Self.finInk.mix(Self.orange, 0.22)
-                    if (u * 30).truncatingRemainder(dividingBy: 1) < 0.32 { d = 0.30 }
+                    if (u * 30).truncatingRemainder(dividingBy: 1) < 0.32 {
+                        glyph = plus
+                        d = 0.72
+                        ink = Self.finDark.mix(Self.finInk, 0.35)
+                    }
                     if rad > 0.80 {
                         ink = Self.finEdge
-                        d = 0.10
+                        glyph = plus
+                        d = 0.62
                     }
-                    put(&canvas, c, r, d, ink, glyphs)
+                    canvas.put(x: c, y: r, glyph: glyph, ink: ink, density: Float(d))
                     continue
                 }
 
@@ -210,11 +226,10 @@ public struct ReefScene: Plate {
                 if hh > 0.001 && abs(v) <= hh {
                     let e = (hh - abs(v)) / hh                 // 0 rim, 1 centre
                     let q = v / hh                             // -1 belly, +1 back
-                    // light from above: bright back, dark belly, dark rim
-                    let rim = smoothstep(0.0, 0.50, e)
-                    var tone = smoothstep(-1.0, 0.92, q)
-                    tone = 0.02 + tone * (0.14 + 0.86 * rim)
-                    tone += 0.08 * smoothstep(0.20, 0.50, q) * smoothstep(0.90, 0.60, q) * rim
+                    // light from above: bright back, mid flank, darker orange low.
+                    // The whole body stays solid; only its tone changes.
+                    var lit = 0.30 + 0.70 * smoothstep(-0.94, 0.92, q)
+                    lit *= 0.82 + 0.18 * smoothstep(0.0, 0.40, e)
 
                     var bandKind = 0
                     if abs(u - bandOne) < bandOneW {
@@ -230,16 +245,26 @@ public struct ReefScene: Plate {
                     }
 
                     var ink: Ink
+                    var glyph: UInt8
                     var d: Double
                     if bandKind == 1 {
-                        ink = Self.band.mix(Self.bandShade, Float((1 - tone) * 0.55))
-                        d = 0.86 + 0.14 * tone
+                        ink = Self.band.mix(Self.bandShade, Float(0.52 * smoothstep(0.80, 0.22, lit)))
+                        glyph = tone(0.62 + 0.42 * lit)
+                        d = 0.90 + 0.10 * lit
                     } else if bandKind == 2 {
-                        ink = Self.bandEdge
-                        d = 0.10
+                        ink = Self.bandEdge.mix(Self.orangeDark, 0.28)
+                        glyph = plus
+                        d = 0.70
+                    } else if v < 0 && (hh + v) * (b * bulge) < 1.0 {
+                        // thin dark rim, one cell deep, along the belly
+                        ink = Self.orangeDeep.mix(Self.orangeDark, 0.55)
+                        glyph = plus
+                        d = 0.84
                     } else {
-                        ink = Self.orangeDeep.mix(Self.orangeLit, Float(tone))
-                        d = 0.08 + 0.80 * tone
+                        ink = Self.orangeDeep.mix(Self.orange, Float(smoothstep(0.24, 0.62, lit)))
+                        ink = ink.mix(Self.orangeLit, Float(smoothstep(0.62, 0.95, lit)))
+                        glyph = tone((lit - 0.20) * 1.05)
+                        d = 0.86 + 0.14 * lit
                     }
 
                     // gill curve
@@ -247,8 +272,8 @@ public struct ReefScene: Plate {
                     let gv = (v - 0.02) / 1.10
                     let gg = gu * gu + gv * gv
                     if u < 0.42 && u > 0.18 && gg > 0.90 && gg < 1.05 && bandKind == 0 {
-                        ink = Self.orangeDark
-                        d *= 0.55
+                        ink = Self.orangeDark.mix(ink, 0.30)
+                        glyph = plus
                     }
 
                     // eye: dark ring, black pupil, one bright spark
@@ -260,26 +285,26 @@ public struct ReefScene: Plate {
                         let hv = (v - 0.185) / 0.105
                         if hu * hu + hv * hv <= 1.0 {
                             ink = Self.eyeSpark
+                            glyph = atSign
                             d = 1.0
                         } else if e2 < 0.40 {
                             ink = Self.pupil
-                            d = 0.95
+                            glyph = atSign
+                            d = 0.96
                         } else {
                             ink = Self.eyeRing
-                            d = 0.42
+                            glyph = hash
+                            d = 0.88
                         }
                     }
 
                     // mouth
                     if u > 0.955 && abs(v + 0.02) < 0.09, bandKind == 0 {
-                        ink = Self.orangeDark
-                        d *= 0.5
+                        ink = Self.orangeDark.mix(ink, 0.55)
+                        glyph = plus
                     }
 
-                    if e2 > 1.0 {
-                        d = banded(d, 0.115)
-                    }
-                    put(&canvas, c, r, d, ink, glyphs)
+                    canvas.put(x: c, y: r, glyph: glyph, ink: ink, density: Float(max(0.05, min(1, d))))
                     continue
                 }
 
@@ -293,17 +318,20 @@ public struct ReefScene: Plate {
                         // rays fan out from the peduncle
                         let ang2 = atan2(v, (u + 1.10) * 0.80)
                         let ray = sin(ang2 * 10.0)
-                        var d = 0.52
+                        var glyph = star
+                        var d = 0.78
                         var ink = Self.finInk
                         if ray > 0.50 {
-                            d = 0.26
+                            glyph = plus
+                            d = 0.68
                             ink = Self.finDark
                         }
                         if rad > 0.74 {
                             ink = Self.finEdge
-                            d = 0.10
+                            glyph = plus
+                            d = 0.58
                         }
-                        put(&canvas, c, r, d, ink, glyphs)
+                        canvas.put(x: c, y: r, glyph: glyph, ink: ink, density: Float(d))
                         continue
                     }
                 }
@@ -330,14 +358,20 @@ public struct ReefScene: Plate {
                 guard av <= hh + finHeight else { continue }
 
                 let outer = (av - hh) / max(0.02, finHeight)     // 0 at body, 1 at the edge
-                var d = 0.46
+                var glyph = star
+                var d = 0.74
                 var ink = lower ? Self.finDark : Self.finInk
-                if sin(u * 17 + 1.1) > 0.55 { d = 0.24 }
+                if sin(u * 17 + 1.1) > 0.45 {
+                    ink = ink.mix(Self.finEdge, 0.45)
+                    glyph = plus
+                    d = 0.64
+                }
                 if outer > 0.78 {
                     ink = Self.finEdge
-                    d = 0.10
+                    glyph = plus
+                    d = 0.56
                 }
-                put(&canvas, c, r, d, ink, glyphs)
+                canvas.put(x: c, y: r, glyph: glyph, ink: ink, density: Float(d))
             }
         }
     }
@@ -483,33 +517,80 @@ public struct ReefScene: Plate {
     // MARK: - Reef bed
 
     private func bedHeight(_ wx: Double, _ aspect: Double) -> Double {
-        let n = sin(wx * 3.1 + 0.7) * 0.014 + sin(wx * 7.3 + 2.1) * 0.007
-        return 0.800 + n
+        // long shallow swells: the crown rises and dips across the frame
+        let swell = sin(wx * 2.35 + 0.55) * 0.026 + sin(wx * 4.90 + 2.10) * 0.012
+        let ripple = sin(wx * 12.7 + 0.90) * 0.004 + sin(wx * 26.0 + 3.30) * 0.002
+        return 0.790 + swell + ripple
     }
 
     private func drawBed(time: Double, canvas: inout GlyphCanvas, glyphs: [UInt8], dim: Ink) {
         let cols = canvas.cols
         let rows = canvas.rows
         let aspect = canvas.worldAspect
+
+        let dot = canvas.glyphIndex(of: ".")
+        let colon = canvas.glyphIndex(of: ":")
+        let semi = canvas.glyphIndex(of: ";")
+        let shell = canvas.glyphIndex(of: "o")
+        let pebble = canvas.glyphIndex(of: "*")
+
         for c in 0..<cols {
             let wx = (Double(c) + 0.5) / Double(cols) * aspect
             let top = bedHeight(wx, aspect)
             let r0 = max(0, Int(top * Double(rows)))
+            guard r0 < rows else { continue }
             for r in r0..<rows {
                 let wy = (Double(r) + 0.5) / Double(rows)
-                let into = smoothstep(0.0, 0.10, wy - top)
-                let n = hash2(c, r, seed &+ 5)
-                // a dark sand mass with a faint stipple
-                var d = 0.04 + 0.09 * into
-                if n > 0.66 { d += 0.05 * into }
-                let ink = Self.bedInk.mix(dim, Float(0.40 - 0.20 * into))
-                if into < 0.24 {
-                    // faint lip along the crown of the bed
-                    let lip = 1 - into / 0.24
-                    put(&canvas, c, r, d + 0.07 * lip, ink.mix(Self.beamInk, Float(0.20 * lip)), glyphs)
-                } else {
-                    put(&canvas, c, r, d, ink, glyphs)
+                let below = wy - top                        // how far into the sand
+                // crest: a soft lit line riding the swell of the crown
+                if below < 0.024 {
+                    let lip = 1 - below / 0.024
+                    let ink = Self.bedInk.mix(Self.beamInk, Float(0.16 + 0.22 * lip))
+                    canvas.put(
+                        x: c, y: r, glyph: lip > 0.55 ? colon : semi, ink: ink,
+                        density: Float(0.15 + 0.10 * lip)
+                    )
+                    continue
                 }
+                // drifts of shade over a fine grain, so the sand is not a dotted grid
+                let drift = sin(wx * 7.5 + 1.7 + sin(wy * 17.0) * 0.9) * sin(wy * 21.0 - 0.5)
+                let grain = hash2(c, r, seed &+ 5)
+                let stratum = min(3.0, (below / 0.030).rounded(.down))
+                var ink: Ink
+                var d: Double
+                var glyph: UInt8
+                if drift > 0.30 {
+                    // a pale drift of finer sand
+                    ink = Self.bedInk.mix(dim, Float(0.34 + 0.02 * stratum))
+                    glyph = grain > 0.72 ? semi : colon
+                    d = 0.100 + 0.030 * stratum
+                } else if drift < -0.30 {
+                    // a darker patch, mostly bare bed
+                    ink = Self.bedInk.mix(dim, Float(0.20 + 0.02 * stratum))
+                    glyph = grain > 0.90 ? colon : dot
+                    d = 0.045 + 0.012 * stratum
+                } else {
+                    ink = Self.bedInk.mix(dim, Float(0.27 + 0.02 * stratum))
+                    glyph = grain > 0.55 ? semi : colon
+                    d = 0.075 + 0.020 * stratum
+                }
+
+                // shells and pebbles, picked per cell so they never line up in rows
+                let pick = hash2(c &* 7 &+ 3, r &* 5 &+ 11, seed &+ 61)
+                if pick > 0.985 {
+                    glyph = shell
+                    ink = Self.tentacleTip.mix(dim, 0.62)
+                    d = 0.30
+                } else if pick < 0.020 {
+                    glyph = pebble
+                    ink = Self.beamInk.mix(dim, 0.55)
+                    d = 0.26
+                } else if below < 0.050 && pick > 0.86 {
+                    // loose grains just under the crest
+                    glyph = dot
+                    d *= 0.65
+                }
+                canvas.put(x: c, y: r, glyph: glyph, ink: ink, density: Float(max(0.05, min(1, d))))
             }
         }
     }
