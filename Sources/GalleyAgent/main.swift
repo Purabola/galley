@@ -295,6 +295,17 @@ final class AgentDelegate: NSObject, NSApplicationDelegate {
 
         // Screen saver.
         let distributed = DistributedNotificationCenter.default()
+
+        // Settings changed in the app (detail, glow, motion, scene).
+        distributed.addObserver(forName: LiveSettings.changedNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            let fresh = LiveSettings.load()
+            guard fresh != self.settings else { return }
+            self.settings = fresh
+            for view in self.views { view.apply(settings: fresh) }
+            self.updateFrameRate()
+            self.rebuildMenu()
+        }
         distributed.addObserver(forName: .init("com.apple.screensaver.didstart"), object: nil, queue: .main) { [weak self] _ in
             self?.saverRunning = true
             self?.refreshPauseState()

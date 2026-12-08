@@ -18,7 +18,7 @@ public struct LiveSettings: Codable, Equatable {
     public init(
         sceneID: String = "reef",
         rampName: String = "Engraving",
-        cellPoints: Double = 12,
+        cellPoints: Double = 10,
         glow: Double = 1.0,
         speed: Double = 1.0,
         showCaption: Bool = false,
@@ -51,12 +51,21 @@ public struct LiveSettings: Codable, Equatable {
         wallpaperFPS = try c.decodeIfPresent(Double.self, forKey: .wallpaperFPS) ?? defaults.wallpaperFPS
     }
 
+    /// Glyph cell heights the app offers. Smaller cells mean a denser grid
+    /// and finer detail; the scenes are drawn for any grid size.
+    public static let cellRange: ClosedRange<Double> = 6...20
+
+    /// Posted by the app after it saves settings, so a running wallpaper
+    /// agent picks the change up at once. (The saver re-reads the file itself.)
+    public static let changedNotification = Notification.Name("com.purab.galley.settingsChanged")
+
     public static func load() -> LiveSettings {
         guard
             let url = SettingsStore.url,
             let data = try? Data(contentsOf: url),
-            let s = try? JSONDecoder().decode(LiveSettings.self, from: data)
+            var s = try? JSONDecoder().decode(LiveSettings.self, from: data)
         else { return LiveSettings() }
+        s.cellPoints = min(max(s.cellPoints, cellRange.lowerBound), cellRange.upperBound)
         return s
     }
 

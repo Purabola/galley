@@ -111,7 +111,13 @@ func mono(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
 
 final class GalleyModel: ObservableObject {
     @Published var settings: LiveSettings {
-        didSet { settings.save() }
+        didSet {
+            guard settings != oldValue else { return }
+            settings.save()
+            DistributedNotificationCenter.default().postNotificationName(
+                LiveSettings.changedNotification, object: nil, userInfo: nil, deliverImmediately: true
+            )
+        }
     }
     @Published var hoveredScene: String?
 
@@ -309,6 +315,15 @@ struct StatusBar: View {
 struct Inspector: View {
     @ObservedObject var model: GalleyModel
 
+    /// The slider runs fine-to-the-right, the opposite of cell height.
+    private var detailBinding: Binding<Double> {
+        let r = LiveSettings.cellRange
+        return Binding(
+            get: { r.upperBound + r.lowerBound - model.settings.cellPoints },
+            set: { model.settings.cellPoints = r.upperBound + r.lowerBound - $0 }
+        )
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
@@ -322,9 +337,16 @@ struct Inspector: View {
                     .pickerStyle(.segmented)
                     .labelsHidden()
                 }
-                FieldRow("Cell height", value: "\(Int(model.settings.cellPoints)) pt") {
-                    Slider(value: $model.settings.cellPoints, in: 8...22, step: 1)
-                        .tint(Ink.amber)
+                FieldRow("Detail", value: "\(Int(model.settings.cellPoints)) pt glyphs") {
+                    // Right = finer: smaller glyph cells, so more of them fit.
+                    Slider(value: detailBinding, in: LiveSettings.cellRange, step: 1) {
+                        EmptyView()
+                    } minimumValueLabel: {
+                        Text("Coarse").font(mono(9)).foregroundStyle(Ink.muted)
+                    } maximumValueLabel: {
+                        Text("Fine").font(mono(9)).foregroundStyle(Ink.muted)
+                    }
+                    .tint(Ink.amber)
                 }
 
                 SectionHead("LIGHT")
