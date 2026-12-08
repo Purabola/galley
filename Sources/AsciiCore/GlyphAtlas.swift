@@ -102,16 +102,11 @@ public final class GlyphAtlas {
         }
         let bytes = data.bindMemory(to: UInt8.self, capacity: width * height)
 
-        // CGContext rows run bottom-up. Flip so row 0 is the top.
-        var out = [UInt8](repeating: 0, count: width * height)
-        for y in 0..<height {
-            let src = (height - 1 - y) * width
-            let dst = y * width
-            for x in 0..<width {
-                out[dst + x] = bytes[src + x]
-            }
-        }
-        self.mask = out
+        // Only the CG drawing coordinates are bottom-left; the backing store is
+        // already row-major with row 0 at the top of the image, which is the
+        // order both renderers read. Reversing the rows here would store the
+        // mask bottom-up and turn every glyph upside down.
+        self.mask = Array(UnsafeBufferPointer(start: bytes, count: width * height))
     }
 
     /// Mask value for a glyph index (1-based) at a cell-local pixel.

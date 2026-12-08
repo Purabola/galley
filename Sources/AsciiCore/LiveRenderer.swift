@@ -403,7 +403,7 @@ public final class LiveRenderer {
             if (gi > 0) {
                 int2 local = int2(floor(frag - u.target.zw)) - ci * int2(int(u.grid.x), int(u.grid.y));
                 if (local.x >= 0 && local.x < int(u.grid.x) && local.y >= 0 && local.y < int(u.grid.y)) {
-                    float a = atlas.read(uint2(gi * int(u.grid.x) + local.x, local.y)).r;
+                    float a = atlas.read(uint2((gi - 1) * int(u.grid.x) + local.x, local.y)).r;
                     col = mix(col, c.rgb, a);
                 }
             }
