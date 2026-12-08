@@ -66,7 +66,14 @@ public struct RooftopScene: Plate {
     private static let neonTeal = Ink(0x54F0CE)
     private static let beacon = Ink(0xF05A48)
 
-    private static let towerBody = Ink(0x030406)
+    /// The tower stays a dark mass, but always a clear step above the sky
+    /// behind it, so the silhouette reads; the city rim-lights its right side.
+    private static let towerBody = Ink(0x1C2636)
+    private static let towerBodyLow = Ink(0x141C28)
+    private static let towerStaveInk = Ink(0x2B3748)
+    private static let towerHoop = Ink(0x5D6A7E)
+    private static let towerLegInk = Ink(0x232D3C)
+    private static let towerCool = Ink(0x8092A8)
     private static let towerRim = Ink(0xC79A66)
     private static let towerRimDim = Ink(0x6B533B)
 
@@ -83,10 +90,9 @@ public struct RooftopScene: Plate {
     private static let rainNearInk = Ink(0xB8CBDF)
     private static let waterInk = Ink(0x0C141D)
 
-    private static let catInk = Ink(0x010203)
-    private static let catRim = Ink(0xE8BC88)
-    private static let catRimCool = Ink(0x9FB2C6)
-    private static let eyeInk = Ink(0xFFD48E)
+    private static let catInk = Ink(0x1D2634)
+    private static let catRim = Ink(0xF2C892)
+    private static let eyeInk = Ink(0x9CF08C)
 
     // MARK: - Glyphs
 
@@ -282,14 +288,24 @@ public struct RooftopScene: Plate {
             list[billboard].top = min(list[billboard].top, Int((0.46 * rowF).rounded()))
         }
 
-        // the water tower stands on the near roof, big enough to be the anchor
+        // The water tower stands on the near roof, big enough to be the anchor.
+        // Its barrel is sized from the frame height (so it keeps its shape at any
+        // grid) and made clearly wider than it is tall, like the real thing.
         let towerCentre = Int((0.150 * Double(cols)).rounded())
-        let towerHalf = max(3, Int((Double(cols) * 0.027).rounded()))
-        let towerApex = Int((0.575 * rowF).rounded())
-        let towerTop = Int((0.680 * rowF).rounded())
-        let towerBottom = Int((0.810 * rowF).rounded())
         let towerFeet = Int((0.965 * rowF).rounded())
-        let catCol = min(cols - 12, towerCentre + towerHalf + 5)
+        let legRun = max(4, Int((0.175 * rowF).rounded()))
+        let towerBottom = max(capRow + 1, towerFeet - legRun)
+        let barrelH = max(5, Int((0.135 * rowF).rounded()))
+        let towerTop = towerBottom - barrelH + 1
+        let roofH = max(3, Int((0.095 * rowF).rounded()))
+        let towerApex = max(2, towerTop - roofH)
+        // ~1.3x wider than tall once cell aspect is taken into account.
+        let halfForAspect = 0.65 * Double(barrelH) / max(0.30, canvas.cellAspect)
+        let towerHalf = min(
+            max(3, Int(halfForAspect.rounded())),
+            max(3, Int((0.10 * Double(cols)).rounded()))
+        )
+        let catCol = min(cols - 12, towerCentre + towerHalf + 6)
 
         var signCol = 0
         var signTopRow = 0
@@ -322,8 +338,8 @@ public struct RooftopScene: Plate {
             towerApex: towerApex,
             towerFeet: towerFeet,
             catCol: catCol,
-            puddleCol: Int((0.40 * Double(cols)).rounded()),
-            puddleRow: rows - max(2, Int((0.055 * rowF).rounded())),
+            puddleCol: Int((0.45 * Double(cols)).rounded()),
+            puddleRow: rows - max(3, Int((0.085 * rowF).rounded())),
             neonCell: SIMD2(Double(signCol) + Double(signWidth) * 0.5, Double(signTopRow) + 2)
         )
     }
@@ -415,9 +431,6 @@ public struct RooftopScene: Plate {
             let y = (Double(r) + 0.5) * canvas.cellH
             let litBand = smoothstep(0.04, 0.46, y)
 
-            // Cloud coverage: two octaves of value noise in a soft envelope, so
-            // the banks have irregular, fading edges instead of a filled band.
-            let cloudEnv = smoothstep(0.01, 0.14, y) * (1.0 - smoothstep(0.32, 0.52, y))
             // Warm haze hugging the horizon, behind the skyline.
             let hazeD = (y - 0.700) / 0.115
             let hazeEnv = exp(-hazeD * hazeD) * (1.0 - smoothstep(0.73, 0.80, y))
@@ -430,28 +443,42 @@ public struct RooftopScene: Plate {
                     flashFall = exp(-dx * dx)
                 }
 
-                if cloudEnv > 0.02 {
-                    let u = x * 6.2 - drift
-                    let v = y * 4.2 + drift * 0.28
-                    let n = 0.50 * noise2(u, v, seed)
-                        + 0.32 * noise2(u * 2.1 + 11.3, v * 2.4 + 7.1, seed &+ 29)
-                        + 0.18 * noise2(u * 4.1 + 3.7, v * 3.9 + 9.3, seed &+ 37)
-                    var dens = smoothstep(0.42, 0.76, n) * cloudEnv
-                    if dens > 0.02 {
-                        // stipple the fringe: nothing at the edge, solid inside
-                        let stipple = hash2(c &+ 5, r &+ 3, seed &+ 61)
-                        if stipple < 0.04 + 0.58 * dens {
+                // Cloud banks. Domain-warped noise sets the shape and a second
+                // noise wanders the ceiling and floor of the band per column, so
+                // no bank has a straight edge in either direction. The coverage
+                // is dithered through smoothstep, so each bank fades out to
+                // nothing before it ends instead of stopping on a line.
+                let u = x * 3.2 - drift * 0.9
+                let v = y * 2.8 + drift * 0.22
+                let warpU = u + 0.60 * (noise2(u * 0.85 + 2.3, v * 1.6, seed &+ 17) - 0.5)
+                let warpV = v + 0.45 * (noise2(u * 1.2 + 5.1, v * 1.1, seed &+ 19) - 0.5)
+                let n = 0.44 * noise2(warpU, warpV, seed &+ 21)
+                    + 0.30 * noise2(warpU * 2.3 + 9.7, warpV * 2.4 + 4.1, seed &+ 29)
+                    + 0.26 * noise2(warpU * 4.6 + 3.3, warpV * 4.9 + 8.9, seed &+ 37)
+                let ceiling = 0.03 + 0.17 * (noise2(x * 1.6, 7.7, seed &+ 41) - 0.5)
+                let floorRow = 0.30 + 0.19 * (noise2(x * 1.4 + 5.0, 3.1, seed &+ 43) - 0.5)
+                let band = smoothstep(ceiling, ceiling + 0.14, y)
+                    * (1.0 - smoothstep(floorRow - 0.14, floorRow, y))
+                if band > 0.012 {
+                    var dens = smoothstep(0.43, 0.71, n) * band
+                    // crisp core, dissolving fringe
+                    dens = dens * dens * (3.0 - 2.0 * dens)
+                    if dens > 0.03 {
+                        let cover = smoothstep(0.04, 0.52, dens)
+                        let grain = hash2(c &+ 5, r &+ 3, seed &+ 61)
+                        if grain < cover {
+                            let densF = Float(dens)
+                            let flashLift = Float(flash.strength * flashFall * 0.4)
                             var ink = Self.cloudHigh.mix(Self.cloudLow, Float(0.10 + 0.90 * litBand))
                             ink = ink.mix(Self.cloudWarm, Float(0.45 * dens * litBand))
                             if flashFall > 0.03 && flash.strength > 0.05 {
                                 ink = ink.mix(Self.flashInk, Float(min(1.0, flash.strength * flashFall * 1.2)))
                             }
-                            dens = min(1.0, dens + flash.strength * flashFall * 0.4)
                             canvas.put(
                                 x: c, y: r,
-                                glyph: sh.t(0.02 + 0.34 * dens),
+                                glyph: sh.t(0.02 + 0.32 * dens),
                                 ink: ink,
-                                density: 0.05 + 0.14 * Float(dens)
+                                density: 0.04 + 0.15 * densF + flashLift
                             )
                             continue
                         }
@@ -957,15 +984,19 @@ public struct RooftopScene: Plate {
             }
         }
 
-        // roof deck: dark wet asphalt
+        // roof deck: dark wet asphalt, with standing water catching the city
         let deckTop = face + 1
         if deckTop < rows {
             for r in deckTop..<rows {
+                let near = Double(r - deckTop) / Double(max(1, rows - deckTop))
                 for c in 0..<cols {
                     let n = hash2(c, r, seed &+ 53)
                     if n > 0.88 {
-                        canvas.put(x: c, y: r, glyph: sh.t(0.10 + 0.22 * n), ink: Self.wetSheen, density: 0.12)
-                    } else if n > 0.74 {
+                        canvas.put(
+                            x: c, y: r, glyph: sh.t(0.10 + 0.22 * n),
+                            ink: Self.wetSheen, density: Float(0.10 + 0.06 * near)
+                        )
+                    } else if n > 0.72 {
                         canvas.put(
                             x: c, y: r,
                             glyph: sh.t(0.02 + 0.22 * n),
@@ -974,92 +1005,192 @@ public struct RooftopScene: Plate {
                     }
                 }
             }
+            // long wet streaks near the parapet, and the tower's legs smeared
+            // down the deck, so the foreground is not a flat void
+            for k in 0..<5 {
+                let r = deckTop + Int(hash2(k, 13, seed &+ 59) * 2)
+                guard r < rows else { continue }
+                let len = 4 + Int(hash2(k, 14, seed &+ 57) * 6)
+                let start = Int(hash2(k, 15, seed &+ 61) * Double(cols))
+                let bright = 0.09 + 0.07 * hash2(k, 16, seed &+ 63)
+                for c in start..<min(cols, start + len) {
+                    let fade = 1.0 - Double(c - start) / Double(max(1, len))
+                    canvas.put(
+                        x: c, y: r, glyph: sh.dash,
+                        ink: Self.wetSheen.mix(Self.rimLight, Float(0.30 * fade)),
+                        density: Float(bright * (0.5 + 0.5 * fade))
+                    )
+                }
+            }
+            for (i, off) in [-(plan.towerHalf - 2), plan.towerHalf - 2].enumerated() {
+                let c = plan.towerCentre + off
+                guard c >= 0, c < cols else { continue }
+                let warm = i == 1
+                for r in deckTop..<rows {
+                    let f = Double(r - deckTop) / Double(max(1, rows - deckTop))
+                    let n = hash2(c, r, seed &+ 67)
+                    if n < 0.38 { continue }
+                    canvas.put(
+                        x: c, y: r,
+                        glyph: r % 2 == 0 ? sh.bar : sh.quote,
+                        ink: warm ? Self.towerRimDim : Self.wetSheen,
+                        density: Float((0.18 - 0.10 * f) * (0.45 + 0.55 * n))
+                    )
+                }
+            }
         }
     }
 
     // MARK: - Near roof furniture
 
-    /// The water tower: the anchor of the foreground, standing on the near deck
-    /// and framed against the skyline, with warm city light on its right side.
+    /// The water tower: the anchor of the foreground. A wide barrel of vertical
+    /// staves closed by two hoops, a conical roof that meets at a point with a
+    /// finial, four straight legs with an X brace, and a ladder up the side. The
+    /// body is dark but a clear step above the sky; the city rim-lights its
+    /// right side.
     private func waterTower(sh: Shades, plan: Plan, canvas: inout GlyphCanvas) {
+        let cols = canvas.cols
         let cx = plan.towerCentre
         let half = plan.towerHalf
         let apex = plan.towerApex
         let top = plan.towerTop
         let bottom = plan.towerBottom
         let feet = plan.towerFeet
-        let legInset = max(1, half - 2)
+        guard half >= 3, apex >= 1, top > apex + 1, bottom > top, feet > bottom else { return }
+        guard cx - half - 4 >= 0, cx + half + 2 < cols else { return }
 
-        // legs: an A-frame standing on the deck
-        for (i, lx) in [cx - legInset, cx + legInset].enumerated() {
-            for r in (bottom + 1)...feet {
-                canvas.put(x: lx, y: r, glyph: sh.t(0.9), ink: Self.towerBody, density: 0.12)
-                if i == 1 {
-                    canvas.put(x: lx + 1, y: r, glyph: sh.t(0.6), ink: Self.towerRim, density: 0.42)
-                } else {
-                    canvas.put(x: lx - 1, y: r, glyph: sh.t(0.45), ink: Self.rimLight.scaled(0.9), density: 0.30)
+        let legOuter = max(2, half - 2)
+        let legInner = max(1, half / 3)
+
+        // ---- legs: two near, two further back, so the frame reads as four
+        for r in (bottom + 1)...feet {
+            let back = Self.towerBodyLow.mix(Self.towerBody, 0.5)
+            canvas.put(x: cx - legInner, y: r, glyph: sh.bar, ink: back, density: 0.15)
+            canvas.put(x: cx + legInner, y: r, glyph: sh.bar, ink: back, density: 0.15)
+            canvas.put(
+                x: cx - legOuter, y: r, glyph: sh.bar,
+                ink: Self.towerLegInk.mix(Self.towerCool, 0.28), density: 0.24
+            )
+            canvas.put(
+                x: cx + legOuter, y: r, glyph: sh.bar,
+                ink: Self.towerLegInk.mix(Self.towerRim, 0.45), density: 0.34
+            )
+        }
+
+        // X brace between the near legs, plus a tie just above the deck. The
+        // run is filled cell by cell so the diagonals read as strokes, not dots.
+        let braceTop = bottom + 2
+        let braceRun = max(2, (feet - bottom) / 2)
+        let braceBottom = min(feet - 1, braceTop + braceRun)
+        if braceBottom > braceTop {
+            let span = braceBottom - braceTop
+            let wide = legOuter * 2
+            var lCol = cx - legOuter
+            var rCol = cx + legOuter
+            for k in 0...span {
+                let r = braceTop + k
+                let off = Int((Double(k) / Double(span) * Double(wide)).rounded())
+                let lTarget = cx - legOuter + off
+                let rTarget = cx + legOuter - off
+                var c = lCol
+                let lStep = lTarget >= lCol ? 1 : -1
+                while true {
+                    canvas.put(x: c, y: r, glyph: sh.backslash, ink: Self.towerRimDim, density: 0.19)
+                    if c == lTarget { break }
+                    c += lStep
+                }
+                c = rCol
+                let rStep = rTarget >= rCol ? 1 : -1
+                while true {
+                    canvas.put(x: c, y: r, glyph: sh.slash, ink: Self.towerRimDim, density: 0.19)
+                    if c == rTarget { break }
+                    c += rStep
+                }
+                lCol = lTarget
+                rCol = rTarget
+            }
+        }
+        if feet - 1 > braceTop {
+            for c in (cx - legOuter)...(cx + legOuter) {
+                canvas.put(x: c, y: feet - 1, glyph: sh.dash, ink: Self.towerRimDim, density: 0.15)
+            }
+        }
+
+        // ---- barrel: staves, two hoops, an overhanging eave
+        @inline(__always) func inset(_ r: Int) -> Int {
+            (r == top || r == bottom) ? 1 : 0
+        }
+        for r in top...bottom {
+            let edge = max(1, half - inset(r))
+            for c in (cx - edge)...(cx + edge) {
+                let dc = Double(c - cx) / Double(max(1, half))
+                var ink = Self.towerBody.mix(Self.towerBodyLow, Float(0.20 + 0.45 * abs(dc)))
+                var g = sh.t(0.30 + 0.10 * hash2(c, r, seed &+ 37))
+                var d: Float = 0.13
+                if (c - cx) % 2 == 0 {
+                    g = sh.bar
+                    ink = Self.towerStaveInk
+                    d = 0.20
+                }
+                canvas.put(x: c, y: r, glyph: g, ink: ink, density: d)
+            }
+        }
+        for c in (cx - half + 1)...(cx + half - 1) {
+            canvas.put(x: c, y: bottom, glyph: sh.underscore, ink: Self.towerBodyLow, density: 0.15)
+        }
+        for hr in [top + 1, bottom - 1] where hr > top && hr < bottom {
+            for c in (cx - half)...(cx + half) {
+                let rim = c == cx - half || c == cx + half
+                canvas.put(
+                    x: c, y: hr, glyph: sh.dash,
+                    ink: rim ? Self.towerHoop.mix(Self.towerRim, 0.45) : Self.towerHoop,
+                    density: rim ? 0.34 : 0.26
+                )
+            }
+        }
+
+        // ---- conical roof: `/` left, `\` right, meeting at a point
+        let roofSpan = top - 1 - apex
+        for r in apex...(top - 1) {
+            let k = roofSpan <= 0 ? 1.0 : Double(r - apex) / Double(roofSpan)
+            let hw = Int((Double(half + 1) * k).rounded())
+            if hw <= 0 {
+                canvas.put(x: cx, y: r, glyph: sh.caret, ink: Self.towerRim, density: 0.44)
+                continue
+            }
+            canvas.put(x: cx - hw, y: r, glyph: sh.slash, ink: Self.towerCool, density: 0.32)
+            canvas.put(x: cx + hw, y: r, glyph: sh.backslash, ink: Self.towerRim, density: 0.46)
+            if hw > 1 {
+                for c in (cx - hw + 1)...(cx + hw - 1) {
+                    let dc = Double(c - cx) / Double(max(1, half + 1))
+                    canvas.put(
+                        x: c, y: r, glyph: sh.t(0.26),
+                        ink: Self.towerBodyLow.mix(Self.towerBody, Float(0.55 - 0.45 * dc)),
+                        density: 0.11
+                    )
                 }
             }
         }
-        // cross brace
-        let r0 = bottom + 2
-        let r1 = min(feet - 1, r0 + 4)
-        if r1 > r0 {
-            var step = 0
-            for r in r0...r1 {
-                canvas.put(x: cx - legInset + step, y: r, glyph: sh.t(0.35), ink: Self.towerRimDim, density: 0.12)
-                canvas.put(x: cx + legInset - step, y: r, glyph: sh.t(0.35), ink: Self.towerRimDim, density: 0.12)
-                step += 1
-            }
-        }
+        // finial on the point
+        canvas.put(x: cx, y: apex - 1, glyph: sh.quote, ink: Self.towerHoop, density: 0.32)
 
-        // barrel: a solid dark mass with staves and two hoops
+        // ---- rim light: warm down the right side (the city), cool on the left
         for r in top...bottom {
-            for c in (cx - half)...(cx + half) {
-                canvas.put(x: c, y: r, glyph: sh.t(1.0), ink: Self.towerBody, density: 0.09)
-            }
-            for c in stride(from: cx - half + 2, through: cx + half - 2, by: 4) {
-                canvas.put(x: c, y: r, glyph: sh.bar, ink: Self.towerBody, density: 0.10)
-            }
-        }
-        for hr in [top + 2, bottom - 1] where hr > top && hr < bottom {
-            for c in (cx - half)...(cx + half) {
-                canvas.put(x: c, y: hr, glyph: sh.dash, ink: Self.towerRimDim, density: 0.22)
-            }
+            let edge = half - inset(r)
+            canvas.put(x: cx + edge, y: r, glyph: sh.t(0.55), ink: Self.towerRim, density: 0.46)
+            canvas.put(x: cx - edge, y: r, glyph: sh.t(0.42), ink: Self.towerCool, density: 0.30)
         }
 
-        // conical roof: a dark cone with a lit edge, so the shape reads
-        let hgt = top - apex
-        if hgt > 1 {
-            for k in 0...hgt {
-                let r = apex + k
-                let hw = Int((Double(half + 1) * Double(k) / Double(hgt)).rounded())
-                // lit edges: cool on the left, warm on the right
-                canvas.put(x: cx - hw, y: r, glyph: sh.t(0.7), ink: Self.rimLight.scaled(0.85), density: 0.34)
-                canvas.put(x: cx + hw, y: r, glyph: sh.t(0.85), ink: Self.towerRim, density: 0.42)
-                if hw > 1 {
-                    for c in (cx - hw + 1)...(cx + hw - 1) {
-                        canvas.put(x: c, y: r, glyph: sh.t(1.0), ink: Self.towerBody, density: 0.08)
-                    }
+        // ---- ladder up the left shoulder, against the sky
+        let ladX = cx - half - 3
+        let ladTop = apex + 2
+        if ladX >= 0, feet - 1 > ladTop {
+            for r in ladTop...(feet - 1) {
+                canvas.put(x: ladX, y: r, glyph: sh.bar, ink: Self.towerHoop.mix(Self.towerBodyLow, 0.4), density: 0.20)
+                canvas.put(x: ladX + 2, y: r, glyph: sh.bar, ink: Self.towerHoop.mix(Self.towerBodyLow, 0.4), density: 0.20)
+                if r % 2 == 0 {
+                    canvas.put(x: ladX + 1, y: r, glyph: sh.dash, ink: Self.towerRimDim, density: 0.17)
                 }
-            }
-            canvas.put(x: cx, y: max(0, apex - 1), glyph: sh.caret, ink: Self.towerRim, density: 0.30)
-        }
-
-        // warm rim down the barrel's right edge and a cool one on the left
-        for r in top...bottom {
-            canvas.put(x: cx + half, y: r, glyph: sh.t(0.85), ink: Self.towerRim, density: 0.42)
-            canvas.put(x: cx - half, y: r, glyph: sh.t(0.7), ink: Self.rimLight.scaled(0.85), density: 0.34)
-        }
-
-        // ladder up the left shoulder, against the sky
-        let ladA = cx - half - 2
-        let ladB = cx - half - 1
-        for r in (apex + 1)...(bottom + 2) {
-            canvas.put(x: ladA, y: r, glyph: sh.bar, ink: Self.towerRimDim, density: 0.20)
-            canvas.put(x: ladB, y: r, glyph: sh.bar, ink: Self.towerRimDim, density: 0.20)
-            if r % 2 == 0 {
-                canvas.put(x: ladB + 1, y: r, glyph: sh.dash, ink: Self.towerRimDim, density: 0.18)
             }
         }
     }
@@ -1087,13 +1218,13 @@ public struct RooftopScene: Plate {
                     var g = sh.t(0.55)
                     var d = 0.09
                     if r == top {
-                        ink = Self.rimLight.mix(Self.parapetTex, 0.35)
+                        ink = Self.rimLight.mix(Self.parapetTex, 0.28)
                         g = sh.underscore
-                        d = 0.30
+                        d = 0.38
                     } else if c == left || c == right {
-                        ink = Self.parapetSeam
+                        ink = Self.parapetSeam.mix(Self.rimLight, 0.28)
                         g = sh.bar
-                        d = 0.20
+                        d = 0.30
                     } else if (r - top) % 2 == 1 {
                         ink = Self.parapetTex
                         g = sh.dash
@@ -1118,15 +1249,17 @@ public struct RooftopScene: Plate {
 
     // MARK: - Cat
 
-    /// The cat on the ledge: a solid dark shape with a warm rim and two bright
-    /// eye glints, so it reads at a glance.
+    /// The cat on the ledge, next to the tower: a sitting profile about six rows
+    /// tall — pointed ears, a round head with two glints, a pear of a body and a
+    /// tail curled along the ledge that flicks slowly. Dark fill with a pale rim
+    /// down its back, so the silhouette reads against the skyline.
     private func cat(sh: Shades, plan: Plan, time: Double, canvas: inout GlyphCanvas) {
+        let cols = canvas.cols
         let c0 = plan.catCol
-        let base = plan.capRow - 1
-        guard base > 10, c0 > 2, c0 + 12 < canvas.cols else { return }
-
-        let body = sh.t(1.0)
-        let soft = sh.t(0.78)
+        let base = plan.capRow
+        let w = 10
+        let hgt = 6
+        guard base > 14, c0 >= 1, c0 + w < cols - 1 else { return }
 
         // ear twitch: rare and short
         let twitchCycle = 8.0 + hash2(0, 71, seed) * 6.0
@@ -1136,170 +1269,262 @@ public struct RooftopScene: Plate {
         let twitch = tp >= twitchAt && tp < twitchAt + 0.45
         let twitchRight = hash2(tc, 73, seed) > 0.5
 
-        // blink: slow and brief
-        let blinkCycle = 11.0 + hash2(1, 74, seed) * 7.0
+        // blink: every 10 s or so, brief and dark
+        let blinkCycle = 10.0 + hash2(1, 74, seed) * 3.0
         let bc = Int(floor(time / blinkCycle))
         let bp = time - Double(bc) * blinkCycle
-        let blinkAt = hash2(bc, 75, seed) * (blinkCycle - 0.5)
-        let blinking = bp >= blinkAt && bp < blinkAt + 0.3
+        let blinkAt = hash2(bc, 75, seed) * (blinkCycle - 0.4)
+        let blinking = bp >= blinkAt && bp < blinkAt + 0.22
 
-        // sitting silhouette: ears, head, chin, chest, paws
-        let cells: [(Int, Int, UInt8)] = [
-            (c0 + 2, base - 5, body), (c0 + 3, base - 5, body),
-            (c0 + 4, base - 5, body), (c0 + 5, base - 5, body),
-            (c0 + 2, base - 4, body), (c0 + 3, base - 4, body),
-            (c0 + 4, base - 4, body), (c0 + 5, base - 4, body),
-            (c0 + 3, base - 3, body), (c0 + 4, base - 3, body),
-            (c0 + 2, base - 2, body), (c0 + 3, base - 2, body),
-            (c0 + 4, base - 2, body), (c0 + 5, base - 2, body),
-            (c0 + 1, base - 1, body), (c0 + 2, base - 1, body), (c0 + 3, base - 1, body),
-            (c0 + 4, base - 1, body), (c0 + 5, base - 1, body), (c0 + 6, base - 1, soft),
-            (c0 + 1, base, body), (c0 + 2, base, body), (c0 + 3, base, body),
-            (c0 + 4, base, body), (c0 + 5, base, body), (c0 + 6, base, soft),
+        // tail flick: slow, one cell of travel
+        let flick = sin(time * 0.52 + 0.6) * 0.6 + sin(time * 0.23 + 2.1) * 0.4
+        let tipRow = 4 - Int(((flick + 1.0) * 0.5).rounded())
+
+        var grid = [UInt8](repeating: 0, count: w * hgt)   // 0 empty, 1 fill, 2 ear, 3 eye
+        func set(_ c: Int, _ r: Int, _ v: UInt8) {
+            guard c >= 0, c < w, r >= 0, r < hgt else { return }
+            grid[r * w + c] = v
+        }
+        // sitting profile, facing the city: ears, head, muzzle, chest, pear body
+        let mask: [String] = [
+            ".e...e....",
+            ".*****....",
+            "**y*y*....",
+            "..****....",
+            ".******...",
+            ".******...",
         ]
-        for (c, r, g) in cells {
-            canvas.put(x: c, y: r, glyph: g, ink: Self.catInk, density: 0.30)
+        for (r, line) in mask.enumerated() {
+            for (c, ch) in line.enumerated() {
+                switch ch {
+                case "e": set(c, r, 2)
+                case "y": set(c, r, 3)
+                case "*": set(c, r, 1)
+                default: break
+                }
+            }
+        }
+        // tail: out along the ledge from the haunch, then a slow curl and flick
+        set(7, 5, 1)
+        set(8, 5, 1)
+        set(8, 4, 1)
+        set(8, tipRow, 1)
+
+        for r in 0..<hgt {
+            for c in 0..<w {
+                let v = grid[r * w + c]
+                guard v != 0 else { continue }
+                let x = c0 + c
+                let y = base - (hgt - 1) + r
+                if v == 2 {
+                    // ear tip against the sky
+                    canvas.put(x: x, y: y, glyph: sh.caret, ink: Self.catRim, density: 0.50)
+                    continue
+                }
+                // solid dark fill, one step above the sky, faintly textured
+                let n = hash2(x, y, seed &+ 79)
+                canvas.put(x: x, y: y, glyph: sh.t(0.74 + 0.22 * n), ink: Self.catInk, density: 0.34)
+            }
         }
 
-        // warm rim from the city behind: top of the head, the back, the chest
-        let rim: [(Int, Int)] = [
-            (c0 + 1, base - 5), (c0 + 6, base - 5),
-            (c0 + 1, base - 4), (c0 + 6, base - 4),
-            (c0 + 1, base - 3), (c0 + 6, base - 3),
-            (c0 + 0, base - 2), (c0 + 7, base - 2),
-            (c0 + 0, base - 1), (c0 + 7, base - 1),
-            (c0 + 0, base), (c0 + 7, base),
-            (c0 + 1, base + 1), (c0 + 2, base + 1), (c0 + 3, base + 1),
-            (c0 + 4, base + 1), (c0 + 5, base + 1), (c0 + 6, base + 1),
-        ]
-        for (c, r) in rim {
-            let warm = c >= c0 + 6
+        // pale rim: a thin lit line just outside the back, where the city light
+        // falls, so the silhouette separates from the skyline behind it
+        for r in 0..<hgt {
+            for c in 0..<w {
+                guard grid[r * w + c] != 0 else { continue }
+                let x = c0 + c
+                let y = base - (hgt - 1) + r
+                let upEmpty = r > 0 && grid[(r - 1) * w + c] == 0
+                let rightEmpty = c < w - 1 && grid[r * w + c + 1] == 0
+                if upEmpty {
+                    canvas.put(x: x, y: y - 1, glyph: sh.quote, ink: Self.catRim, density: 0.46)
+                }
+                if rightEmpty {
+                    canvas.put(x: x + 1, y: y, glyph: sh.quote, ink: Self.catRim, density: 0.42)
+                }
+            }
+        }
+
+        // eyes: two glints, dark for the blink
+        for r in 0..<hgt {
+            for c in 0..<w where grid[r * w + c] == 3 {
+                let x = c0 + c
+                let y = base - (hgt - 1) + r
+                if blinking {
+                    canvas.put(x: x, y: y, glyph: sh.t(0.50), ink: Self.catInk, density: 0.34)
+                } else {
+                    canvas.put(x: x, y: y, glyph: sh.t(0.82), ink: Self.eyeInk, density: 1.0)
+                }
+            }
+        }
+
+        // the twitching ear lifts a tip for a heartbeat
+        if twitch {
             canvas.put(
-                x: c, y: r,
-                glyph: sh.t(0.45),
-                ink: warm ? Self.catRim : Self.catRimCool,
-                density: 0.30
+                x: c0 + (twitchRight ? 5 : 1), y: base - hgt,
+                glyph: sh.caret, ink: Self.catRim, density: 0.44
             )
         }
-
-        // ears: bright tips against the sky, so the head reads
-        let leftEarRow = base - 6 - (twitch && !twitchRight ? 1 : 0)
-        let rightEarRow = base - 6 - (twitch && twitchRight ? 1 : 0)
-        canvas.put(x: c0 + 2, y: leftEarRow, glyph: sh.caret, ink: Self.catRim, density: 0.34)
-        canvas.put(x: c0 + 5, y: rightEarRow, glyph: sh.caret, ink: Self.catRim, density: 0.34)
-        canvas.put(x: c0 + 2, y: base - 5, glyph: sh.t(1.0), ink: Self.catInk, density: 0.30)
-        canvas.put(x: c0 + 5, y: base - 5, glyph: sh.t(1.0), ink: Self.catInk, density: 0.30)
-
-        // eyes: two bright glints
-        if !blinking {
-            canvas.put(x: c0 + 3, y: base - 4, glyph: sh.t(0.75), ink: Self.eyeInk, density: 1.0)
-            canvas.put(x: c0 + 5, y: base - 4, glyph: sh.t(0.75), ink: Self.eyeInk, density: 1.0)
-        }
-
-        // tail, flicking slowly
-        let flick = sin(time * 0.42) * 0.65 + sin(time * 0.19 + 1.3) * 0.35
-        let lift = Int((flick * 1.7).rounded())
-        var tail: [(Int, Int)] = [
-            (c0 + 7, base),
-            (c0 + 8, base - 1),
-            (c0 + 8, base - 2),
-        ]
-        let tipRow = base - 3 - max(0, lift)
-        tail.append((c0 + 9, tipRow))
-        if lift < 0 {
-            tail.append((c0 + 9, base - 1))
-        }
-        for (c, r) in tail {
-            canvas.put(x: c, y: r, glyph: sh.t(0.6), ink: Self.catInk, density: 0.24)
-        }
-        canvas.put(x: c0 + 9, y: tipRow, glyph: sh.t(0.5), ink: Self.catRim, density: 0.22)
     }
 
     // MARK: - Water
 
     /// A puddle on the deck that catches the neon and the lit windows as broken,
-    /// shimmering vertical streaks.
+    /// shimmering vertical streaks hanging directly under their sources, with
+    /// ripple rings spreading across the water.
     private func puddle(sh: Shades, plan: Plan, time: Double, canvas: inout GlyphCanvas) {
         let cols = canvas.cols
         let rows = canvas.rows
         let pcx = plan.puddleCol
         let pcy = min(rows - 1, plan.puddleRow)
-        let rx = max(5, Int(Double(cols) * 0.085))
-        let ry = max(1, Int(Double(rows) * 0.05))
+        let rx = max(6, Int((Double(cols) * 0.105).rounded()))
+        let ry = max(2, Int((Double(rows) * 0.075).rounded()))
+        let deckTop = min(pcy, plan.faceRow + 1)
 
         let cLo = max(0, min(cols - 1, pcx - rx))
         let cHi = max(cLo, min(cols - 1, pcx + rx))
-        let rLo = max(0, pcy - ry)
+        let rLo = max(deckTop, pcy - ry)
         let rHi = min(rows - 1, pcy + ry)
 
+        @inline(__always) func inWater(_ c: Int, _ r: Int) -> Bool {
+            let dx = Double(c - pcx) / Double(rx)
+            let dy = Double(r - pcy) / Double(ry)
+            return dx * dx + dy * dy <= 1.0
+        }
+
+        // the water itself: a solid, slightly lighter pool, so it reads as a
+        // shape on the dark asphalt
         for r in rLo...rHi {
-            for c in cLo...cHi {
+            for c in cLo...cHi where inWater(c, r) {
                 let dx = Double(c - pcx) / Double(rx)
                 let dy = Double(r - pcy) / Double(ry)
                 let dd = dx * dx + dy * dy
-                if dd > 1.0 { continue }
                 let n = hash2(c, r, seed &+ 71)
-                if n > 0.34 {
-                    let ink = Self.waterInk.mix(Self.wetSheen, Float(0.5 * (1 - dd)))
-                    canvas.put(x: c, y: r, glyph: sh.t(0.02 + 0.28 * n), ink: ink, density: 0.10)
-                }
+                var ink = Self.waterInk.mix(Self.wetSheen, Float(0.32 + 0.52 * (1 - dd)))
+                if n > 0.86 { ink = ink.mix(Self.rimLight, 0.18) }
+                canvas.put(x: c, y: r, glyph: sh.t(0.18 + 0.14 * n), ink: ink, density: 0.12)
             }
         }
 
-        // rim of reflected city light on the water's edge
-        let rimSteps = 44
-        for s in 0..<rimSteps {
-            let a = Double(s) / Double(rimSteps) * 2 * Double.pi
-            let c = pcx + Int((cos(a) * Double(rx)).rounded())
-            let r = pcy + Int((sin(a) * Double(ry)).rounded())
-            guard r < rows, c >= 0, c < cols else { continue }
-            canvas.put(x: c, y: r, glyph: sh.t(0.35), ink: Self.wetSheen, density: 0.16)
-        }
-
-        // reflections: broken vertical streaks, shimmering
-        var sources: [(Int, Ink)] = [(Int(plan.neonCell.x.rounded()), Self.neonPink)]
-        sources.append((Int(plan.neonCell.x.rounded()) - 1, Self.neonPink))
-        for i in 0..<3 {
-            let offset = (hash2(i, 91, seed) - 0.5) * 1.6
-            let c = pcx + Int(offset * Double(rx))
-            sources.append((c, i == 0 ? Self.winAmber : Self.winAmberDeep))
-        }
-        for (c, ink) in sources {
-            guard c >= cLo, c <= cHi else { continue }
-            // a smear that starts in the water and fades up the wet deck
-            let top = max(0, rLo - 3)
-            for r in top...rHi {
-                let dx = Double(c - pcx) / Double(rx)
-                let dy = Double(max(0, r - pcy)) / Double(ry)
-                if dx * dx + dy * dy > 1.15 && r > pcy { continue }
-                let gap = hash2(c &+ 3, r &+ 17, seed &+ 101)
-                if gap < 0.5 { continue }
-                let fade = r <= pcy ? 1.0 : max(0.0, 1.0 - Double(r - pcy) / 4.0)
-                let shimmer = 0.55 + 0.45 * sin(time * 2.1 + Double(r) * 1.7 + Double(c) * 0.6)
-                canvas.put(
-                    x: c, y: r,
-                    glyph: sh.t(0.25 + 0.2 * gap), ink: ink,
-                    density: Float((0.20 + 0.35 * shimmer) * fade)
-                )
+        // a ragged rim just outside the water, so the pool does not read as a
+        // drawn ellipse on the asphalt
+        for c in cLo...cHi {
+            let dx = Double(c - pcx) / Double(rx)
+            guard abs(dx) < 1 else { continue }
+            let h = Double(ry) * (1 - dx * dx).squareRoot()
+            let step = Int(h.rounded(.up))
+            let jitter = Int((hash2(c, 5, seed &+ 89) * 3).rounded()) - 1
+            let g: UInt8 = abs(dx) > 0.84 ? sh.dash : sh.quote
+            let rimInk = Self.wetSheen.mix(Self.rimLight, 0.45)
+            for r in [pcy - step + jitter, pcy + step + jitter] {
+                guard r >= 0, r < rows, !inWater(c, r) else { continue }
+                canvas.put(x: c, y: r, glyph: g, ink: rimInk, density: 0.24)
             }
         }
 
-        // expanding rings
+        // ripple rings, spreading and fading (under the reflections, so a ring
+        // never cuts a reflection in half)
         for i in 0..<3 {
-            let period = 2.8 + hash2(i, 81, seed) * 1.8
+            let period = 2.6 + hash2(i, 81, seed) * 2.0
             let ph = ((time + hash2(i, 82, seed) * period) / period)
                 .truncatingRemainder(dividingBy: 1)
-            let ox = pcx + Int((hash2(i, 83, seed) - 0.5) * Double(rx))
+            let ox = pcx + Int((hash2(i, 83, seed) - 0.5) * 1.2 * Double(rx))
             let oy = pcy + Int((hash2(i, 84, seed) - 0.5) * Double(ry))
-            let rad = 0.25 + ph * 0.75
-            let steps = 16
+            let rad = 0.22 + ph * 0.72
+            let steps = max(12, Int(Double(rx) * 1.6))
             for s in 0..<steps {
                 let a = Double(s) / Double(steps) * 2 * Double.pi
                 let c = ox + Int((cos(a) * rad * Double(rx)).rounded())
                 let r = oy + Int((sin(a) * rad * Double(ry)).rounded())
-                guard r < rows, c >= 0, c < cols else { continue }
+                guard r >= rLo, r <= rHi, c >= 0, c < cols else { continue }
                 let g = s % 2 == 0 ? sh.quote : sh.dot
-                canvas.put(x: c, y: r, glyph: g, ink: Self.rimLight, density: Float(0.24 * (1 - ph)))
+                canvas.put(
+                    x: c, y: r, glyph: g,
+                    ink: Self.wetSheen.mix(Self.rimLight, 0.45),
+                    density: Float(0.20 * (1 - ph))
+                )
+            }
+        }
+
+        // ---- reflections, each one under its own source
+        var sources: [(col: Int, ink: Ink, strength: Double)] = []
+        if plan.neon >= 0 {
+            let l = plan.signCol
+            let w = plan.signWidth
+            sources.append((l + w / 2, Self.neonPink, 1.00))
+            sources.append((l + w / 2 - 2, Self.neonPink, 0.72))
+            sources.append((l + 1, Self.neonPink, 0.80))
+            sources.append((l + w - 2, Self.neonPink, 0.66))
+        }
+        // amber streaks under the buildings' windows. The columns are picked
+        // statically, so a window switching off dims its streak slowly instead of
+        // popping it in and out of the water.
+        let pinkCols = sources.map { $0.col }
+        var windowCols: [Int] = []
+        for b in plan.mid where b.width >= 5 {
+            guard b.left <= cHi, b.left + b.width >= cLo else { continue }
+            var c = b.left + 2 + b.winX
+            while c < b.left + b.width - 1 && windowCols.count < 3 {
+                if c >= cLo, c <= cHi, !pinkCols.contains(where: { abs($0 - c) <= 1 }) {
+                    windowCols.append(c)
+                }
+                c += 2
+            }
+            if windowCols.count >= 3 { break }
+        }
+        if windowCols.isEmpty {
+            for b in plan.mid where b.width >= 5 {
+                guard b.left <= cHi, b.left + b.width >= cLo else { continue }
+                let c = min(cHi, max(cLo, b.left + b.width / 2))
+                if !windowCols.contains(c) { windowCols.append(c) }
+                if windowCols.count >= 2 { break }
+            }
+        }
+        for (i, wc) in windowCols.enumerated() {
+            let drift = 0.5 + 0.5 * sin(time * 0.17 + Double(wc) * 0.9)
+            sources.append((
+                wc,
+                i % 2 == 0 ? Self.winAmber : Self.winAmberDeep,
+                0.62 + 0.24 * drift
+            ))
+        }
+
+        for (col, ink, strength) in sources {
+            guard col >= cLo, col <= cHi else { continue }
+            let top = max(deckTop, rLo - 2)
+            for r in top...rHi {
+                let wet = inWater(col, r)
+                if !wet && r > pcy { continue }
+                let deckFade = wet ? 1.0 : max(0.0, 1.0 - Double(pcy - r) / 3.0)
+                if deckFade <= 0.02 { continue }
+                let gap = hash2(col &+ 5, r &+ 19, seed &+ 101)
+                if gap < 0.22 { continue }
+                let shimmer = 0.5 + 0.5 * sin(time * 2.6 + Double(r) * 1.9 + Double(col) * 0.55)
+                let d = strength * (0.26 + 0.62 * shimmer) * deckFade
+                if d < 0.03 { continue }
+                canvas.put(
+                    x: col, y: r,
+                    glyph: sh.bar, ink: ink,
+                    density: Float(d)
+                )
+            }
+            // a broken second sliver, so the reflection never reads as a bar
+            if col + 1 <= cHi {
+                for r in top...rHi {
+                    let wet = inWater(col + 1, r)
+                    if !wet && r > pcy { continue }
+                    let fade = wet ? 1.0 : max(0.0, 1.0 - Double(pcy - r) / 3.0)
+                    if fade <= 0.02 { continue }
+                    if hash2(col &+ 31, r &+ 43, seed &+ 103) < 0.48 { continue }
+                    let shimmer = 0.5 + 0.5 * sin(time * 3.3 + Double(r) * 2.4 + Double(col) * 0.9)
+                    let d = strength * 0.44 * shimmer * fade
+                    if d < 0.03 { continue }
+                    canvas.put(
+                        x: col + 1, y: r,
+                        glyph: sh.bar, ink: ink,
+                        density: Float(d)
+                    )
+                }
             }
         }
     }
