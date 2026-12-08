@@ -1,0 +1,4 @@
+.build/
+build/
+frames/
+.DS_Store

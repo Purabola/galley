@@ -1,0 +1,124 @@
+import Foundation
+import AppKit
+import CoreText
+import CoreGraphics
+
+public struct GlyphRamp {
+    public let name: String
+    public let characters: [Character]
+
+    public init(name: String, string: String) {
+        self.name = name
+        self.characters = Array(string)
+    }
+
+    /// Dense punctuation, ordered light to heavy. The default engraving look.
+    public static let engraving = GlyphRamp(
+        name: "Engraving",
+        string: " .'`^\",:;Il!i><~+_-?][}{1)(|\\/tfjrxnuvczXYUJCLQ0OZmwqpdbkhao*#MW&8%B@$"
+    )
+
+    public static let raster = GlyphRamp(name: "Raster", string: " .:-=+*#%@")
+    public static let blocks = GlyphRamp(name: "Blocks", string: " \u{2591}\u{2592}\u{2593}\u{2588}")
+
+    public static let all: [GlyphRamp] = [.engraving, .raster, .blocks]
+
+    public static func named(_ name: String) -> GlyphRamp? {
+        all.first { $0.name.lowercased() == name.lowercased() }
+    }
+}
+
+/// A horizontal strip of glyph masks, one cell per character, rendered once at
+/// startup. The live renderer samples this from the GPU; the still renderer
+/// samples it on the CPU.
+public final class GlyphAtlas {
+    public let cellW: Int
+    public let cellH: Int
+    public let width: Int
+    public let height: Int
+    public let glyphs: [Character]
+    /// Grayscale mask, row-major with y = 0 at the top.
+    public let mask: [UInt8]
+    public let fontName: String
+
+    public init(ramp: GlyphRamp = .engraving, pointSize: CGFloat = 13, scale: CGFloat = 2) {
+        var font = NSFont.monospacedSystemFont(ofSize: pointSize * scale, weight: .regular)
+        var name = "SF Mono"
+        if let preferred = NSFont(name: "SFMono-Regular", size: pointSize * scale) {
+            font = preferred
+            name = "SF Mono"
+        }
+        let ctFont = font as CTFont
+
+        let ascent = CTFontGetAscent(ctFont)
+        let descent = CTFontGetDescent(ctFont)
+        let leading = CTFontGetLeading(ctFont)
+
+        var advance = CGSize.zero
+        var m: [CGGlyph] = [CGGlyph(0)]
+        var chars: [UniChar] = Array("M".utf16)
+        CTFontGetGlyphsForCharacters(ctFont, &chars, &m, 1)
+        CTFontGetAdvancesForGlyphs(ctFont, .horizontal, &m, &advance, 1)
+
+        self.cellW = max(2, Int(ceil(advance.width)) + 1)
+        self.cellH = max(2, Int(ceil(ascent + descent + leading)))
+        self.glyphs = ramp.characters
+        self.fontName = name
+
+        let count = ramp.characters.count
+        self.width = cellW * count
+        self.height = cellH
+
+        let colorSpace = CGColorSpaceCreateDeviceGray()
+        guard let ctx = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.none.rawValue
+        ) else {
+            fatalError("could not create glyph atlas context")
+        }
+
+        ctx.setFillColor(gray: 0, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        ctx.setFillColor(gray: 1, alpha: 1)
+        ctx.setShouldAntialias(true)
+        ctx.setShouldSmoothFonts(false)
+        ctx.setAllowsFontSubpixelQuantization(false)
+
+        for (i, ch) in ramp.characters.enumerated() {
+            var unit = Array(String(ch).utf16)
+            var glyph = [CGGlyph](repeating: 0, count: unit.count)
+            guard CTFontGetGlyphsForCharacters(ctFont, &unit, &glyph, unit.count) else { continue }
+            var pos = CGPoint(x: CGFloat(i * cellW), y: CGFloat(descent))
+            CTFontDrawGlyphs(ctFont, &glyph, &pos, 1, ctx)
+        }
+
+        guard let data = ctx.data else {
+            fatalError("glyph atlas has no backing data")
+        }
+        let bytes = data.bindMemory(to: UInt8.self, capacity: width * height)
+
+        // CGContext rows run bottom-up. Flip so row 0 is the top.
+        var out = [UInt8](repeating: 0, count: width * height)
+        for y in 0..<height {
+            let src = (height - 1 - y) * width
+            let dst = y * width
+            for x in 0..<width {
+                out[dst + x] = bytes[src + x]
+            }
+        }
+        self.mask = out
+    }
+
+    /// Mask value for a glyph index (1-based) at a cell-local pixel.
+    @inline(__always)
+    public func maskValue(glyphIndex: Int, x: Int, y: Int) -> UInt8 {
+        guard glyphIndex > 0, glyphIndex <= glyphs.count else { return 0 }
+        guard x >= 0, x < cellW, y >= 0, y < cellH else { return 0 }
+        return mask[y * width + (glyphIndex - 1) * cellW + x]
+    }
+}
