@@ -27,6 +27,12 @@ fileprivate struct Glyphs {
         solid = Self.pack(".:;+*#%@", lut)
         air = Self.pack(".`':", lut)
         leaf = Self.pack(".,;*&%", lut)
+        // A ramp without these characters must not leave a list empty:
+        // fall back to the ramp's heaviest glyph so indexing stays valid.
+        let heaviest = UInt8(truncatingIfNeeded: max(1, ramp.count))
+        if solid.isEmpty { solid = [heaviest] }
+        if air.isEmpty { air = [heaviest] }
+        if leaf.isEmpty { leaf = [heaviest] }
     }
 
     private static func pack(_ s: String, _ lut: [UInt8]) -> [UInt8] {

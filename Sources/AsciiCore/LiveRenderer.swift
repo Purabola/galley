@@ -66,6 +66,8 @@ public struct LiveSettings: Codable, Equatable {
             var s = try? JSONDecoder().decode(LiveSettings.self, from: data)
         else { return LiveSettings() }
         s.cellPoints = min(max(s.cellPoints, cellRange.lowerBound), cellRange.upperBound)
+        // The scenes are drawn for the Engraving set; other sets drop glyphs.
+        s.rampName = GlyphRamp.engraving.name
         return s
     }
 

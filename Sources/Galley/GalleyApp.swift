@@ -328,15 +328,6 @@ struct Inspector: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 SectionHead("TYPE")
-                FieldRow("Glyph set") {
-                    Picker("", selection: $model.settings.rampName) {
-                        ForEach(GlyphRamp.all, id: \.name) { r in
-                            Text(r.name).tag(r.name)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                }
                 FieldRow("Detail", value: "\(Int(model.settings.cellPoints)) pt glyphs") {
                     // Right = finer: smaller glyph cells, so more of them fit.
                     Slider(value: detailBinding, in: LiveSettings.cellRange, step: 1) {
