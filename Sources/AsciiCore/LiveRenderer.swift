@@ -11,6 +11,9 @@ public struct LiveSettings: Codable, Equatable {
     public var glow: Double
     public var speed: Double
     public var showCaption: Bool
+    /// Wallpaper frame rate. The agent drops to a lower rate on battery or in
+    /// Low Power Mode; the screen saver ignores this.
+    public var wallpaperFPS: Double
 
     public init(
         sceneID: String = "reef",
@@ -18,7 +21,8 @@ public struct LiveSettings: Codable, Equatable {
         cellPoints: Double = 12,
         glow: Double = 1.0,
         speed: Double = 1.0,
-        showCaption: Bool = false
+        showCaption: Bool = false,
+        wallpaperFPS: Double = 20
     ) {
         self.sceneID = sceneID
         self.rampName = rampName
@@ -26,6 +30,25 @@ public struct LiveSettings: Codable, Equatable {
         self.glow = glow
         self.speed = speed
         self.showCaption = showCaption
+        self.wallpaperFPS = wallpaperFPS
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case sceneID, rampName, cellPoints, glow, speed, showCaption, wallpaperFPS
+    }
+
+    /// Decodes leniently so a settings.json written before a key existed still
+    /// loads, keeping the keys it does have.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = LiveSettings()
+        sceneID = try c.decodeIfPresent(String.self, forKey: .sceneID) ?? defaults.sceneID
+        rampName = try c.decodeIfPresent(String.self, forKey: .rampName) ?? defaults.rampName
+        cellPoints = try c.decodeIfPresent(Double.self, forKey: .cellPoints) ?? defaults.cellPoints
+        glow = try c.decodeIfPresent(Double.self, forKey: .glow) ?? defaults.glow
+        speed = try c.decodeIfPresent(Double.self, forKey: .speed) ?? defaults.speed
+        showCaption = try c.decodeIfPresent(Bool.self, forKey: .showCaption) ?? defaults.showCaption
+        wallpaperFPS = try c.decodeIfPresent(Double.self, forKey: .wallpaperFPS) ?? defaults.wallpaperFPS
     }
 
     public static func load() -> LiveSettings {
@@ -71,13 +94,19 @@ public final class LiveRenderer {
     public let device: MTLDevice
     private let queue: MTLCommandQueue
     private var pipeline: MTLRenderPipelineState?
+    private var blurPipeline: MTLComputePipelineState?
 
     public private(set) var atlas: GlyphAtlas
     public private(set) var ramp: GlyphRamp
 
     private var atlasTexture: MTLTexture?
     private var cellTexture: MTLTexture?
-    private var glowTexture: MTLTexture?
+    /// Unblurred ink density, written from the CPU each frame.
+    private var glowSourceTexture: MTLTexture?
+    /// Ping-pong pair for the separable blur. The last vertical pass lands in
+    /// `glowPongTexture`, which is what the fragment shader samples.
+    private var glowPingTexture: MTLTexture?
+    private var glowPongTexture: MTLTexture?
 
     private var cols = 0
     private var rows = 0
@@ -86,7 +115,10 @@ public final class LiveRenderer {
     private var cellW = 1
     private var cellH = 1
 
-    private var glowPixels = [Float]()
+    // Reused every frame so a steady-state frame allocates nothing.
+    private var canvas = GlyphCanvas(cols: 1, rows: 1, cellAspect: 1, ramp: [])
+    private var cellBytes = [UInt8]()
+    private var glowSource = [Float16]()
 
     public init?(device: MTLDevice, ramp: GlyphRamp, cellPoints: Double, scale: CGFloat) {
         guard let queue = device.makeCommandQueue() else { return nil }
@@ -131,7 +163,9 @@ public final class LiveRenderer {
     }
 
     private func buildPipeline() {
-        let source = Self.shaderSource
+        // One library for both the composite shader and the glow blur, so the
+        // source is compiled once at startup.
+        let source = Self.shaderSource + "\n" + Self.glowBlurSource
         guard
             let library = try? device.makeLibrary(source: source, options: nil),
             let vertex = library.makeFunction(name: "galley_vertex"),
@@ -143,6 +177,10 @@ public final class LiveRenderer {
         desc.fragmentFunction = fragment
         desc.colorAttachments[0].pixelFormat = .bgra8Unorm
         pipeline = try? device.makeRenderPipelineState(descriptor: desc)
+
+        if let blur = library.makeFunction(name: "glow_blur_horizontal") {
+            blurPipeline = try? device.makeComputePipelineState(function: blur)
+        }
     }
 
     private func ensureTextures(width: Int, height: Int) {
@@ -161,11 +199,22 @@ public final class LiveRenderer {
         cellTexture = device.makeTexture(descriptor: cellDesc)
 
         let glowDesc = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .rgba32Float, width: c, height: r, mipmapped: false
+            pixelFormat: .rgba16Float, width: c, height: r, mipmapped: false
         )
-        glowDesc.usage = [.shaderRead]
-        glowTexture = device.makeTexture(descriptor: glowDesc)
-        glowPixels = [Float](repeating: 0, count: c * r * 4)
+        glowDesc.usage = [.shaderRead, .shaderWrite]
+        glowSourceTexture = device.makeTexture(descriptor: glowDesc)
+        glowPingTexture = device.makeTexture(descriptor: glowDesc)
+        glowPongTexture = device.makeTexture(descriptor: glowDesc)
+
+        let n = c * r
+        cellBytes = [UInt8](repeating: 0, count: n * 4)
+        glowSource = [Float16](repeating: 0, count: n * 4)
+        canvas = GlyphCanvas(
+            cols: c,
+            rows: r,
+            cellAspect: Double(cellW) / Double(cellH),
+            ramp: ramp.characters
+        )
     }
 
     private func prepare(
@@ -175,27 +224,32 @@ public final class LiveRenderer {
         width: Int,
         height: Int
     ) -> (MTLTexture, MTLTexture, LiveUniforms)? {
-        guard width > 0, height > 0, let atlasTexture else { return nil }
+        guard width > 0, height > 0, atlasTexture != nil else { return nil }
         ensureTextures(width: width, height: height)
-        guard let cellTexture, let glowTexture else { return nil }
+        guard let cellTexture, let glowSourceTexture, let glowPongTexture else { return nil }
 
-        var canvas = GlyphCanvas(
-            cols: cols,
-            rows: rows,
-            cellAspect: Double(cellW) / Double(cellH),
-            ramp: ramp.characters
-        )
+        clearCanvas()
         plate.draw(time: time, canvas: &canvas)
 
-        var cellBytes = [UInt8](repeating: 0, count: cols * rows * 4)
-        for i in 0..<(cols * rows) {
-            let cell = canvas.cells[i]
-            if cell.glyph == 0 { continue }
-            let o = i * 4
-            cellBytes[o] = UInt8(max(0, min(255, cell.ink.r * 255)))
-            cellBytes[o + 1] = UInt8(max(0, min(255, cell.ink.g * 255)))
-            cellBytes[o + 2] = UInt8(max(0, min(255, cell.ink.b * 255)))
-            cellBytes[o + 3] = cell.glyph
+        let n = cols * rows
+        cellBytes.withUnsafeMutableBufferPointer { out in
+            canvas.cells.withUnsafeBufferPointer { cells in
+                for i in 0..<n {
+                    let cell = cells[i]
+                    let o = i * 4
+                    if cell.glyph == 0 {
+                        out[o] = 0
+                        out[o + 1] = 0
+                        out[o + 2] = 0
+                        out[o + 3] = 0
+                    } else {
+                        out[o] = UInt8(max(0, min(255, cell.ink.r * 255)))
+                        out[o + 1] = UInt8(max(0, min(255, cell.ink.g * 255)))
+                        out[o + 2] = UInt8(max(0, min(255, cell.ink.b * 255)))
+                        out[o + 3] = cell.glyph
+                    }
+                }
+            }
         }
         cellBytes.withUnsafeBytes { raw in
             cellTexture.replace(
@@ -206,30 +260,30 @@ public final class LiveRenderer {
             )
         }
 
-        let n = cols * rows
-        if glowPixels.count != n * 4 {
-            glowPixels = [Float](repeating: 0, count: n * 4)
+        glowSource.withUnsafeMutableBufferPointer { glow in
+            canvas.cells.withUnsafeBufferPointer { cells in
+                for i in 0..<n {
+                    let cell = cells[i]
+                    let o = i * 4
+                    if cell.glyph == 0 {
+                        glow[o] = 0
+                        glow[o + 1] = 0
+                        glow[o + 2] = 0
+                    } else {
+                        glow[o] = Float16(cell.ink.r * cell.density)
+                        glow[o + 1] = Float16(cell.ink.g * cell.density)
+                        glow[o + 2] = Float16(cell.ink.b * cell.density)
+                    }
+                    glow[o + 3] = 1
+                }
+            }
         }
-        for i in 0..<n {
-            glowPixels[i * 4] = 0
-            glowPixels[i * 4 + 1] = 0
-            glowPixels[i * 4 + 2] = 0
-            glowPixels[i * 4 + 3] = 1
-        }
-        for i in 0..<n {
-            let cell = canvas.cells[i]
-            if cell.glyph == 0 { continue }
-            glowPixels[i * 4] = cell.ink.r * cell.density
-            glowPixels[i * 4 + 1] = cell.ink.g * cell.density
-            glowPixels[i * 4 + 2] = cell.ink.b * cell.density
-        }
-        blurRGB(&glowPixels, cols, rows, radius: 3, passes: 2)
-        glowPixels.withUnsafeBytes { raw in
-            glowTexture.replace(
+        glowSource.withUnsafeBytes { raw in
+            glowSourceTexture.replace(
                 region: MTLRegionMake2D(0, 0, cols, rows),
                 mipmapLevel: 0,
                 withBytes: raw.baseAddress!,
-                bytesPerRow: cols * 16
+                bytesPerRow: cols * 8
             )
         }
 
@@ -243,7 +297,51 @@ public final class LiveRenderer {
             grid: SIMD4(Float(cellW), Float(cellH), Float(cols), Float(rows)),
             target: SIMD4(Float(width), Float(height), Float(offsetX), Float(offsetY))
         )
-        return (cellTexture, glowTexture, uniforms)
+        return (cellTexture, glowPongTexture, uniforms)
+    }
+
+    /// Clears the reused canvas in place. Same state as a fresh GlyphCanvas,
+    /// which matters because `put` keeps the larger of two densities.
+    private func clearCanvas() {
+        canvas.cells.withUnsafeMutableBufferPointer { buf in
+            buf.update(repeating: Cell())
+        }
+    }
+
+    /// Two box-blur passes of radius 3, horizontal then vertical, on the GPU.
+    /// Same kernel and same clamp-to-edge handling as the old CPU loop, so the
+    /// glow reads the same. The last pass lands in `glowPongTexture`.
+    private func encodeGlowBlur(into buffer: MTLCommandBuffer) {
+        guard
+            let blurPipeline,
+            let src = glowSourceTexture,
+            let ping = glowPingTexture,
+            let pong = glowPongTexture,
+            cols > 0, rows > 0,
+            let encoder = buffer.makeComputeCommandEncoder()
+        else { return }
+
+        encoder.setComputePipelineState(blurPipeline)
+        let threads = MTLSize(width: 16, height: 16, depth: 1)
+        let groups = MTLSize(
+            width: (cols + 15) / 16,
+            height: (rows + 15) / 16,
+            depth: 1
+        )
+
+        func pass(from: MTLTexture, to: MTLTexture, horizontal: Bool) {
+            encoder.setTexture(from, index: 0)
+            encoder.setTexture(to, index: 1)
+            var horizontalFlag = horizontal ? UInt32(1) : UInt32(0)
+            encoder.setBytes(&horizontalFlag, length: MemoryLayout<UInt32>.stride, index: 0)
+            encoder.dispatchThreadgroups(groups, threadsPerThreadgroup: threads)
+        }
+
+        pass(from: src, to: ping, horizontal: true)
+        pass(from: ping, to: pong, horizontal: false)
+        pass(from: pong, to: ping, horizontal: true)
+        pass(from: ping, to: pong, horizontal: false)
+        encoder.endEncoding()
     }
 
     public func draw(in view: MTKView, plate: Plate, time: Double, glowScale: Double) {
@@ -262,8 +360,9 @@ public final class LiveRenderer {
         else { return }
 
         var uniforms = prepared.2
-        guard let buffer = queue.makeCommandBuffer(),
-              let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) else { return }
+        guard let buffer = queue.makeCommandBuffer() else { return }
+        encodeGlowBlur(into: buffer)
+        guard let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) else { return }
         encoder.setRenderPipelineState(pipeline)
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<LiveUniforms>.stride, index: 0)
         encoder.setFragmentTexture(prepared.0, index: 0)
@@ -304,8 +403,9 @@ public final class LiveRenderer {
         pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
 
         var uniforms = prepared.2
-        guard let buffer = queue.makeCommandBuffer(),
-              let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) else { return nil }
+        guard let buffer = queue.makeCommandBuffer() else { return nil }
+        encodeGlowBlur(into: buffer)
+        guard let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) else { return nil }
         encoder.setRenderPipelineState(pipeline)
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<LiveUniforms>.stride, index: 0)
         encoder.setFragmentTexture(prepared.0, index: 0)
@@ -348,6 +448,33 @@ public final class LiveRenderer {
             intent: .defaultIntent
         )
     }
+
+    private static let glowBlurSource = """
+    #include <metal_stdlib>
+    using namespace metal;
+
+    // One axis of a box blur, radius 3, clamp to edge. Same kernel the CPU
+    // loop used: sum 7 taps, divide by 7.
+    kernel void glow_blur_horizontal(texture2d<half, access::read> src [[texture(0)]],
+                                     texture2d<half, access::write> dst [[texture(1)]],
+                                     constant uint &horizontal [[buffer(0)]],
+                                     uint2 gid [[thread_position_in_grid]]) {
+        uint w = dst.get_width();
+        uint h = dst.get_height();
+        if (gid.x >= w || gid.y >= h) return;
+        float3 acc = float3(0.0);
+        for (int i = -3; i <= 3; ++i) {
+            uint2 at;
+            if (horizontal != 0) {
+                at = uint2(uint(clamp(int(gid.x) + i, 0, int(w) - 1)), gid.y);
+            } else {
+                at = uint2(gid.x, uint(clamp(int(gid.y) + i, 0, int(h) - 1)));
+            }
+            acc += float3(src.read(at).rgb);
+        }
+        dst.write(half4(half3(acc / 7.0), 1.0h), gid);
+    }
+    """
 
     private static let shaderSource = """
     #include <metal_stdlib>
@@ -411,41 +538,4 @@ public final class LiveRenderer {
         return float4(col, 1.0);
     }
     """
-}
-
-func blurRGB(_ data: inout [Float], _ w: Int, _ h: Int, radius: Int, passes: Int) {
-    guard radius > 0, w > 1, h > 1 else { return }
-    var tmp = [Float](repeating: 0, count: data.count)
-    let inv = 1 / Float(radius * 2 + 1)
-    for _ in 0..<passes {
-        for y in 0..<h {
-            let row = y * w
-            for ch in 0..<3 {
-                var acc: Float = 0
-                for x in -radius...radius {
-                    acc += data[(row + max(0, min(w - 1, x))) * 4 + ch]
-                }
-                for x in 0..<w {
-                    tmp[(row + x) * 4 + ch] = acc * inv
-                    let addX = min(w - 1, x + radius + 1)
-                    let subX = max(0, x - radius)
-                    acc += data[(row + addX) * 4 + ch] - data[(row + subX) * 4 + ch]
-                }
-            }
-        }
-        for x in 0..<w {
-            for ch in 0..<3 {
-                var acc: Float = 0
-                for y in -radius...radius {
-                    acc += tmp[(max(0, min(h - 1, y)) * w + x) * 4 + ch]
-                }
-                for y in 0..<h {
-                    data[(y * w + x) * 4 + ch] = acc * inv
-                    let addY = min(h - 1, y + radius + 1)
-                    let subY = max(0, y - radius)
-                    acc += tmp[(addY * w + x) * 4 + ch] - tmp[(subY * w + x) * 4 + ch]
-                }
-            }
-        }
-    }
 }

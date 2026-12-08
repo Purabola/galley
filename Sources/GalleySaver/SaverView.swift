@@ -20,7 +20,7 @@ public final class GalleySaverView: ScreenSaverView {
     private func commonInit() {
         wantsLayer = true
         layer?.backgroundColor = NSColor.black.cgColor
-        animationTimeInterval = 1.0 / 60.0
+        animationTimeInterval = 1.0 / 30.0
         buildSurface()
     }
 
@@ -29,6 +29,7 @@ public final class GalleySaverView: ScreenSaverView {
         let info = PlateCatalog.named(settings.sceneID) ?? PlateCatalog.fallback
         let view = AsciiSceneView(frame: bounds, plate: info.make(0x5EED_0001), settings: settings)
         view.autoresizingMask = [.width, .height]
+        view.preferredFramesPerSecond = 30
         addSubview(view)
         surface = view
         builtSettings = settings

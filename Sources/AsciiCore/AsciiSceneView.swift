@@ -17,7 +17,12 @@ public final class AsciiSceneView: MTKView, MTKViewDelegate {
     private var lastTick: CFTimeInterval = CACurrentMediaTime()
 
     public var isPausedForPower: Bool = false {
-        didSet { lastTick = CACurrentMediaTime() }
+        didSet {
+            guard isPausedForPower != oldValue else { return }
+            lastTick = CACurrentMediaTime()
+            // Stop the display link outright; a paused view should cost nothing.
+            isPaused = isPausedForPower
+        }
     }
 
     private var lastDrawn: TimeInterval = 0
@@ -108,13 +113,11 @@ public final class AsciiSceneView: MTKView, MTKViewDelegate {
     }
 
     public func draw(in view: MTKView) {
-        guard let renderer else { return }
+        guard let renderer, !isPausedForPower else { return }
         let now = CACurrentMediaTime()
         let dt = now - lastTick
         lastTick = now
-        if !isPausedForPower {
-            accumulated += dt * settings.speed
-        }
+        accumulated += dt * settings.speed
         lastDrawn = accumulated
         renderer.draw(in: view, plate: plate, time: accumulated, glowScale: max(0.05, settings.glow))
     }
