@@ -1,7 +1,12 @@
 import Foundation
 
-/// Deep water at 04:12. One big clownfish crosses slowly over a coral shelf,
-/// a loose school drifts behind it, and the reef breathes in the bottom fifth.
+/// 04:12 at 18 m. A parrotfish sleeps inside the mucus cocoon it spun at
+/// dusk, wedged on a boulder coral whose polyps are out to feed and glow a
+/// faint green. A few cardinalfish, the night shift, hang in the dark above.
+///
+/// Everything is drawn as a shaded image: each cell is a pixel whose colour
+/// carries the light and whose glyph weight follows it, so the subject reads
+/// as a solid lit body rather than as line art.
 public struct ReefScene: Plate {
     public static let id = "reef"
     public static let title = "Reef"
@@ -15,1024 +20,923 @@ public struct ReefScene: Plate {
 
     public var background: Backdrop {
         Backdrop(
-            top: Ink(0x0B1A27),
-            bottom: Ink(0x010306),
-            light: Ink(r: 0.012, g: 0.026, b: 0.040),
-            glowInk: Ink(0xD97A34),
-            lightCenter: SIMD2(0.46, 0.08),
-            lightRadius: 1.2,
-            vignette: 0.72
+            top: Ink(0x0A1C2B),
+            bottom: Ink(0x010307),
+            light: Ink(r: 0.020, g: 0.045, b: 0.060),
+            glowInk: Ink(0x6FD8C8),
+            lightCenter: SIMD2(0.40, 0.02),
+            lightRadius: 0.85,
+            vignette: 0.70
         )
     }
 
-    public var glowStrength: Float { 0.24 }
+    public var glowStrength: Float { 2.1 }
 
     // MARK: - Palette
 
-    /// Water colour that depth fog pulls things towards.
-    private static let water = Ink(0x0E2A38)
-    private static let beamInk = Ink(0x4E7F94)
-    private static let snowInk = Ink(0x9BB6BE)
+    private static let water = Ink(0x0B2131)
+    private static let moon = Ink(0x9CC4D2)
+    private static let snowInk = Ink(0x8FAAB4)
 
-    // hero fish
-    private static let orangeLit = Ink(0xF7A455)
-    private static let orange = Ink(0xE8762A)
-    private static let orangeDeep = Ink(0x8E3A12)
-    private static let orangeDark = Ink(0x4E1D08)
-    private static let band = Ink(0xEDEDE6)
-    private static let bandShade = Ink(0xA9ACA4)
-    private static let bandEdge = Ink(0x17130F)
-    private static let finInk = Ink(0xD2611F)
-    private static let finDark = Ink(0x8A3410)
-    private static let finEdge = Ink(0x5E2208)
-    private static let pupil = Ink(0x0B0A09)
-    private static let eyeRing = Ink(0x2A1509)
-    private static let eyeSpark = Ink(0xFFF6E8)
+    // parrotfish
+    private static let teal = Ink(0x2BC4AE)
+    private static let tealDeep = Ink(0x0B4F5A)
+    private static let tealLit = Ink(0x9AF5DD)
+    private static let salmon = Ink(0xF2876A)
+    private static let salmonDeep = Ink(0x8E3644)
+    private static let belly = Ink(0x9ED8C4)
+    private static let headMint = Ink(0x4FD6B0)
+    private static let copper = Ink(0xF08A4E)
+    private static let copperDeep = Ink(0x6A2414)
+    private static let copperLit = Ink(0xFFC98E)
+    private static let copperPale = Ink(0xF4B48C)
+    private static let beak = Ink(0xA8EEDD)
+    private static let beakLine = Ink(0x1E4A4A)
+    private static let finBlue = Ink(0x4A8CEB)
+    private static let finRose = Ink(0xF2708E)
+    private static let iris = Ink(0xF2B444)
+    private static let pupil = Ink(0x06090B)
+    private static let spark = Ink(0xFFF8EC)
 
-    // school
-    private static let schoolYellow = Ink(0xE8B84E)
-    private static let schoolTeal = Ink(0x4FA8A0)
-    private static let schoolBlue = Ink(0x5D86C4)
+    // cocoon
+    private static let mucus = Ink(0xA6E9EE)
+
+    // cardinalfish
+    private static let cardinal = Ink(0xE8683E)
+    private static let cardinalDark = Ink(0x6E2014)
+    private static let cardinalPale = Ink(0xF6B48A)
 
     // reef
-    private static let coralPink = Ink(0xC4708E)
-    private static let coralRose = Ink(0xA85A72)
-    private static let coralMauve = Ink(0x7E5A92)
-    private static let coralViolet = Ink(0x5E4A82)
-    private static let coralGreen = Ink(0x7FA87E)
-    private static let coralSea = Ink(0x4E7A6E)
-    private static let bedInk = Ink(0x0A1118)
-    private static let tentacleInk = Ink(0xB98AA8)
-    private static let tentacleTip = Ink(0xE8C8D2)
+    private static let boulder = Ink(0x3A3348)
+    private static let boulderLit = Ink(0x9C8676)
+    private static let polyp = Ink(0x7CF2B4)
+    private static let fan = Ink(0x8E2440)
+    private static let fanLit = Ink(0xF2785E)
+    private static let fanTip = Ink(0xF6D2C4)
+    private static let sponge = Ink(0x8C5CBC)
+    private static let ridge = Ink(0x1C2E44)
+    private static let sand = Ink(0x3A4C5A)
 
-    /// Symbol-only tone ladder, sparse to heavy. Shading must read as texture,
-    /// never as text, so letters are reserved for shapes (the o of an eye, the
-    /// o of a bubble, the arrows of a school fish).
-    private static let ladder: [Character] = [
-        " ", ".", ":", ";", "+", "*", "#", "%", "@",
-    ]
+    // MARK: - Glyphs
+
+    private struct Glyphs {
+        let ladder: [UInt8]
+        let dot, tick, colon, plus, star, slash, o: UInt8
+
+        init(_ c: GlyphCanvas) {
+            // solid tone ladder, light to heavy
+            ladder = [".", ":", "+", "o", "*", "#", "&", "8", "%", "@"].map { c.glyphIndex(of: $0) }
+            dot = c.glyphIndex(of: ".")
+            tick = c.glyphIndex(of: "'")
+            colon = c.glyphIndex(of: ":")
+            plus = c.glyphIndex(of: "+")
+            star = c.glyphIndex(of: "*")
+            slash = c.glyphIndex(of: "/")
+            o = c.glyphIndex(of: "o")
+        }
+
+        @inline(__always)
+        func solid(_ lum: Double) -> UInt8 {
+            let n = ladder.count - 1
+            var i = Int(lum * Double(n) + 0.5)
+            if i < 0 { i = 0 } else if i > n { i = n }
+            return ladder[i]
+        }
+    }
+
+    /// Write a cell outright. Unlike `canvas.put`, the density is replaced,
+    /// so a dark object in front never keeps the glow of what it covers.
+    @inline(__always)
+    private func set(_ canvas: inout GlyphCanvas, _ c: Int, _ r: Int, _ g: UInt8, _ ink: Ink, _ d: Double) {
+        guard c >= 0, c < canvas.cols, r >= 0, r < canvas.rows, g > 0 else { return }
+        let i = r * canvas.cols + c
+        canvas.cells[i].glyph = g
+        canvas.cells[i].ink = ink
+        canvas.cells[i].density = Float(max(0, min(1, d)))
+    }
+
+    // MARK: - Layout
+
+    /// Where the sleeper lies. Everything else is placed around it.
+    private struct Pose {
+        let aspect: Double
+        let x: Double          // body centre, world
+        let y: Double
+        let s: Double          // half body length, world
+        let tilt: Double       // radians, nose down positive
+        let cocoonX: Double
+        let cocoonY: Double
+        let cocoonRX: Double
+        let cocoonRY: Double
+        let floorY: Double     // sand level at the frame edges
+    }
+
+    private func pose(time: Double, canvas: GlyphCanvas) -> Pose {
+        let aspect = canvas.worldAspect
+        let length = min(0.50 * aspect, 0.80)
+        let s = length / 2
+        // a slow surge rocks the cocoon a hair; the fish itself does not swim
+        let surge = sin(time * 0.21) * 0.0035 + sin(time * 0.13 + 1.1) * 0.0025
+        let x = 0.515 * aspect + surge
+        let y = 0.455 + sin(time * 0.17 + 0.4) * 0.0030
+        let tilt = 0.070 + 0.012 * sin(time * 0.15)
+        return Pose(
+            aspect: aspect, x: x, y: y, s: s, tilt: tilt,
+            cocoonX: x - 0.14 * s, cocoonY: y + 0.01 * s,
+            cocoonRX: 1.34 * s, cocoonRY: 0.64 * s,
+            floorY: 0.885
+        )
+    }
 
     // MARK: - Draw
 
     public func draw(time: Double, canvas: inout GlyphCanvas) {
-        var glyphs = [UInt8](repeating: 0, count: Self.ladder.count)
-        for (i, ch) in Self.ladder.enumerated() {
-            glyphs[i] = canvas.glyphIndex(of: ch)
-        }
+        let g = Glyphs(canvas)
+        let p = pose(time: time, canvas: canvas)
 
-        drawShafts(time: time, canvas: &canvas, glyphs: glyphs)
-        drawSnow(time: time, canvas: &canvas, glyphs: glyphs)
-        drawBackReef(time: time, canvas: &canvas, glyphs: glyphs)
-        drawSchool(time: time, canvas: &canvas, glyphs: glyphs)
-        drawHeroFish(time: time, canvas: &canvas, glyphs: glyphs)
-        drawFrontReef(time: time, canvas: &canvas, glyphs: glyphs)
-        drawBubbles(time: time, canvas: &canvas, glyphs: glyphs)
+        drawShafts(time: time, canvas: &canvas, g: g)
+        drawSnow(time: time, canvas: &canvas, g: g, layer: 0)
+        drawRidge(time: time, canvas: &canvas, g: g, p: p)
+        drawFan(time: time, canvas: &canvas, g: g, p: p)
+        drawSponges(time: time, canvas: &canvas, g: g, p: p)
+        drawCardinals(time: time, canvas: &canvas, g: g, p: p)
+        drawBoulder(time: time, canvas: &canvas, g: g, p: p)
+        drawSleeper(time: time, canvas: &canvas, g: g, p: p)
+        drawSnow(time: time, canvas: &canvas, g: g, layer: 1)
+    }
+
+    // MARK: - The sleeper
+
+    private struct Shade {
+        var ink: Ink
+        var lum: Double
+        var density: Double
     }
 
     @inline(__always)
-    private func level(_ d: Double, _ glyphs: [UInt8]) -> UInt8 {
-        let n = glyphs.count - 1
-        var i = Int(d * Double(n) + 0.5)
-        if i < 1 { i = 1 }
-        if i > n { i = n }
-        return glyphs[i]
+    private static func add(_ a: Ink, _ b: Ink, _ k: Float) -> Ink {
+        Ink(r: a.r + b.r * k, g: a.g + b.g * k, b: a.b + b.b * k)
     }
 
-    private func put(_ canvas: inout GlyphCanvas, _ c: Int, _ r: Int, _ d: Double, _ ink: Ink, _ glyphs: [UInt8]) {
-        guard d > 0.02 else { return }
-        canvas.put(x: c, y: r, glyph: level(d, glyphs), ink: ink, density: Float(max(0.05, min(1, d))))
+    /// Light a surface point. `q` runs -1 (belly) to +1 (back), `gx` tips the
+    /// normal forwards (+) or backwards (-) where the body rounds off.
+    @inline(__always)
+    private static func light(q: Double, gx: Double) -> (Double, Double, Double) {
+        let nz = max(0, 1 - q * q).squareRoot()
+        var nx = gx
+        var ny = q * 0.95
+        var nzz = nz
+        let len = (nx * nx + ny * ny + nzz * nzz).squareRoot()
+        nx /= len; ny /= len; nzz /= len
+        // moon above, a touch towards the head
+        let lx = 0.28, ly = 0.84, lz = 0.46
+        let ndl = nx * lx + ny * ly + nzz * lz
+        let wrap = max(0, (ndl + 0.30) / 1.30)
+        // half vector with the viewer on +z
+        let hx = lx, hy = ly, hz = lz + 1
+        let hl = (hx * hx + hy * hy + hz * hz).squareRoot()
+        let ndh = max(0, (nx * hx + ny * hy + nzz * hz) / hl)
+        let spec = pow(ndh, 22)
+        return (wrap, spec, nzz)
     }
 
-    // MARK: - Hero fish
-
-    private func drawHeroFish(time: Double, canvas: inout GlyphCanvas, glyphs: [UInt8]) {
+    private func drawSleeper(time: Double, canvas: inout GlyphCanvas, g: Glyphs, p: Pose) {
         let cols = canvas.cols
         let rows = canvas.rows
-        let aspect = canvas.worldAspect
-        guard cols >= 30, rows >= 16 else { return }
+        let cw = canvas.cellW
+        let ch = canvas.cellH
+        let s = p.s
 
-        let cellAspect = aspect / Double(cols) * Double(rows)
+        let c0 = max(0, Int((p.cocoonX - p.cocoonRX * 1.04) / cw))
+        let c1 = min(cols - 1, Int((p.cocoonX + p.cocoonRX * 1.04) / cw) + 1)
+        let r0 = max(0, Int((p.cocoonY - p.cocoonRY * 1.06) / ch))
+        let r1 = min(rows - 1, Int((p.cocoonY + p.cocoonRY * 1.06) / ch) + 1)
+        guard c0 <= c1, r0 <= r1, s > 0.02 else { return }
 
-        // One crossing every half period; the fish slows and turns at the edges.
-        let period = 96.0
-        let ang = 2 * Double.pi * time / period
-        let worldX = 0.5 * aspect + 0.245 * aspect * sin(ang)
-        let facing = tanh(cos(ang) * 5.5)          // quick, smooth mirror at the turn
-        let turn = 1 - abs(facing)                 // 0 cruising, 1 mid-turn
-        let bulge = 1.0 + 0.22 * turn
+        let ct = cos(p.tilt), st = sin(p.tilt)
 
-        let bob = 0.020 * sin(time * 0.31) + 0.007 * sin(time * 0.77 + 1.3)
-        let drift = 0.010 * sin(time * 0.19 + 0.6)
-        let cx = worldX / aspect * Double(cols)
-        let cy = (0.470 + bob + drift) * Double(rows)
+        // breathing: the gill cover and pectoral fin are the only things awake
+        let breath = sin(time * 1.05)
+        let gillR = 0.355 + 0.010 * breath
+        let finAng = Double.pi * 1.10 + 0.16 * sin(time * 0.92 + 0.6) + 0.05 * sin(time * 2.1)
+        let finCos = cos(finAng), finSin = sin(finAng)
+        let tailSway = 0.035 * sin(time * 0.55 + 0.3)
 
-        // body: nose to peduncle, a hero two fifths of the frame across
-        let bodyLen = 0.400 * Double(cols)          // cells
-        let a = bodyLen / 2.0                       // half body length, cells
-        var b = bodyLen * cellAspect / 4.40         // half body height, 2.2 : 1
-        let bMax = 0.170 * Double(rows)             // height cap for ultrawide frames
-        if b > bMax { b = bMax }
-        guard a > 3.0, b > 1.0 else { return }
-
-        let c0 = max(0, Int(cx - 1.56 * a))
-        let c1 = min(cols - 1, Int(cx + 1.56 * a) + 1)
-        let r0 = max(0, Int(cy - 1.50 * b * bulge))
-        let r1 = min(rows - 1, Int(cy + 1.45 * b * bulge) + 1)
-        guard c0 <= c1, r0 <= r1 else { return }
-
-        // Solid body tones, light to heavy. Never a dot inside the silhouette.
-        let plus = canvas.glyphIndex(of: "+")
-        let star = canvas.glyphIndex(of: "*")
-        let hash = canvas.glyphIndex(of: "#")
-        let pct = canvas.glyphIndex(of: "%")
-        let atSign = canvas.glyphIndex(of: "@")
-
-        @inline(__always) func tone(_ w: Double) -> UInt8 {
-            let i = Int(max(0, min(1, w)) * 3 + 0.5)
-            switch i {
-            case 0: return plus
-            case 1: return star
-            case 2: return hash
-            default: return pct
-            }
-        }
-
-        let wPhase = time * 1.85
-        let flutter = sin(time * 2.35 + 0.7) * 0.24
-        let flutterCos = cos(flutter)
-        let flutterSin = sin(flutter)
-
-        // near-symmetric oval: round head in front, narrowing to a slim peduncle
-        @inline(__always) func bodyHalf(_ u: Double) -> Double {
-            if u >= 0.06 {
-                let t = (u - 0.06) / 0.93
-                return t >= 1 ? 0 : (1 - t * t).squareRoot() * (1 - 0.06 * t * t)
-            }
-            let s = (0.06 - u) / 0.99
-            if s >= 1 { return 0 }
-            let base = (1 - s * s).squareRoot()
-            return base * (1 - 0.44 * s * s)
-        }
-
-        @inline(__always) func waveOffset(_ u: Double) -> Double {
-            var f = (0.62 - u) / 1.80
-            if f < 0 { f = 0 } else if f > 1 { f = 1 }
-            f = f * f * (3 - 2 * f)
-            return (0.03 + 0.26 * f) * sin(u * 2.85 - wPhase)
-        }
-
-        // three clean stripes across the body, head to tail
-        let bandOne = 0.56, bandTwo = -0.03, bandThree = -0.64
-        let bandOneW = 0.070, bandTwoW = 0.088, bandThreeW = 0.062
+        // cocoon surface
+        let cocoonPhase = time * 0.11
 
         for r in r0...r1 {
-            let vy = Double(r) + 0.5
+            let wy = (Double(r) + 0.5) * ch
             for c in c0...c1 {
-                let vx = Double(c) + 0.5
-                // the turn mirrors the fish and foreshortens it, so the flip
-                // happens while it is nearly edge-on
-                let mirror: Double = facing >= 0 ? 1 : -1
-                let squash = max(0.07, abs(facing))
-                let u = ((vx - cx) / a) * mirror / squash
-                let v = (cy - vy) / (b * bulge) - waveOffset(u)
+                let wx = (Double(c) + 0.5) * cw
 
-                // ---- pectoral fin, drawn over the flank
-                let pdu = (u - 0.30) / 0.16
-                let pdv = (v + 0.10) / 0.26
-                let pu = pdu * flutterCos + pdv * flutterSin
-                let pv = -pdu * flutterSin + pdv * flutterCos
-                let p2 = pu * pu + pv * pv
-                if p2 <= 1.0 && abs(v) < 1.6 {
-                    let rad = p2.squareRoot()
-                    var glyph = star
-                    var d = 0.80
-                    var ink = Self.finInk.mix(Self.orange, 0.22)
-                    if (u * 30).truncatingRemainder(dividingBy: 1) < 0.32 {
-                        glyph = plus
-                        d = 0.72
-                        ink = Self.finDark.mix(Self.finInk, 0.35)
-                    }
-                    if rad > 0.80 {
-                        ink = Self.finEdge
-                        glyph = plus
-                        d = 0.62
-                    }
-                    canvas.put(x: c, y: r, glyph: glyph, ink: ink, density: Float(d))
+                // --- fish local frame
+                let dx = (wx - p.x) / s
+                let dy = (p.y - wy) / s
+                let u = dx * ct + dy * st
+                let v = -dx * st + dy * ct
+
+                let shade: Shade? = fishShade(
+                    u: u, v: v, time: time, gillR: gillR,
+                    finCos: finCos, finSin: finSin, tailSway: tailSway, g: g
+                )
+
+                // --- cocoon
+                let ex = (wx - p.cocoonX) / p.cocoonRX
+                let ey = (p.cocoonY - wy) / p.cocoonRY
+                let ang = atan2(ey, ex)
+                let wob = 1 + 0.022 * sin(3 * ang + cocoonPhase * 1.3) + 0.012 * sin(5 * ang - cocoonPhase + 1.7)
+                let rho = (ex * ex + ey * ey).squareRoot() / wob
+                if rho > 1.035 && shade == nil { continue }
+
+                // fresnel: the film is clear face-on and bright edge-on
+                let fres = pow(smoothstep(0.80, 1.0, rho), 3.0)
+                // a sheen that crawls slowly over the film
+                let ripple = 0.5 + 0.5 * sin(ex * 7.0 + ey * 4.0 - time * 0.38) * sin(ex * 3.1 - ey * 6.3 + time * 0.23)
+                // moon caught on the upper left, a small second glint low right
+                let h1 = exp(-((ang - 2.15) * (ang - 2.15)) / 0.05) * smoothstep(0.90, 0.985, rho) * smoothstep(1.02, 0.975, rho)
+                let h2 = exp(-((ang + 0.75) * (ang + 0.75)) / 0.035) * smoothstep(0.88, 0.99, rho) * smoothstep(1.03, 0.98, rho)
+
+                if var sh = shade {
+                    // seen through the film: a little cooler and hazier towards the rim
+                    let k = Float(0.50 * fres + 0.10)
+                    sh.ink = sh.ink.mix(Self.mucus.scaled(Float(0.25 + 0.6 * sh.lum)), k * 0.6)
+                    let dither = (hash2(c, r, seed &+ 17) - 0.5) * 0.10
+                    set(&canvas, c, r, g.solid(0.36 + 0.64 * sh.lum + dither), sh.ink.scaled(1.22), sh.density)
                     continue
                 }
 
-                let hh = bodyHalf(u)
+                var b = 0.03 + 0.42 * fres * (0.60 + 0.40 * ripple)
+                if rho > 0.975 && rho <= 1.0 { b = max(b, 0.40 + 0.14 * ripple) }
+                if rho > 1.0 {
+                    // the soft outer skin, fading into water
+                    b = 0.22 * smoothstep(1.03, 1.0, rho)
+                }
+                b += 0.75 * h1 + 0.45 * h2
+                b = min(1, b)
 
-                if hh > 0.001 && abs(v) <= hh {
-                    let e = (hh - abs(v)) / hh                 // 0 rim, 1 centre
-                    let q = v / hh                             // -1 belly, +1 back
-                    // light from above: bright back, mid flank, darker orange low.
-                    // The whole body stays solid; only its tone changes.
-                    var lit = 0.30 + 0.70 * smoothstep(-0.94, 0.92, q)
-                    lit *= 0.82 + 0.18 * smoothstep(0.0, 0.40, e)
-
-                    var bandKind = 0
-                    if abs(u - bandOne) < bandOneW {
-                        bandKind = 1
-                    } else if abs(u - bandTwo) < bandTwoW {
-                        bandKind = 1
-                    } else if abs(u - bandThree) < bandThreeW {
-                        bandKind = 1
-                    } else if abs(u - bandOne) < bandOneW + 0.030
-                        || abs(u - bandTwo) < bandTwoW + 0.030
-                        || abs(u - bandThree) < bandThreeW + 0.030 {
-                        bandKind = 2
-                    }
-
-                    var ink: Ink
-                    var glyph: UInt8
-                    var d: Double
-                    if bandKind == 1 {
-                        ink = Self.band.mix(Self.bandShade, Float(0.52 * smoothstep(0.80, 0.22, lit)))
-                        glyph = tone(0.62 + 0.42 * lit)
-                        d = 0.90 + 0.10 * lit
-                    } else if bandKind == 2 {
-                        ink = Self.bandEdge.mix(Self.orangeDark, 0.28)
-                        glyph = plus
-                        d = 0.70
-                    } else if v < 0 && (hh + v) * (b * bulge) < 1.0 {
-                        // thin dark rim, one cell deep, along the belly
-                        ink = Self.orangeDeep.mix(Self.orangeDark, 0.55)
-                        glyph = plus
-                        d = 0.84
-                    } else {
-                        ink = Self.orangeDeep.mix(Self.orange, Float(smoothstep(0.24, 0.62, lit)))
-                        ink = ink.mix(Self.orangeLit, Float(smoothstep(0.62, 0.95, lit)))
-                        glyph = tone((lit - 0.20) * 1.05)
-                        d = 0.86 + 0.14 * lit
-                    }
-
-                    // gill curve
-                    let gu = (u - 0.40) / 0.52
-                    let gv = (v - 0.02) / 1.10
-                    let gg = gu * gu + gv * gv
-                    if u < 0.42 && u > 0.18 && gg > 0.90 && gg < 1.05 && bandKind == 0 {
-                        ink = Self.orangeDark.mix(ink, 0.30)
-                        glyph = plus
-                    }
-
-                    // eye: dark ring, black pupil, one bright spark
-                    let eu = (u - 0.700) / 0.082
-                    let ev = (v - 0.10) / 0.230
-                    let e2 = eu * eu + ev * ev
-                    if e2 <= 1.0 {
-                        let hu = (u - 0.669) / 0.040
-                        let hv = (v - 0.185) / 0.105
-                        if hu * hu + hv * hv <= 1.0 {
-                            ink = Self.eyeSpark
-                            glyph = atSign
-                            d = 1.0
-                        } else if e2 < 0.40 {
-                            ink = Self.pupil
-                            glyph = atSign
-                            d = 0.96
-                        } else {
-                            ink = Self.eyeRing
-                            glyph = hash
-                            d = 0.88
-                        }
-                    }
-
-                    // mouth
-                    if u > 0.955 && abs(v + 0.02) < 0.09, bandKind == 0 {
-                        ink = Self.orangeDark.mix(ink, 0.55)
-                        glyph = plus
-                    }
-
-                    canvas.put(x: c, y: r, glyph: glyph, ink: ink, density: Float(max(0.05, min(1, d))))
+                if b < 0.16 {
+                    // the clear middle: a few suspended specks
+                    let n = hash2(c, r, seed &+ 211)
+                    if n > b * 1.8 { continue }
+                    let ink = Self.mucus.scaled(Float(0.30 + 0.9 * b))
+                    set(&canvas, c, r, n < b * 0.9 ? g.colon : g.dot, ink, 0.08)
                     continue
                 }
-
-                // ---- caudal fin: a broad fan on its own, behind the peduncle
-                if u < -0.78 && u > -1.46 {
-                    let tu = (u + 1.09) / 0.37
-                    let tv = v / 0.76
-                    let t2 = tu * tu + tv * tv
-                    if t2 <= 1.0 {
-                        let rad = t2.squareRoot()
-                        // rays fan out from the peduncle
-                        let ang2 = atan2(v, (u + 1.10) * 0.80)
-                        let ray = sin(ang2 * 10.0)
-                        var glyph = star
-                        var d = 0.78
-                        var ink = Self.finInk
-                        if ray > 0.50 {
-                            glyph = plus
-                            d = 0.68
-                            ink = Self.finDark
-                        }
-                        if rad > 0.74 {
-                            ink = Self.finEdge
-                            glyph = plus
-                            d = 0.58
-                        }
-                        canvas.put(x: c, y: r, glyph: glyph, ink: ink, density: Float(d))
-                        continue
-                    }
-                }
-
-                // ---- dorsal / anal / pelvic fins: small, tight to the body
-                var finHeight = 0.0
-                var lower = false
-                if v > 0 {
-                    if u < 0.48 && u > -0.42 {
-                        let t = (0.48 - u) / 0.90
-                        finHeight = 0.26 * sin(Double.pi * t) * (0.94 + 0.10 * sin(u * 18))
-                    }
-                } else if u < 0.32 && u > 0.04 {
-                    let t = (0.32 - u) / 0.28
-                    finHeight = 0.22 * sin(Double.pi * t)
-                    lower = true
-                } else if u < -0.02 && u > -0.62 {
-                    let t = (-0.02 - u) / 0.60
-                    finHeight = 0.20 * sin(Double.pi * t)
-                    lower = true
-                }
-                guard finHeight > 0.02 else { continue }
-                let av = abs(v)
-                guard av <= hh + finHeight else { continue }
-
-                let outer = (av - hh) / max(0.02, finHeight)     // 0 at body, 1 at the edge
-                var glyph = star
-                var d = 0.74
-                var ink = lower ? Self.finDark : Self.finInk
-                if sin(u * 17 + 1.1) > 0.45 {
-                    ink = ink.mix(Self.finEdge, 0.45)
-                    glyph = plus
-                    d = 0.64
-                }
-                if outer > 0.78 {
-                    ink = Self.finEdge
-                    glyph = plus
-                    d = 0.56
-                }
-                canvas.put(x: c, y: r, glyph: glyph, ink: ink, density: Float(d))
+                let ink = Self.mucus.scaled(Float(0.30 + 0.72 * b)).mix(Self.spark, Float(0.6 * (h1 + h2)))
+                set(&canvas, c, r, g.solid(0.08 + 0.92 * b), ink, 0.10 + 0.75 * b)
             }
         }
     }
 
-    // MARK: - School
+    // profile of the body, in half-length units
+    @inline(__always)
+    private static func centreLine(_ u: Double) -> Double {
+        // the forehead is steep and the beak sits low
+        -0.10 * pow(smoothstep(0.25, 1.0, u), 1.5)
+    }
 
-    private func drawSchool(time: Double, canvas: inout GlyphCanvas, glyphs: [UInt8]) {
+    @inline(__always)
+    private static func topHalf(_ u: Double) -> Double {
+        if u >= 0.10 {
+            let t = (u - 0.10) / 0.90
+            if t >= 1 { return 0 }
+            return 0.385 * pow(max(0, 1 - pow(t, 1.7)), 0.62)
+        }
+        let t = min(1, (0.10 - u) / 0.96)
+        return 0.088 + 0.297 * pow(cos(t * Double.pi / 2), 1.25)
+    }
+
+    @inline(__always)
+    private static func bottomHalf(_ u: Double) -> Double {
+        if u >= 0.10 {
+            let t = (u - 0.10) / 0.90
+            if t >= 1 { return 0 }
+            return 0.330 * pow(max(0, 1 - pow(t, 1.9)), 0.55)
+        }
+        let t = min(1, (0.10 - u) / 0.96)
+        return 0.080 + 0.250 * pow(cos(t * Double.pi / 2), 1.25)
+    }
+
+    /// Fin membrane: teal at the root, rose through the middle, a blue margin.
+    @inline(__always)
+    private static func finInk(_ outer: Double, ray: Double, lit: Double) -> (Ink, Double) {
+        var ink = Self.teal.mix(Self.finRose, Float(smoothstep(0.10, 0.45, outer)))
+        ink = ink.mix(Self.finBlue, Float(smoothstep(0.70, 0.90, outer)))
+        let lum = 0.42 + 0.20 * ray + 0.22 * lit - 0.10 * smoothstep(0.8, 1.0, outer)
+        return (ink.scaled(Float(0.30 + 0.85 * lum)), lum)
+    }
+
+    private func fishShade(
+        u: Double, v: Double, time: Double, gillR: Double,
+        finCos: Double, finSin: Double, tailSway: Double, g: Glyphs
+    ) -> Shade? {
+        guard u > -1.40, u < 1.06, abs(v) < 0.60 else { return nil }
+        let cl = Self.centreLine(u)
+        let top = Self.topHalf(u)
+        let bot = Self.bottomHalf(u)
+        var inBody = u > -0.90 && v <= cl + top && v >= cl - bot
+        // the beak juts a little past the round forehead
+        let bv0 = v - cl
+        let beakHalf = 0.085 * max(0, 1 - pow(max(0, u - 0.86) / 0.19, 2)).squareRoot()
+        if u > 0.86 && u < 1.05 && abs(bv0 + 0.005) < beakHalf { inBody = true }
+
+        // ---- pectoral fin, a translucent paddle over the flank
+        let pu0 = u - 0.40
+        let pv0 = v - (cl - 0.07)
+        let pu = pu0 * finCos + pv0 * finSin
+        let pv = -pu0 * finSin + pv0 * finCos
+        // pu runs out along the fin (positive), pv across it
+        if pu > 0 && pu < 0.32 {
+            let w = 0.030 + 0.085 * sin(Double.pi * min(1, pu / 0.32 * 0.90 + 0.05))
+            if abs(pv) < w {
+                let ray = 0.5 + 0.5 * cos(atan2(pv, pu + 0.03) * 24)
+                let outer = pu / 0.32
+                var ink = Self.iris.mix(Self.finRose, Float(smoothstep(0.15, 0.75, outer)))
+                ink = ink.mix(Self.finBlue, Float(smoothstep(0.82, 0.98, outer) * 0.7))
+                let lum = 0.55 + 0.20 * ray - 0.10 * outer
+                ink = ink.scaled(Float(0.30 + 0.80 * lum))
+                if inBody, let under = bodyShade(u: u, v: v, cl: cl, top: top, bot: bot, gillR: gillR) {
+                    // the flank shows through
+                    return Shade(ink: under.ink.mix(ink, 0.62), lum: max(0.45, under.lum * 0.4 + lum * 0.6), density: 0.8)
+                }
+                return Shade(ink: ink, lum: lum, density: 0.65)
+            }
+        }
+
+        if inBody {
+            return bodyShade(u: u, v: v, cl: cl, top: top, bot: bot, gillR: gillR)
+        }
+
+        // ---- tail fin: a broad, lunate fan behind the peduncle
+        if u <= -0.84 {
+            let k = smoothstep(-0.86, -1.22, u)
+            let vv = v - tailSway * k * k - cl
+            let half = 0.085 + 0.34 * pow(k, 0.85)
+            let end = -1.16 - 0.20 * pow(min(1, abs(vv) / 0.42), 2.2)
+            if abs(vv) < half && u > end {
+                let ang = atan2(vv, -(u + 0.78))
+                let ray = 0.5 + 0.5 * cos(ang * 20)
+                let outer = 1 - (u - end) / max(0.05, -0.84 - end)    // 0 at root, 1 at the edge
+                let lit = 0.5 + 0.5 * (vv / max(0.1, half))
+                let (ink, lum) = Self.finInk(outer, ray: ray, lit: lit)
+                return Shade(ink: ink, lum: lum, density: 0.7)
+            }
+            return nil
+        }
+
+        // ---- dorsal, anal and pelvic fins
+        var height = 0.0
+        var lower = false
+        var dist = 0.0
+        if v > cl {
+            if u < 0.46 && u > -0.70 {
+                let t = (0.46 - u) / 1.16
+                height = 0.110 * pow(sin(Double.pi * min(1, t * 0.86 + 0.04)), 0.5) * (1 + 0.25 * smoothstep(0.4, 0.85, t))
+                dist = v - cl - top
+            }
+        } else {
+            if u < -0.10 && u > -0.70 {
+                let t = (-0.10 - u) / 0.60
+                height = 0.100 * pow(sin(Double.pi * min(1, t * 0.88 + 0.06)), 0.55)
+                dist = cl - v - bot
+                lower = true
+            } else if u < 0.38 && u > 0.06 {
+                // pelvic fin, swept back
+                let t = (0.38 - u) / 0.32
+                height = 0.10 * sin(Double.pi * pow(t, 0.7)) * (1 - 0.35 * t)
+                dist = cl - v - bot
+                lower = true
+            }
+        }
+        guard height > 0.01, dist >= 0, dist < height else { return nil }
+        let outer = dist / height
+        let ray = 0.5 + 0.5 * cos(u * 52)
+        let (ink, lum) = Self.finInk(outer, ray: ray, lit: lower ? 0.15 : 0.75)
+        return Shade(ink: ink, lum: lum, density: 0.65)
+    }
+
+    private func bodyShade(u: Double, v: Double, cl: Double, top: Double, bot: Double, gillR: Double) -> Shade? {
+        let q = v >= cl ? (v - cl) / max(0.01, top) : (v - cl) / max(0.01, bot)
+        // the normal leans forwards on the head and back along the taper
+        let upper = v >= cl
+        let rA = upper ? Self.topHalf(u - 0.025) : Self.bottomHalf(u - 0.025)
+        let rB = upper ? Self.topHalf(u + 0.025) : Self.bottomHalf(u + 0.025)
+        let slope = max(-3.0, min(3.0, -(rB - rA) / 0.05))
+        let gx = slope * max(0, 1 - q * q).squareRoot() * 0.8
+        let (wrap, spec, nz) = Self.light(q: q, gx: gx)
+
+        // gill cover edge, opening and closing with each breath
+        let gu = u - 0.80
+        let gv = (v - cl + 0.02) * 0.92
+        let gRad = (gu * gu + gv * gv).squareRoot()
+        let gd = abs(gRad - gillR)
+        let onHead = gRad < gillR
+
+        // ---- base colour: a warm copper front, a green back half
+        let warmth = smoothstep(0.02, 0.42, u + 0.06 * q)
+        var base = Self.teal.mix(Self.copper, Float(warmth))
+
+        // belly pales out
+        base = base.mix(Self.belly.mix(Self.copperPale, Float(warmth)), Float(smoothstep(-0.35, -0.90, q) * 0.50))
+
+        // scales: offset rows of crescents, the free edge towards the tail
+        var scale = 0.0
+        if !onHead {
+            let sw = 0.150, shh = 0.118
+            let rowF = (v - cl) / shh + 0.5
+            let row = Int(floor(rowF))
+            let fy = rowF - floor(rowF)
+            let su = u / sw + (row & 1 == 0 ? 0 : 0.5)
+            let fx = su - floor(su)
+            let bend = 0.08 + 0.46 * (2 * fy - 1) * (2 * fy - 1)
+            let d = fx - bend
+            let edge = d >= 0 ? smoothstep(0.26, 0.04, d) : smoothstep(-0.08, 0.0, d)
+            let fade = smoothstep(-0.95, -0.72, u) * (1 - 0.5 * smoothstep(-0.4, -0.95, q))
+            scale = edge * fade
+            base = base.mix(warmth > 0.5 ? Self.salmonDeep : Self.salmon, Float(scale * 0.55))
+        }
+
+        // head: a green muzzle round the beak, and a green line back to the eye
+        if u > 0.50 {
+            let mu = (u - 0.98) / 0.22
+            let mv = (v - cl + 0.01) / 0.150
+            let muzzle = smoothstep(1.0, 0.80, (mu * mu + mv * mv).squareRoot())
+            let e1 = abs(v - (0.105 + (u - 0.62) * -0.38))
+            let line = smoothstep(0.040, 0.020, e1) * smoothstep(0.66, 0.72, u) * smoothstep(0.95, 0.86, u)
+            base = base.mix(Self.headMint, Float(max(muzzle, line) * 0.92))
+        }
+
+        if gd < 0.030 && u < 0.66 {
+            base = base.mix(Self.salmonDeep, Float(smoothstep(0.030, 0.010, gd) * 0.9))
+        }
+
+        var lum = (0.26 + 0.74 * wrap) * (1 - 0.16 * scale)
+        let deep = Self.tealDeep.mix(Self.copperDeep, Float(warmth))
+        var ink = deep.mix(base, Float(smoothstep(0.02, 0.55, lum)))
+        ink = ink.mix(Self.tealLit.mix(Self.copperLit, Float(warmth)), Float(smoothstep(0.78, 1.0, lum) * 0.28))
+        ink = ink.scaled(Float(0.34 + 0.80 * lum))
+        ink = Self.add(ink, Self.spark, Float(spec * 0.50))
+        // a cool bounce from the film along the silhouette
+        ink = Self.add(ink, Self.mucus, Float(pow(1 - nz, 3) * 0.14))
+        // and a faint green uplight from the polyps below
+        ink = Self.add(ink, Self.polyp, Float(0.12 * smoothstep(-0.15, -1.0, q)))
+
+        // beak: fused teeth, pale, with the jaw line
+        let bv = v - cl
+        let beakHalf = 0.090 * max(0, 1 - pow(max(0, u - 0.86) / 0.19, 2)).squareRoot()
+        if u > 0.86 && abs(bv + 0.005) < beakHalf {
+            let jaw = abs(bv + 0.004)
+            let shine = smoothstep(-0.06, 0.08, bv)
+            ink = Self.beak.scaled(Float(0.55 + 0.50 * shine))
+            lum = 0.55 + 0.40 * shine
+            if jaw < 0.014 && u > 0.88 {
+                ink = Self.beakLine
+                lum = 0.35
+            }
+        }
+
+        // eye: gold ring, black pupil, the moon in it
+        let eu = u - 0.615
+        let ev = v - 0.110
+        let er = (eu * eu + ev * ev).squareRoot()
+        if er < 0.100 {
+            let su = eu + 0.026, sv = ev - 0.030
+            if su * su + sv * sv < 0.030 * 0.030 {
+                return Shade(ink: Self.spark, lum: 1.0, density: 1.0)
+            }
+            if er < 0.058 {
+                return Shade(ink: Self.pupil, lum: 0.95, density: 0.1)
+            }
+            let ring = Self.iris.mix(Self.spark, Float(0.25 * smoothstep(0.0, 0.08, ev)))
+            return Shade(ink: ring.scaled(Float(0.80 + 0.30 * wrap)), lum: 0.9, density: 1.0)
+        }
+        if er < 0.118 {
+            // a thin dark rim of skin round the eye makes it pop
+            ink = ink.mix(deep.scaled(0.4), 0.75)
+            lum *= 0.7
+        }
+
+        return Shade(ink: ink, lum: min(1, lum), density: 0.45 + 0.55 * lum)
+    }
+
+    // MARK: - Boulder coral
+
+    private func drawBoulder(time: Double, canvas: inout GlyphCanvas, g: Glyphs, p: Pose) {
         let cols = canvas.cols
         let rows = canvas.rows
-        let aspect = canvas.worldAspect
-        guard cols > 40 else { return }
+        let cw = canvas.cellW
+        let ch = canvas.cellH
 
-        let period = 132.0
-        let count = 7
-        let baseAng = 2 * Double.pi * time / period
+        // a half-buried ball of coral; the cocoon lies in a dip on its crown
+        let bx = p.cocoonX + 0.10 * p.s
+        let bw = min(1.70 * p.s, 0.50 * p.aspect)
+        let crown = p.cocoonY + p.cocoonRY * 0.55
+        let bh = p.floorY + 0.02 - crown
+        let r0 = max(0, Int((crown - 0.03) / ch))
+
+        // moon from the upper left, a little in front
+        let lx = -0.38, ly = 0.78, lz = 0.50
+
+        for r in r0..<rows {
+            let wy = (Double(r) + 0.5) * ch
+            for c in 0..<cols {
+                let wx = (Double(c) + 0.5) * cw
+                if wy >= p.floorY {
+                    drawSandCell(canvas: &canvas, g: g, c: c, r: r, wx: wx, wy: wy, depth: wy - p.floorY, time: time)
+                }
+                let ex = (wx - bx) / bw
+                guard abs(ex) < 1.05 else { continue }
+                // lumpy outline
+                let lumps = 0.035 * sin(ex * 9.0 + 1.3) + 0.020 * sin(ex * 23.0 + 0.4)
+                let ey = (p.floorY + 0.02 - wy) / bh
+                let rr = ex * ex + ey * ey
+                let edge = 1 + lumps * max(0, ey)
+                guard ey > -0.1, rr < edge * edge else { continue }
+
+                // ball normal, roughened by the knobbly surface
+                let knobA = sin(wx * 61.0 + sin(wy * 37.0) * 1.7)
+                let knobB = sin(wy * 53.0 + wx * 11.0)
+                var nx = ex + 0.10 * knobA
+                var ny = max(0, ey) + 0.10 * knobB
+                var nz = max(0, 1 - ex * ex - ey * ey).squareRoot() + 0.15
+                let nl = (nx * nx + ny * ny + nz * nz).squareRoot()
+                nx /= nl; ny /= nl; nz /= nl
+                var lum = max(0, nx * lx + ny * ly + nz * lz)
+                lum = 0.03 + 0.62 * pow(lum, 1.4)
+
+                // shadow and occlusion under the cocoon
+                let ox = (wx - p.cocoonX) / (p.cocoonRX * 0.95)
+                let oy = (wy - (p.cocoonY + p.cocoonRY * 0.90)) / 0.10
+                let occ = exp(-(ox * ox * 1.8 + oy * oy))
+                lum *= 1 - 0.65 * occ
+                // the base sinks into the dark sand
+                lum *= 0.08 + 0.92 * smoothstep(0.0, 0.55, ey)
+
+                var ink = Self.boulder.mix(Self.boulderLit, Float(smoothstep(0.12, 0.75, lum)))
+                ink = ink.scaled(Float(0.30 + 0.90 * lum))
+                // light from the cocoon film on the rock just below it
+                ink = Self.add(ink, Self.mucus, Float(0.16 * occ))
+                let dither = (hash2(c, r, seed &+ 19) - 0.5) * 0.10
+                var glyph = g.solid(0.04 + 0.95 * lum + dither)
+                var dens = 0.05 + 0.25 * lum
+
+                // polyps out to feed: green fluorescent points, thickest on
+                // the crown, twinkling slowly
+                let h = hash2(c, r, seed &+ 401)
+                let crownBand = smoothstep(0.55, 0.95, ey) * (1 - 0.8 * occ)
+                if h > 1 - 0.30 * crownBand - 0.015 {
+                    let tw = 0.5 + 0.5 * sin(time * (0.30 + 0.30 * hash2(r, c, seed &+ 9)) + h * 40)
+                    let bright = (0.30 + 0.70 * tw) * (0.30 + 0.70 * crownBand)
+                    ink = Self.polyp.scaled(Float(0.30 + 0.85 * bright))
+                    glyph = h > 0.975 ? g.star : (h > 0.90 ? g.plus : g.colon)
+                    dens = 0.30 + 0.60 * bright
+                } else if lum < 0.05 {
+                    continue
+                }
+                set(&canvas, c, r, glyph, ink, dens)
+            }
+        }
+    }
+
+    private func drawSandCell(
+        canvas: inout GlyphCanvas, g: Glyphs, c: Int, r: Int,
+        wx: Double, wy: Double, depth: Double, time: Double
+    ) {
+        let ripple = 0.5 + 0.5 * sin(wx * 26.0 + sin(wy * 19.0 + wx * 3.0) * 1.4 + wy * 60.0)
+        let grain = hash2(c, r, seed &+ 5)
+        let lip = 1 - smoothstep(0.0, 0.025, depth)
+        let b = (0.06 + 0.10 * ripple + 0.14 * lip) * (1 - 0.40 * smoothstep(0.02, 0.12, depth))
+        if grain > 0.10 + 1.7 * b { return }
+        let glyph = b > 0.20 || grain < 0.06 ? g.colon : g.dot
+        set(&canvas, c, r, glyph, Self.sand.scaled(Float(0.50 + 1.5 * b)), 0.03)
+    }
+
+    // MARK: - Far reef
+
+    private func drawRidge(time: Double, canvas: inout GlyphCanvas, g: Glyphs, p: Pose) {
+        let cols = canvas.cols
+        let rows = canvas.rows
+        let cw = canvas.cellW
+        let ch = canvas.cellH
+        for c in 0..<cols {
+            let wx = (Double(c) + 0.5) * cw
+            // coral heads on the far slope, softened by distance
+            let heads = abs(sin(wx * 7.3 + 0.8)) * 0.030 + abs(sin(wx * 15.1 + 2.0)) * 0.014
+            let top = 0.775 - heads + 0.020 * sin(wx * 2.3 + 0.4)
+            let rTop = max(0, Int(top / ch))
+            guard rTop < rows else { continue }
+            for r in rTop..<rows {
+                let wy = (Double(r) + 0.5) * ch
+                if wy > p.floorY + 0.01 { break }
+                let depth = wy - top
+                let rim = 1 - smoothstep(0.0, 0.025, depth)
+                let tex = hash2(c, r, seed &+ 33)
+                let lum = 0.04 + 0.08 * rim + 0.05 * tex
+                if lum < 0.08 && tex > 0.55 { continue }
+                let ink = Self.ridge.mix(Self.moon, Float(0.12 * rim)).scaled(Float(0.80 + 1.2 * lum))
+                set(&canvas, c, r, g.solid(lum), ink, 0.02)
+            }
+        }
+    }
+
+    /// A sea rod, a branching soft coral: thick round limbs, lit from the
+    /// upper left, swaying a little in the surge.
+    private func drawFan(time: Double, canvas: inout GlyphCanvas, g: Glyphs, p: Pose) {
+        let aspect = p.aspect
+        let baseX = min(0.115 * aspect, p.cocoonX - p.cocoonRX * 0.92)
+        let baseY = 0.86
+        let scale = min(1.0, 0.70 + 0.25 * aspect) * 0.42
+        var rng = Rand(seed: seed &+ 0xFA4)
+        limb(
+            canvas: &canvas, g: g, time: time,
+            ax: baseX, ay: baseY, angle: -Double.pi / 2 + 0.06,
+            length: scale * 0.34, radius: scale * 0.050, depth: 4, rng: &rng, phase: 0.3
+        )
+    }
+
+    private func limb(
+        canvas: inout GlyphCanvas, g: Glyphs, time: Double,
+        ax: Double, ay: Double, angle: Double, length: Double, radius: Double,
+        depth: Int, rng: inout Rand, phase: Double
+    ) {
+        let level = Double(4 - depth)
+        let bend = (0.045 * sin(time * 0.23 + phase) + 0.020 * sin(time * 0.51 + phase * 2)) * (level + 1) * 0.6
+        let a = angle + bend
+        let bx = ax + cos(a) * length
+        let by = ay + sin(a) * length
+        let tip = radius * 0.72
+        capsule(canvas: &canvas, g: g, ax: ax, ay: ay, bx: bx, by: by, r0: radius, r1: tip, depthK: level / 4)
+        guard depth > 1 else {
+            // polyp-tufted tip
+            let c = Int(bx / canvas.cellW)
+            let r = Int(by / canvas.cellH)
+            set(&canvas, c, r, g.o, Self.fanTip, 0.45)
+            return
+        }
+        let forks = depth == 4 ? 3 : 2
+        for k in 0..<forks {
+            let spread: Double
+            if forks == 3 {
+                spread = (Double(k) - 1) * rng.range(0.42, 0.62)
+            } else {
+                spread = (k == 0 ? -1 : 1) * rng.range(0.30, 0.55)
+            }
+            limb(
+                canvas: &canvas, g: g, time: time,
+                ax: bx, ay: by, angle: angle + spread,
+                length: length * rng.range(0.66, 0.84), radius: tip * 0.92,
+                depth: depth - 1, rng: &rng, phase: phase + Double(k) * 1.3 + level
+            )
+        }
+    }
+
+    private func capsule(
+        canvas: inout GlyphCanvas, g: Glyphs,
+        ax: Double, ay: Double, bx: Double, by: Double, r0: Double, r1: Double, depthK: Double
+    ) {
+        let cw = canvas.cellW
+        let ch = canvas.cellH
+        let rMax = max(r0, r1) + max(cw, ch)
+        let c0 = max(0, Int((min(ax, bx) - rMax) / cw))
+        let c1 = min(canvas.cols - 1, Int((max(ax, bx) + rMax) / cw) + 1)
+        let rr0 = max(0, Int((min(ay, by) - rMax) / ch))
+        let rr1 = min(canvas.rows - 1, Int((max(ay, by) + rMax) / ch) + 1)
+        guard c0 <= c1, rr0 <= rr1 else { return }
+        let dx = bx - ax, dy = by - ay
+        let l2 = dx * dx + dy * dy
+        guard l2 > 1e-10 else { return }
+        let len = l2.squareRoot()
+        // unit normal, pointing to the left of the limb on screen
+        let nx = dy / len, ny = -dx / len
+        let towardsLight = nx * -0.6 + ny * -0.8 > 0 ? 1.0 : -1.0
+        for r in rr0...rr1 {
+            let py = (Double(r) + 0.5) * ch - ay
+            for c in c0...c1 {
+                let px = (Double(c) + 0.5) * cw - ax
+                var t = (px * dx + py * dy) / l2
+                if t < 0 { t = 0 } else if t > 1 { t = 1 }
+                let ox = px - dx * t, oy = py - dy * t
+                let rad = r0 + (r1 - r0) * t
+                // keep thin limbs at least one cell wide
+                let reach = max(rad, 0.55 * cw)
+                let d = (ox * ox + oy * oy).squareRoot()
+                if d > reach { continue }
+                let across = (ox * nx + oy * ny) / reach * towardsLight   // +1 lit side
+                let cyl = max(0, 1 - across * across).squareRoot()
+                let lum = (0.20 + 0.50 * cyl + 0.24 * max(0, across)) * (0.75 + 0.25 * depthK)
+                var ink = Self.fan.mix(Self.fanLit, Float(smoothstep(0.35, 0.85, lum)))
+                ink = ink.mix(Self.water, 0.22).scaled(Float(0.40 + 0.80 * lum))
+                set(&canvas, c, r, g.solid(0.18 + 0.80 * lum), ink, 0.12 + 0.30 * lum)
+            }
+        }
+    }
+
+    /// Tube sponges: open-mouthed cylinders, lit from the left.
+    private func drawSponges(time: Double, canvas: inout GlyphCanvas, g: Glyphs, p: Pose) {
+        let aspect = p.aspect
+        let cw = canvas.cellW
+        let ch = canvas.cellH
+        let anchor = max(0.86 * aspect, p.cocoonX + p.cocoonRX * 0.86)
+        let tubes: [(Double, Double, Double)] = [
+            (-0.050, 0.17, 0.020),
+            (0.000, 0.27, 0.026),
+            (0.052, 0.21, 0.022),
+            (0.095, 0.12, 0.017),
+        ]
+        let baseY = 0.83
+        for (i, t) in tubes.enumerated() {
+            let tx = anchor + t.0
+            let height = t.1
+            let rad = t.2
+            let lean = (Double(i) - 1.4) * 0.012
+            let c0 = max(0, Int((tx - rad * 1.6 + min(0, lean)) / cw))
+            let c1 = min(canvas.cols - 1, Int((tx + rad * 1.6 + max(0, lean)) / cw) + 1)
+            let r0 = max(0, Int((baseY - height - rad) / ch))
+            let r1 = min(canvas.rows - 1, Int(baseY / ch))
+            guard c0 <= c1, r0 <= r1 else { continue }
+            for r in r0...r1 {
+                let wy = (Double(r) + 0.5) * ch
+                let h = (baseY - wy) / height
+                guard h >= 0 else { continue }
+                let cx = tx + lean * h
+                let flare = 1 + 0.18 * smoothstep(0.80, 1.0, h)
+                let rr = rad * flare
+                for c in c0...c1 {
+                    let wx = (Double(c) + 0.5) * cw
+                    let xn = (wx - cx) / rr
+                    if abs(xn) > 1 { continue }
+                    // rim ellipse at the top
+                    let my = (wy - (baseY - height)) / (rr * 0.55)
+                    if h > 1 && xn * xn + my * my > 1 { continue }
+                    let mouth = xn * xn + my * my < 0.55
+                    var lum: Double
+                    var ink: Ink
+                    if mouth {
+                        lum = 0.10
+                        ink = Self.sponge.scaled(0.18)
+                    } else {
+                        let cyl = (1 - xn * xn).squareRoot()
+                        lum = 0.18 + 0.50 * cyl * (0.55 + 0.45 * (1 - xn) * 0.5) + 0.18 * smoothstep(0.75, 1.0, h)
+                        lum *= 0.75 + 0.25 * sin(wy * 120 + Double(i))
+                        ink = Self.sponge.mix(Self.water, 0.35).scaled(Float(0.40 + 0.9 * lum))
+                    }
+                    set(&canvas, canvas.cols > 0 ? c : 0, r, g.solid(0.15 + 0.8 * lum), ink, 0.08)
+                }
+            }
+        }
+    }
+
+    // MARK: - Cardinalfish
+
+    private func drawCardinals(time: Double, canvas: inout GlyphCanvas, g: Glyphs, p: Pose) {
+        let cw = canvas.cellW
+        let ch = canvas.cellH
+        let aspect = p.aspect
+        let count = 5
+        let len0 = max(0.10, 0.30 * p.s)
+
+        // the group hangs above the sleeper's tail, drifting a little
+        let gx = p.cocoonX - p.cocoonRX * 0.42 + 0.025 * sin(time * 0.045)
+        let gy = max(0.11, p.cocoonY - p.cocoonRY - 0.065) + 0.010 * sin(time * 0.061 + 0.5)
+        let slots: [(Double, Double)] = [(-0.10, 0.02), (0.06, -0.05), (0.16, 0.05), (-0.22, -0.06), (0.30, -0.02)]
 
         for i in 0..<count {
             let h1 = hash2(i, 11, seed)
             let h2 = hash2(i, 23, seed)
-            let h3 = hash2(i, 37, seed)
-            let h4 = hash2(i, 51, seed)
+            let depthK = i < 3 ? 1.0 - 0.15 * Double(i) : 0.45 - 0.1 * Double(i - 3)   // 1 near, ~0.35 far
+            let len = len0 * (0.62 + 0.38 * depthK)
+            let spread = min(1.0, aspect / 1.5)
+            let ox = slots[i].0 * spread + 0.018 * sin(time * (0.08 + 0.04 * h2) + h1 * 6.28)
+            let oy = slots[i].1 + 0.010 * sin(time * (0.10 + 0.04 * h1) + h2 * 6.28)
+            let fx = gx + ox
+            let fy = gy + oy
+            let facing: Double = i == 2 ? 1 : -1
+            let pitch = 0.07 * sin(time * 0.07 + h1 * 9)
+            let beat = sin(time * (1.4 + 0.5 * h2) + h1 * 20)
+            let fog = Float(0.70 * (1 - depthK))
+            let cp = cos(pitch), sp = sin(pitch)
 
-            let ang = baseAng + (h1 - 0.5) * 1.7
-            let lane = 0.075 + 0.165 * ((Double(i) + 0.5) / Double(count)) + (h2 - 0.5) * 0.03
-            let worldX = 0.5 * aspect + 0.30 * aspect * sin(ang) + (h2 - 0.5) * 0.10 * aspect
-            let bobA: Double = 0.028 * sin(time * 0.17 + h3 * 6.28)
-            let bobB: Double = 0.012 * sin(time * 0.41 + Double(i) * 1.7)
-            let worldY: Double = lane + bobA + bobB
-            let facing = tanh(cos(ang) * 4.0)
+            let hl = len / 2
+            let c0 = max(0, Int((fx - hl * 1.6) / cw))
+            let c1 = min(canvas.cols - 1, Int((fx + hl * 1.6) / cw) + 1)
+            let r0 = max(0, Int((fy - hl * 0.9) / ch))
+            let r1 = min(canvas.rows - 1, Int((fy + hl * 0.9) / ch) + 1)
+            guard c0 <= c1, r0 <= r1 else { continue }
 
-            let cx = worldX / aspect * Double(cols)
-            let cy = worldY * Double(rows)
-
-            let tint: Ink = h4 > 0.72 ? Self.schoolYellow : (h4 > 0.38 ? Self.schoolTeal : Self.schoolBlue)
-            let depth: Float = Float(0.34 + 0.26 * h2)
-            let ink = tint.mix(Self.water, depth)
-            let bright = tint.mix(Self.band, 0.34).mix(Self.water, depth * 0.75)
-
-            // a small fish is three rows of cells: forked tail, round body, nose
-            let back = facing >= 0 ? canvas.glyphIndex(of: "<") : canvas.glyphIndex(of: ">")
-            let nose = facing >= 0 ? canvas.glyphIndex(of: ">") : canvas.glyphIndex(of: "<")
-            let bodyGlyph = canvas.glyphIndex(of: "o")
-            let finGlyph = canvas.glyphIndex(of: "-")
-
-            let half = 2 + Int(h3 * 2.4)          // body spans 2*half+1 cells
-            let cMid = Int(cx)
-            let rMid = Int(cy)
-            guard cols > half * 2 + 4 else { continue }
-
-            for dr in -1...1 {
-                let r = rMid + dr
-                if r < 0 || r >= rows { continue }
-                if dr == 0 {
-                    for dx in -half...half {
-                        let c = cMid + dx
-                        if c < 0 || c >= cols { continue }
-                        let g = dx == -half ? back : (dx == half ? nose : bodyGlyph)
-                        canvas.put(x: c, y: r, glyph: g, ink: bright, density: 0.34)
+            for r in r0...r1 {
+                let wy = (Double(r) + 0.5) * ch
+                for c in c0...c1 {
+                    let wx = (Double(c) + 0.5) * cw
+                    let du = (wx - fx) / hl * facing
+                    let dv = (fy - wy) / hl
+                    let u = du * cp + dv * sp
+                    let v = -du * sp + dv * cp
+                    var ink: Ink
+                    var lum: Double
+                    // deep body, big head
+                    let half = 0.46 * pow(max(0, 1 - pow(abs(u - 0.08) / 0.92, 2.0)), 0.6)
+                    if u > -0.84 && u < 1.0 && abs(v) < half {
+                        let q = v / max(0.02, half)
+                        lum = 0.30 + 0.62 * smoothstep(-1.0, 0.85, q)
+                        ink = Self.cardinal.mix(Self.cardinalPale, Float(smoothstep(0.3, 1.0, q) * 0.5))
+                        // a dark bar through the eye, and a dusky saddle
+                        let bar = abs(v - 0.06 - (u - 0.55) * -0.15)
+                        if u > 0.25 && bar < 0.07 { ink = ink.mix(Self.cardinalDark, 0.8) }
+                        // eye: big and dark, with a bright ring
+                        let eu = u - 0.55, ev = v - 0.07
+                        let e2 = eu * eu + ev * ev
+                        if e2 < 0.18 * 0.18 {
+                            ink = e2 < 0.10 * 0.10 ? Self.pupil : Self.iris
+                            lum = 0.85
+                        }
+                    } else if u <= -0.74 && u > -1.36 {
+                        // forked tail, beating
+                        let k = (-0.74 - u) / 0.62
+                        let vv = v - 0.08 * beat * k
+                        let fork = abs(abs(vv) - 0.22 * k - 0.02)
+                        guard fork < 0.09 + 0.05 * k else { continue }
+                        ink = Self.cardinal.mix(Self.finRose, 0.35)
+                        lum = 0.45
+                    } else if v > 0 && u > -0.5 && u < 0.35 && v < half + 0.14 * sin(Double.pi * (u + 0.5) / 0.85) {
+                        // the two dorsal fins, as one soft crest
+                        ink = Self.cardinal.mix(Self.finRose, 0.5)
+                        lum = 0.40
+                    } else {
+                        continue
                     }
-                } else {
-                    for dx in (-half + 1)...(half - 1) {
-                        let c = cMid + dx
-                        if c < 0 || c >= cols { continue }
-                        canvas.put(x: c, y: r, glyph: finGlyph, ink: ink, density: 0.20)
-                    }
+                    ink = ink.scaled(Float(0.40 + 0.85 * lum)).mix(Self.water, fog)
+                    set(&canvas, c, r, g.solid(0.28 + 0.66 * lum * (0.55 + 0.45 * depthK)), ink, 0.25 + 0.45 * depthK)
                 }
             }
         }
     }
 
-    // MARK: - Water / light
+    // MARK: - Water and light
 
-    private func drawShafts(time: Double, canvas: inout GlyphCanvas, glyphs: [UInt8]) {
+    private func drawShafts(time: Double, canvas: inout GlyphCanvas, g: Glyphs) {
         let cols = canvas.cols
         let rows = canvas.rows
+        let cw = canvas.cellW
+        let ch = canvas.cellH
         let aspect = canvas.worldAspect
 
-        for b in 0..<5 {
-            let topX = (0.10 + 0.21 * Double(b) + 0.05 * hash2(b, 3, seed)) * aspect
-            let width = (0.075 + 0.055 * hash2(b, 5, seed)) * aspect
-            let slope = (0.26 + 0.22 * hash2(b, 7, seed)) * aspect
+        for b in 0..<4 {
+            let topX = (0.18 + 0.24 * Double(b) + 0.06 * hash2(b, 3, seed)) * aspect
+            let width = (0.050 + 0.040 * hash2(b, 5, seed)) * aspect
+            let slope = 0.22 + 0.10 * hash2(b, 7, seed)
             let phase = hash2(b, 9, seed) * 6.28
-            let strength = 0.26 + 0.14 * hash2(b, 11, seed)
-            let breathe = 0.45 + 0.55 * sin(time * 0.048 + phase)
-
-            let c0 = max(0, Int(min(topX, topX - slope) - width * 1.2))
-            let c1 = min(cols - 1, Int(max(topX, topX - slope) + width * 1.2))
-            guard c0 <= c1 else { continue }
+            let breathe = 0.55 + 0.45 * sin(time * 0.045 + phase)
+            let strength = 0.08 + 0.05 * hash2(b, 11, seed)
 
             for r in 0..<rows {
-                let wy = (Double(r) + 0.5) / Double(rows)
-                let centre = topX - slope * wy
-                let fade = (1 - 0.55 * wy) * smoothstep(1.0, 0.72, wy)
+                let wy = (Double(r) + 0.5) * ch
+                let fade = (1 - 0.6 * wy) * smoothstep(0.80, 0.50, wy)
                 guard fade > 0.03 else { continue }
+                let centre = topX - slope * wy
+                let c0 = max(0, Int((centre - width) / cw))
+                let c1 = min(cols - 1, Int((centre + width) / cw) + 1)
+                guard c0 <= c1 else { continue }
                 for c in c0...c1 {
-                    let wx = (Double(c) + 0.5) / Double(cols) * aspect
+                    let wx = (Double(c) + 0.5) * cw
                     let off = abs(wx - centre) / width
                     if off > 1 { continue }
-                    let edge = 1 - off * off
-                    if hash2(c * 5, r, seed &+ UInt64(b * 7)) > 0.30 + 0.58 * edge { continue }
-                    let d = strength * edge * fade * breathe * (0.45 + 0.55 * hash2(c, r, seed &+ 77))
-                    put(&canvas, c, r, d, Self.beamInk, glyphs)
+                    let edge = (1 - off * off)
+                    let d = strength * edge * edge * fade * breathe
+                    // sparse streaks along the beam
+                    let streak = hash2(c, Int(Double(r) * 0.34 + Double(c) * 0.12), seed &+ UInt64(b * 7 + 1))
+                    if streak > d * 2.8 { continue }
+                    let ink = Self.moon.mix(Self.water, 0.55).scaled(Float(0.5 + 1.6 * d))
+                    set(&canvas, c, r, g.slash, ink, 0.02)
                 }
             }
         }
-
-        // surface shimmer
-        for c in 0..<cols {
-            let wx = (Double(c) + 0.5) / Double(cols) * aspect
-            let wob = 0.5 + 0.5 * sin(wx * 9.0 + time * 0.35)
-            let n = hash2(c, 991, seed)
-            guard n < 0.30 * wob else { continue }
-            if wob < 0.55 { continue }
-            let r = Int((0.006 + 0.016 * hash2(c, 992, seed)))
-            put(&canvas, c, r, 0.10 + 0.10 * wob, Self.beamInk, glyphs)
-        }
     }
 
-    private func drawSnow(time: Double, canvas: inout GlyphCanvas, glyphs: [UInt8]) {
+    /// Marine snow. Layer 0 is far and faint, layer 1 drifts in front.
+    private func drawSnow(time: Double, canvas: inout GlyphCanvas, g: Glyphs, layer: Int) {
         let cols = canvas.cols
         let rows = canvas.rows
         let aspect = canvas.worldAspect
-        let count = 150
+        let count = layer == 0 ? 120 : 26
+        let salt: UInt64 = layer == 0 ? 71 : 171
         for i in 0..<count {
-            let hx = hash2(i, 71, seed)
-            let hy = hash2(i, 79, seed)
-            let hs = hash2(i, 83, seed)
-            let speed = 0.004 + 0.010 * hs
-            let x = hx * aspect + sin(time * 0.08 + Double(i) * 1.7) * 0.012 * aspect
+            let hx = hash2(i, 71, seed &+ salt)
+            let hy = hash2(i, 79, seed &+ salt)
+            let hs = hash2(i, 83, seed &+ salt)
+            let speed = (layer == 0 ? 0.003 : 0.007) + 0.006 * hs
+            let x = hx * aspect + sin(time * 0.07 + Double(i) * 1.7) * 0.010 * aspect
             var y = hy + time * speed
             y -= floor(y)
-            let fade = smoothstep(0.0, 0.10, y) * smoothstep(1.0, 0.90, y)
-            let d = (0.06 + 0.06 * hs) * fade
-            guard d > 0.02 else { continue }
+            let fade = smoothstep(0.0, 0.10, y) * smoothstep(1.0, 0.86, y)
+            let b = (layer == 0 ? 0.22 : 0.45) * (0.5 + 0.5 * hs) * fade
+            guard b > 0.04 else { continue }
             let c = Int(x / aspect * Double(cols))
             let r = Int(y * Double(rows))
-            if c < 0 || c >= cols || r < 0 || r >= rows { continue }
-            if canvas.cells[r * cols + c].glyph > 0 { continue }
-            put(&canvas, c, r, d, Self.snowInk, glyphs)
-        }
-    }
-
-    // MARK: - Reef bed
-
-    private func bedHeight(_ wx: Double, _ aspect: Double) -> Double {
-        // long shallow swells: the crown rises and dips across the frame
-        let swell = sin(wx * 2.35 + 0.55) * 0.026 + sin(wx * 4.90 + 2.10) * 0.012
-        let ripple = sin(wx * 12.7 + 0.90) * 0.004 + sin(wx * 26.0 + 3.30) * 0.002
-        return 0.790 + swell + ripple
-    }
-
-    private func drawBed(time: Double, canvas: inout GlyphCanvas, glyphs: [UInt8], dim: Ink) {
-        let cols = canvas.cols
-        let rows = canvas.rows
-        let aspect = canvas.worldAspect
-
-        let dot = canvas.glyphIndex(of: ".")
-        let colon = canvas.glyphIndex(of: ":")
-        let semi = canvas.glyphIndex(of: ";")
-        let shell = canvas.glyphIndex(of: "o")
-        let pebble = canvas.glyphIndex(of: "*")
-
-        for c in 0..<cols {
-            let wx = (Double(c) + 0.5) / Double(cols) * aspect
-            let top = bedHeight(wx, aspect)
-            let r0 = max(0, Int(top * Double(rows)))
-            guard r0 < rows else { continue }
-            for r in r0..<rows {
-                let wy = (Double(r) + 0.5) / Double(rows)
-                let below = wy - top                        // how far into the sand
-                // crest: a soft lit line riding the swell of the crown
-                if below < 0.024 {
-                    let lip = 1 - below / 0.024
-                    let ink = Self.bedInk.mix(Self.beamInk, Float(0.16 + 0.22 * lip))
-                    canvas.put(
-                        x: c, y: r, glyph: lip > 0.55 ? colon : semi, ink: ink,
-                        density: Float(0.15 + 0.10 * lip)
-                    )
-                    continue
-                }
-                // drifts of shade over a fine grain, so the sand is not a dotted grid
-                let drift = sin(wx * 7.5 + 1.7 + sin(wy * 17.0) * 0.9) * sin(wy * 21.0 - 0.5)
-                let grain = hash2(c, r, seed &+ 5)
-                let stratum = min(3.0, (below / 0.030).rounded(.down))
-                var ink: Ink
-                var d: Double
-                var glyph: UInt8
-                if drift > 0.30 {
-                    // a pale drift of finer sand
-                    ink = Self.bedInk.mix(dim, Float(0.34 + 0.02 * stratum))
-                    glyph = grain > 0.72 ? semi : colon
-                    d = 0.100 + 0.030 * stratum
-                } else if drift < -0.30 {
-                    // a darker patch, mostly bare bed
-                    ink = Self.bedInk.mix(dim, Float(0.20 + 0.02 * stratum))
-                    glyph = grain > 0.90 ? colon : dot
-                    d = 0.045 + 0.012 * stratum
-                } else {
-                    ink = Self.bedInk.mix(dim, Float(0.27 + 0.02 * stratum))
-                    glyph = grain > 0.55 ? semi : colon
-                    d = 0.075 + 0.020 * stratum
-                }
-
-                // shells and pebbles, picked per cell so they never line up in rows
-                let pick = hash2(c &* 7 &+ 3, r &* 5 &+ 11, seed &+ 61)
-                if pick > 0.985 {
-                    glyph = shell
-                    ink = Self.tentacleTip.mix(dim, 0.62)
-                    d = 0.30
-                } else if pick < 0.020 {
-                    glyph = pebble
-                    ink = Self.beamInk.mix(dim, 0.55)
-                    d = 0.26
-                } else if below < 0.050 && pick > 0.86 {
-                    // loose grains just under the crest
-                    glyph = dot
-                    d *= 0.65
-                }
-                canvas.put(x: c, y: r, glyph: glyph, ink: ink, density: Float(max(0.05, min(1, d))))
-            }
-        }
-    }
-
-    private func drawBackReef(time: Double, canvas: inout GlyphCanvas, glyphs: [UInt8]) {
-        drawBed(time: time, canvas: &canvas, glyphs: glyphs, dim: Self.water)
-        let cols = Double(canvas.cols)
-        let rows = Double(canvas.rows)
-        let aspect = canvas.worldAspect
-        func px(_ f: Double) -> Double { f * cols }
-        func py(_ f: Double) -> Double { f * rows }
-        func floor(_ f: Double) -> Double { bedHeight(f * aspect, aspect) * rows }
-
-        // far coral: dim, blue-tinted, small
-        branchCoral(
-            canvas: &canvas, glyphs: glyphs,
-            x: px(0.075), y: floor(0.075), height: 0.170 * rows,
-            ink: Self.coralRose.mix(Self.water, 0.58), density: 0.22,
-            time: time, seed: seed &+ 305, phase: 0.0, sway: 0.9
-        )
-        branchCoral(
-            canvas: &canvas, glyphs: glyphs,
-            x: px(0.435), y: floor(0.435), height: 0.130 * rows,
-            ink: Self.coralViolet.mix(Self.water, 0.62), density: 0.20,
-            time: time, seed: seed &+ 419, phase: 1.7, sway: 0.8
-        )
-        brainCoral(
-            canvas: &canvas, glyphs: glyphs,
-            x: px(0.235), y: floor(0.235) + 0.010 * rows,
-            rx: 0.062 * cols,
-            ink: Self.coralSea.mix(Self.water, 0.56), density: 0.20
-        )
-        kelp(
-            canvas: &canvas, glyphs: glyphs,
-            x: px(0.955), y: floor(0.955), height: 0.40 * rows,
-            ink: Self.coralSea.mix(Self.water, 0.48), density: 0.20,
-            time: time, seed: seed &+ 601
-        )
-    }
-
-    private func drawFrontReef(time: Double, canvas: inout GlyphCanvas, glyphs: [UInt8]) {
-        let cols = Double(canvas.cols)
-        let rows = Double(canvas.rows)
-        let aspect = canvas.worldAspect
-        func px(_ f: Double) -> Double { f * cols }
-        func floor(_ f: Double) -> Double { bedHeight(f * aspect, aspect) * rows }
-
-        // kelp on the near left edge
-        kelp(
-            canvas: &canvas, glyphs: glyphs,
-            x: px(0.035), y: floor(0.035), height: 0.42 * rows,
-            ink: Self.coralGreen.mix(Self.water, 0.26), density: 0.30,
-            time: time, seed: seed &+ 703
-        )
-
-        // branching coral, near and bright
-        branchCoral(
-            canvas: &canvas, glyphs: glyphs,
-            x: px(0.135), y: floor(0.135), height: 0.230 * rows,
-            ink: Self.coralPink.mix(Self.water, 0.10), density: 0.46,
-            time: time, seed: seed &+ 811, phase: 0.8, sway: 1.0
-        )
-        branchCoral(
-            canvas: &canvas, glyphs: glyphs,
-            x: px(0.575), y: floor(0.575), height: 0.260 * rows,
-            ink: Self.coralRose.mix(Self.water, 0.12), density: 0.44,
-            time: time, seed: seed &+ 823, phase: 2.4, sway: 1.0
-        )
-        branchCoral(
-            canvas: &canvas, glyphs: glyphs,
-            x: px(0.880), y: floor(0.880), height: 0.180 * rows,
-            ink: Self.coralMauve.mix(Self.water, 0.18), density: 0.38,
-            time: time, seed: seed &+ 829, phase: 4.1, sway: 1.0
-        )
-
-        // brain corals
-        brainCoral(
-            canvas: &canvas, glyphs: glyphs,
-            x: px(0.700), y: floor(0.700) + 0.012 * rows,
-            rx: 0.070 * cols,
-            ink: Self.coralMauve.mix(Self.water, 0.16), density: 0.42
-        )
-        brainCoral(
-            canvas: &canvas, glyphs: glyphs,
-            x: px(0.360), y: floor(0.360) + 0.010 * rows,
-            rx: 0.050 * cols,
-            ink: Self.coralGreen.mix(Self.water, 0.20), density: 0.36
-        )
-
-        // anemones
-        anemone(
-            time: time, canvas: &canvas, glyphs: glyphs,
-            x: px(0.265), y: floor(0.265), width: 0.032 * cols, height: 0.150 * rows,
-            ink: Self.tentacleInk.mix(Self.water, 0.14), seed: seed &+ 901
-        )
-        anemone(
-            time: time, canvas: &canvas, glyphs: glyphs,
-            x: px(0.815), y: floor(0.815), width: 0.021 * cols, height: 0.088 * rows,
-            ink: Self.tentacleInk.mix(Self.water, 0.32), seed: seed &+ 907
-        )
-    }
-
-    // MARK: - Reef pieces (drawn in cell units so they read at any size)
-
-    @inline(__always)
-    private func cellsPerRow(_ canvas: GlyphCanvas) -> Double {
-        1.0 / (canvas.worldAspect / Double(canvas.cols) * Double(canvas.rows))
-    }
-
-    /// A forking branch: a stroked spine in direction glyphs over a `:` / `;`
-    /// flesh, so it reads as coral rather than as a column of letters.
-    private func capsule(
-        _ canvas: inout GlyphCanvas, _ glyphs: [UInt8],
-        _ ax: Double, _ ay: Double, _ bx: Double, _ by: Double,
-        r0: Double, r1: Double, ink: Ink, density: Double, seed: UInt64
-    ) {
-        let cols = canvas.cols
-        let rows = canvas.rows
-        let invA = cellsPerRow(canvas)
-        let rMax = max(r0, r1) + 0.6
-        let c0 = max(0, Int(min(ax, bx) - rMax))
-        let c1 = min(cols - 1, Int(max(ax, bx) + rMax) + 1)
-        let rlo = max(0, Int(min(ay, by) - rMax * invA))
-        let rhi = min(rows - 1, Int(max(ay, by) + rMax * invA) + 1)
-        guard c0 <= c1, rlo <= rhi else { return }
-
-        let dx = bx - ax
-        let dy = (by - ay) * invA
-        let l2 = dx * dx + dy * dy
-        guard l2 > 1e-9 else { return }
-
-        let spine = canvas.glyphIndex(of: canvas.directionGlyph(dx: bx - ax, dy: by - ay))
-        let texA = canvas.glyphIndex(of: ":")
-        let texB = canvas.glyphIndex(of: ";")
-
-        for r in rlo...rhi {
-            let py = (Double(r) + 0.5 - ay) * invA
-            for c in c0...c1 {
-                let px = Double(c) + 0.5 - ax
-                var t = (px * dx + py * dy) / l2
-                if t < 0 { t = 0 } else if t > 1 { t = 1 }
-                let ox = px - dx * t
-                let oy = py - dy * t
-                let dist = (ox * ox + oy * oy).squareRoot()
-                let rad = r0 + (r1 - r0) * t
-                if dist > rad { continue }
-                let inside = dist / rad
-                var d = density * (0.85 - 0.35 * inside)
-                var glyph = texB
-                if inside < 0.45 {
-                    glyph = spine
-                    d *= 1.15
-                } else if hash2(c, r, seed) > 0.55 {
-                    glyph = texA
-                }
-                if glyph == 0 { glyph = texA }
-                canvas.put(x: c, y: r, glyph: glyph, ink: ink, density: Float(max(0.05, min(1, d))))
-            }
-        }
-    }
-
-    private func branchCoral(
-        canvas: inout GlyphCanvas, glyphs: [UInt8],
-        x: Double, y: Double, height: Double,
-        ink: Ink, density: Double, time: Double, seed: UInt64, phase: Double, sway: Double
-    ) {
-        var rng = Rand(seed: seed)
-        let width = max(1.9, height * 0.19)
-        let arms = 3
-        for a in 0..<arms {
-            let t = arms == 1 ? 0.0 : Double(a) / Double(arms - 1) - 0.5
-            let angle = -Double.pi / 2 + t * 0.85
-            walk(
-                canvas: &canvas, glyphs: glyphs,
-                ax: x + t * width * 1.6, ay: y, angle: angle,
-                length: height * (0.40 - 0.06 * abs(t) * 2),
-                radius: width * (0.95 - 0.15 * abs(t) * 2), depth: 3,
-                ink: ink, density: density, time: time, rng: &rng, phase: phase + Double(a), sway: sway
-            )
-        }
-    }
-
-    private func walk(
-        canvas: inout GlyphCanvas, glyphs: [UInt8],
-        ax: Double, ay: Double, angle: Double, length: Double, radius: Double, depth: Int,
-        ink: Ink, density: Double, time: Double, rng: inout Rand, phase: Double, sway: Double
-    ) {
-        guard length > 0.6, depth > 0, radius > 0.5 else { return }
-        let bend = sin(time * 0.25 + phase + Double(depth) * 0.8 + ax * 0.05) * 0.055 * sway
-        let bx = ax + cos(angle + bend) * length
-        let by = ay + sin(angle + bend) * length
-        capsule(
-            &canvas, glyphs, ax, ay, bx, by,
-            r0: radius, r1: radius * 0.72,
-            ink: ink, density: density,
-            seed: UInt64(Int(ax * 31 + ay * 17)) &+ UInt64(depth * 7)
-        )
-        if depth == 1 {
-            // small round tip
-            let c = Int(bx)
-            let r = Int(by)
-            canvas.put(
-                x: c, y: r, glyph: canvas.glyphIndex(of: "o"),
-                ink: ink.mix(Self.band, 0.30),
-                density: Float(min(1, density * 1.15))
-            )
-            return
-        }
-        for k in 0..<2 {
-            let spread = rng.range(0.44, 0.95) * (k == 0 ? -1 : 1)
-            walk(
-                canvas: &canvas, glyphs: glyphs,
-                ax: bx, ay: by, angle: angle + spread,
-                length: length * rng.range(0.56, 0.76),
-                radius: radius * 0.74,
-                depth: depth - 1, ink: ink, density: density,
-                time: time, rng: &rng, phase: phase, sway: sway
-            )
-        }
-    }
-
-    private func brainCoral(
-        canvas: inout GlyphCanvas, glyphs: [UInt8],
-        x: Double, y: Double, rx: Double, ink: Ink, density: Double
-    ) {
-        let cols = canvas.cols
-        let rows = canvas.rows
-        // a mound as tall as its radius on screen
-        let ry = rx * (canvas.worldAspect / Double(cols) * Double(rows)) * 0.85
-        let c0 = max(0, Int(x - rx))
-        let c1 = min(cols - 1, Int(x + rx) + 1)
-        let r0 = max(0, Int(y - ry * 1.6))
-        let r1 = min(rows - 1, Int(y + 1))
-        guard c0 <= c1, r0 <= r1 else { return }
-
-        let dot = canvas.glyphIndex(of: ".")
-        let tilde = canvas.glyphIndex(of: "~")
-        let colon = canvas.glyphIndex(of: ":")
-        let ring = canvas.glyphIndex(of: "o")
-        let star = canvas.glyphIndex(of: "*")
-
-        for r in r0...r1 {
-            let dv = (y - (Double(r) + 0.5)) / ry          // 0 at the crown, 1 at the base
-            if dv < -0.1 { continue }
-            for c in c0...c1 {
-                let du = (Double(c) + 0.5 - x) / rx
-                let q = du * du + dv * dv * 0.82
-                if q > 1 { continue }
-                let rad = q.squareRoot()
-                // convolutions: rounded lobes with folded grooves
-                let fold = sin(du * 7.0 + sin(dv * 4.6) * 1.7) * cos(dv * 5.2 + du * 1.1)
-                let crown = 1 - rad
-
-                var glyph: UInt8
-                if crown < 0.14 {
-                    glyph = dot
-                } else if fold > 0.42 {
-                    glyph = ring
-                } else if fold > -0.05 {
-                    glyph = tilde
-                } else if fold > -0.55 {
-                    glyph = colon
-                } else {
-                    glyph = star
-                }
-                var d = density * (0.80 + 0.45 * crown)
-                if fold > 0.60 { d *= 1.10 }
-                if crown < 0.14 { d *= 0.70 }
-                let ink2 = ink.mix(Self.band, Float(0.20 * max(0, crown)))
-                canvas.put(x: c, y: r, glyph: glyph, ink: ink2, density: Float(max(0.05, min(1, d))))
-            }
-        }
-    }
-
-    private func kelp(
-        canvas: inout GlyphCanvas, glyphs: [UInt8],
-        x: Double, y: Double, height: Double, ink: Ink, density: Double,
-        time: Double, seed: UInt64
-    ) {
-        var rng = Rand(seed: seed)
-        let stems = 2
-        for _ in 0..<stems {
-            let baseX = x + rng.range(-2.0, 2.0)
-            let len = height * rng.range(0.65, 1.0)
-            let phase = rng.range(0, 6.28)
-            let amp = 2.2 + 1.6 * rng.unit()
-            var px = baseX
-            var py = y
-            let steps = max(6, Int(len / 1.6))
-            for i in 0..<steps {
-                let t = Double(i + 1) / Double(steps)
-                let nx = baseX + sin(time * 0.33 + phase + t * 2.2) * amp * t
-                let ny = y - len * t
-                let d = density * (1.05 - 0.40 * t)
-                capsule(
-                    &canvas, glyphs, px, py, nx, ny,
-                    r0: 0.75, r1: 0.62, ink: ink, density: d,
-                    seed: UInt64(i * 13) &+ seed
-                )
-                // a leaf blade every other step, alternating sides
-                if i % 2 == 1 {
-                    let side: Double = (i / 2) % 2 == 0 ? 1 : -1
-                    let blade = 2.6 + 1.6 * rng.unit()
-                    let mx = nx + side * blade * 0.6
-                    let my = ny - blade * 0.35
-                    let tx = nx + side * blade * 0.95
-                    let ty = ny - blade * 0.95
-                    capsule(&canvas, glyphs, nx, ny, mx, my, r0: 0.7, r1: 0.55, ink: ink, density: d * 0.9, seed: UInt64(i * 7))
-                    capsule(&canvas, glyphs, mx, my, tx, ty, r0: 0.6, r1: 0.45, ink: ink, density: d * 0.8, seed: UInt64(i * 3))
-                }
-                px = nx
-                py = ny
-            }
-        }
-    }
-
-    private func anemone(
-        time: Double, canvas: inout GlyphCanvas, glyphs: [UInt8],
-        x: Double, y: Double, width: Double, height: Double, ink: Ink, seed: UInt64
-    ) {
-        let cols = canvas.cols
-        let rows = canvas.rows
-        let colH = height * 0.26
-
-        // fleshy column: a mound with a lit top edge
-        let cc0 = max(0, Int(x - width))
-        let cc1 = min(cols - 1, Int(x + width) + 1)
-        let cr0 = max(0, Int(y - colH) - 1)
-        let cr1 = min(rows - 1, Int(y + 1))
-        if cc0 <= cc1 && cr0 <= cr1 {
-            for r in cr0...cr1 {
-                let dv = (y - (Double(r) + 0.5)) / colH
-                for c in cc0...cc1 {
-                    let du = (Double(c) + 0.5 - x) / (width * 0.95)
-                    if du * du + dv * dv * 0.55 > 1 { continue }
-                    let top = smoothstep(-0.2, 0.9, dv)
-                    var d = 0.26 + 0.22 * top
-                    if hash2(c, r, seed) > 0.8 { d += 0.07 }
-                    let body = Self.coralRose.mix(Self.water, 0.22).mix(ink, 0.45)
-                    put(&canvas, c, r, d, body, glyphs)
-                }
-            }
-        }
-
-        // tentacles: one visibly curving stroke each, sine sway, bright tip
-        let count = max(10, Int(min(22, width * 1.15)))
-        let spineA = canvas.glyphIndex(of: "'")
-        let spineB = canvas.glyphIndex(of: ";")
-        let tipGlyph = canvas.glyphIndex(of: "o")
-
-        for i in 0..<count {
-            let h1 = hash2(i, 13, seed)
-            let h2 = hash2(i, 29, seed)
-            let h3 = hash2(i, 41, seed)
-            let spread = (Double(i) + 0.5) / Double(count) - 0.5
-            let rootX = x + spread * width * 1.5
-            let rootY = y - colH * (0.72 + 0.22 * h1)
-            let len = height * (0.50 + 0.45 * h2)
-            let lean = spread * 2.4 + (h3 - 0.5) * 0.6
-            let phase = time * (0.55 + 0.28 * h3) + h1 * 6.28 + Double(i) * 0.83
-            let amp = 0.16 + 0.16 * h2
-
-            var px = rootX
-            var py = rootY
-            let steps = 6
-            for s in 0..<steps {
-                let t0 = Double(s) / Double(steps)
-                let t1 = Double(s + 1) / Double(steps)
-                let sw0 = sin(phase + t0 * 2.0) * amp * len * t0 * t0
-                let sw1 = sin(phase + t1 * 2.0) * amp * len * t1 * t1
-                let nx = rootX + lean * t1 * t1 * 2.0 + sw1
-                let ny = rootY - len * t1
-                let ox = rootX + lean * t0 * t0 * 2.0 + sw0
-                let oy = rootY - len * t0
-                let glyph = canvas.directionGlyph(dx: nx - ox, dy: ny - oy)
-                var g = (t1 < 0.6 ? spineA : spineB)
-                if let idx = canvas.ramp.firstIndex(of: glyph) { _ = idx }
-                g = canvas.glyphIndex(of: glyph)
-                if g == 0 { g = spineB }
-                let d = 0.34 + 0.20 * (1 - t1)
-                canvas.put(
-                    x: Int(ox), y: Int(oy), glyph: g, ink: ink,
-                    density: Float(d)
-                )
-                // make sure the strand is continuous
-                let mid = Int((ox + nx) * 0.5)
-                let midY = Int((oy + ny) * 0.5)
-                canvas.put(x: mid, y: midY, glyph: g, ink: ink, density: Float(d * 0.9))
-                px = nx
-                py = ny
-            }
-            canvas.put(
-                x: Int(px), y: Int(py), glyph: tipGlyph,
-                ink: Self.tentacleTip.mix(Self.water, 0.20),
-                density: 0.42
-            )
-        }
-    }
-
-    // MARK: - Bubbles
-
-    private func drawBubbles(time: Double, canvas: inout GlyphCanvas, glyphs: [UInt8]) {
-        let cols = canvas.cols
-        let rows = canvas.rows
-        let aspect = canvas.worldAspect
-        let sources: [(Double, Int, Double)] = [
-            (0.265 * aspect, 14, 0.0),
-            (0.815 * aspect, 8, 2.3),
-        ]
-
-        for (si, src) in sources.enumerated() {
-            let srcX = src.0
-            let floorY = bedHeight(srcX, aspect) - 0.055
-            for i in 0..<src.1 {
-                let h1 = hash2(i, 17, seed &+ UInt64(si * 31))
-                let h2 = hash2(i, 19, seed &+ UInt64(si * 31))
-                let h3 = hash2(i, 23, seed &+ UInt64(si * 31))
-                let rate = 0.030 + 0.030 * h1
-                var u = (time * rate + h2 + src.2).truncatingRemainder(dividingBy: 1.0)
-                if u < 0 { u += 1 }
-                let travel = 0.22 + 0.55 * h3
-                let y = floorY - u * travel
-                guard y > 0.05, y < 1.0 else { continue }
-                let wobPhase: Double = time * 1.7 + Double(i) * 2.1 + Double(si) * 1.3
-                let wob = sin(wobPhase) * (0.004 + 0.008 * h3)
-                let x = srcX + wob + u * 0.02 * (h1 - 0.5)
-                // pop near the top
-                let pop = smoothstep(1.0, 0.82, y) * 0.6 + 0.4
-                if hash2(i, 997, seed &+ UInt64(si)) > pop { continue }
-                let c = Int(x / aspect * Double(cols))
-                let r = Int(y * Double(rows))
-                if c < 0 || c >= cols || r < 0 || r >= rows { continue }
-                if canvas.cells[r * cols + c].glyph > 0 { continue }
-                let big = h3 > 0.62
-                let d = (big ? 0.26 : 0.14) * (0.45 + 0.55 * smoothstep(0.05, 0.3, y))
-                canvas.put(
-                    x: c, y: r,
-                    glyph: big ? canvas.glyphIndex(of: "o") : canvas.glyphIndex(of: "."),
-                    ink: Self.beamInk.mix(Self.band, Float(0.25 + 0.3 * h1)),
-                    density: Float(d)
-                )
-            }
+            guard c >= 0, c < cols, r >= 0, r < rows else { continue }
+            if layer == 0 && canvas.cells[r * cols + c].glyph > 0 { continue }
+            let glyph = layer == 1 && hs > 0.6 ? g.tick : g.dot
+            set(&canvas, c, r, glyph, Self.snowInk.scaled(Float(0.4 + b)), Double(b) * 0.2)
         }
     }
 }
