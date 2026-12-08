@@ -1,88 +1,81 @@
 import Foundation
 
-// MARK: - Glyph lookup
+// MARK: - Glyph tables
+
+/// 4x4 ordered-dither thresholds. Shading picks between two neighbouring
+/// ramp steps with these, so a gradient reads as an even, calm texture
+/// instead of random grain.
+fileprivate let bayer4: [Double] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5].map { ($0 + 0.5) / 16 }
 
 /// Ramp indices resolved once per frame, so the per-cell loops never search
-/// the ramp string (that search made the first pass slow and the ASCII noisy).
-fileprivate struct InkGlyphs {
-    var dot: UInt8 = 0
-    var comma: UInt8 = 0
-    var apos: UInt8 = 0
-    var tick: UInt8 = 0
-    var tilde: UInt8 = 0
-    var dash: UInt8 = 0
-    var under: UInt8 = 0
-    var colon: UInt8 = 0
-    var semi: UInt8 = 0
-    var pipe: UInt8 = 0
-    var ell: UInt8 = 0
-    var capI: UInt8 = 0
-    var bang: UInt8 = 0
-    var lParen: UInt8 = 0
-    var rParen: UInt8 = 0
-    var slash: UInt8 = 0
-    var backslash: UInt8 = 0
-    var star: UInt8 = 0
-    var amp: UInt8 = 0
-    var percent: UInt8 = 0
-    var hash: UInt8 = 0
-    var atSign: UInt8 = 0
-    var eight: UInt8 = 0
-    var caret: UInt8 = 0
-    var vee: UInt8 = 0
-
-    private var lut: [UInt8] = []
+/// the ramp string.
+fileprivate struct Glyphs {
+    private var lut = [UInt8](repeating: 0, count: 128)
+    /// Light to heavy, for solid shaded bodies (owl, bark, caps).
+    var solid: [UInt8] = []
+    /// Light to heavy, for lit air: fog, glow, beams.
+    var air: [UInt8] = []
+    /// Light to heavy, for leaf masses.
+    var leaf: [UInt8] = []
 
     init(ramp: [Character]) {
-        var table = [UInt8](repeating: 0, count: 128)
         for (i, c) in ramp.enumerated() {
             if let a = c.asciiValue, Int(a) < 128 {
-                table[Int(a)] = UInt8(truncatingIfNeeded: i + 1)
+                lut[Int(a)] = UInt8(truncatingIfNeeded: i + 1)
             }
         }
-        lut = table
-        dot = table[46]; comma = table[44]; apos = table[39]; tick = table[96]
-        tilde = table[126]; dash = table[45]; under = table[95]
-        colon = table[58]; semi = table[59]; pipe = table[124]
-        ell = table[108]; capI = table[73]; bang = table[33]
-        lParen = table[40]; rParen = table[41]; slash = table[47]; backslash = table[92]
-        star = table[42]; amp = table[38]; percent = table[37]; hash = table[35]
-        atSign = table[64]; eight = table[56]; caret = table[94]; vee = table[118]
+        solid = Self.pack(".:;+*#%@", lut)
+        air = Self.pack(".`':", lut)
+        leaf = Self.pack(".,;*&%", lut)
+    }
+
+    private static func pack(_ s: String, _ lut: [UInt8]) -> [UInt8] {
+        s.compactMap { c in
+            guard let a = c.asciiValue, Int(a) < 128, lut[Int(a)] > 0 else { return nil }
+            return lut[Int(a)]
+        }
     }
 
     @inline(__always)
-    func glyph(_ ch: Character) -> UInt8 {
+    func g(_ ch: Character) -> UInt8 {
         guard let a = ch.asciiValue, Int(a) < 128 else { return 0 }
         return lut[Int(a)]
     }
 }
 
-fileprivate struct TrunkPlan {
-    var x: Double
-    var width: Double
-    var lean: Double
-    var bend: Double
-    var baseY: Double
-    var moss: Double
-    var swell: Double
-    var id: UInt64
+/// Pick a glyph for a level 0...1 from a ramp, dithered between neighbours.
+/// `floor` keeps solid bodies free of holes; air passes 0 so the darkest
+/// cells stay empty.
+@inline(__always)
+fileprivate func dithered(_ ramp: [UInt8], _ level: Double, _ c: Int, _ r: Int, floor minIndex: Int = 0) -> UInt8 {
+    let n = ramp.count
+    guard n > 0 else { return 0 }
+    let f = max(0, min(1, level)) * Double(n)
+    var i = Int(f + bayer4[(r & 3) << 2 | (c & 3)])
+    i = max(i, minIndex)
+    if i <= 0 { return 0 }
+    return ramp[min(n, i) - 1]
 }
 
-fileprivate struct LeafCluster {
-    var x: Double
-    var y: Double
-    var rx: Double
-    var ry: Double
-    var sway: Double
-    var phase: Double
-    var mass: Double
-    var id: UInt64
+/// Like `dithered`, but with a hashed threshold: irregular grain for sparse
+/// texture (fog, loam), where an ordered pattern would show as a dot grid.
+@inline(__always)
+fileprivate func stippled(_ ramp: [UInt8], _ level: Double, _ c: Int, _ r: Int, _ s: UInt64) -> UInt8 {
+    let n = ramp.count
+    guard n > 0 else { return 0 }
+    let f = max(0, min(1, level)) * Double(n)
+    let i = Int(f + hash2(c, r, s))
+    if i <= 0 { return 0 }
+    return ramp[min(n, i) - 1]
 }
 
 // MARK: - Scene
 
-/// A forest floor at 05:40: three planes of trunks under a swaying canopy,
-/// light shafts in the fog, an owl on a branch, mycelium under the soil.
+/// The forest at 05:40. A tawny owl at the end of its night sits on a mossy
+/// limb, rim-lit by the first pale glow coming through the fog. It dozes,
+/// blinks, now and then opens its eyes wide and looks round. Everything else
+/// (trunks in the fog, soft light shafts, foxfire caps, a few fireflies)
+/// stays quiet texture around it.
 public struct UnderstoryScene: Plate {
     public static let id = "understory"
     public static let title = "Understory"
@@ -98,93 +91,113 @@ public struct UnderstoryScene: Plate {
 
     public var background: Backdrop {
         Backdrop(
-            top: Ink(0x0B110D),
-            bottom: Ink(0x020403),
-            light: Ink(r: 0.055, g: 0.048, b: 0.032),
-            glowInk: Ink(0xD9A05B),
-            lightCenter: SIMD2(0.50, 0.08),
-            lightRadius: 0.72,
-            vignette: 0.58
+            top: Ink(0x0A1215),
+            bottom: Ink(0x030606),
+            light: Ink(r: 0.150, g: 0.112, b: 0.072),
+            glowInk: Ink(0xE6B07A),
+            lightCenter: SIMD2(0.48, 0.48),
+            lightRadius: 0.34,
+            vignette: 0.66
         )
     }
 
-    public var glowStrength: Float { 0.26 }
+    public var glowStrength: Float { 1.6 }
 
     // MARK: Palette
 
-    private static let mist = Ink(0xD7DEE0)
-    private static let sage = Ink(0x6E8B5A)
-    private static let lichen = Ink(0xC9D3B0)
-    private static let bark = Ink(0x424A3E)      // lifted from 0x2A2E28 so it reads
-    private static let barkDark = Ink(0x1C211A)
-    private static let amber = Ink(0xD9A05B)
-    private static let fogInk = Ink(0x9AA8A6)
+    private static let fogCool = Ink(0x86A0A6)
+    private static let fogDeep = Ink(0x41565C)
+    private static let dawn = Ink(0xEDBF8A)
+    private static let dawnHot = Ink(0xFFE4BE)
 
-    private static let leafDeep = Ink(0x161D10)
-    private static let leafMid = Ink(0x3E5630)
-    private static let leafLit = Ink(0x8FA871)
-    private static let leafTip = Ink(0xC9D3B0)
+    private static let barkDark = Ink(0x1A2020)
+    private static let barkFill = Ink(0x3F4A47)
+    private static let barkRim = Ink(0xC89A68)
+    private static let moss = Ink(0x6F8C50)
+    private static let mossLit = Ink(0xB8CA88)
+    private static let leafDark = Ink(0x1C2A1C)
+    private static let leafMid = Ink(0x3F5A36)
+    private static let leafLit = Ink(0x9DB27A)
+    private static let soil = Ink(0x2A2620)
 
-    private static let soil = Ink(0x23201A)
-    private static let bgMid = Ink(0x0A0F0C)
-    private static let owlDeep = Ink(0x2A2E26)
-    private static let owlMid = Ink(0x7A8071)
-    private static let owlLit = Ink(0xC0C7B4)
+    private static let owlBody = Ink(0xB48A5C)
+    private static let owlDark = Ink(0x5C4230)
+    private static let owlPale = Ink(0xF4E2C0)
+    private static let owlDisc = Ink(0xE6CDA2)
+    private static let owlRim = Ink(0x3A2A1E)
+    private static let iris = Ink(0xFFB040)
+    private static let irisHot = Ink(0xFFE08A)
+    private static let pupil = Ink(0x120A05)
+    private static let beak = Ink(0xC8BBA2)
+    private static let rimLight = Ink(0xFFD7A2)
+
+    private static let foxfire = Ink(0x86F2CC)
+    private static let foxStem = Ink(0xC4DCCF)
+    private static let firefly = Ink(0xDDF28A)
+
+    // MARK: - Layout
+
+    /// Everything the passes share, worked out once per frame from the
+    /// canvas width. The owl sits on the right third; the glow it is lit
+    /// by sits just behind its left shoulder.
+    fileprivate struct Stage {
+        let w: Double
+        let t: Double
+        let owlX: Double
+        let owlTop: Double
+        let owlH: Double
+        let footY: Double
+        let glowX: Double
+        let glowY: Double
+        let trunkX: Double
+        let trunkR: Double
+        let frameX: Double
+        let frameR: Double
+        let tipX: Double
+        let beamSrc: SIMD2<Double>
+
+        init(w: Double, t: Double) {
+            self.w = w
+            self.t = t
+            owlH = 0.60
+            owlTop = 0.125
+            owlX = w * 0.620
+            footY = owlTop + owlH * 0.985
+            glowX = owlX - 0.24
+            glowY = 0.50
+            trunkR = 0.072
+            trunkX = max(owlX + 0.30, w * 0.925)
+            frameR = 0.050
+            frameX = w * 0.030
+            tipX = owlX - 0.34
+            beamSrc = SIMD2(owlX - 0.62, -0.18)
+        }
+    }
 
     // MARK: - Entry
 
     public func draw(time: Double, canvas: inout GlyphCanvas) {
-        let w = canvas.worldAspect
-        let gs = InkGlyphs(ramp: canvas.ramp)
-
-        drawSoilBase(canvas: &canvas, gs: gs)
-        drawShafts(time: time, canvas: &canvas, gs: gs, w: w)
-        drawFarTrunks(canvas: &canvas, gs: gs, w: w)
-        drawMidPlane(time: time, canvas: &canvas, gs: gs, w: w)
-        drawCanopy(time: time, canvas: &canvas, gs: gs, w: w)
-        drawShrubs(canvas: &canvas, gs: gs, w: w)
-        // The banks sit in the middle distance: in front of the far leaves and
-        // trunks, behind the near trunks, ferns and the owl.
-        drawFog(time: time, canvas: &canvas, gs: gs)
-        drawNearPlane(time: time, canvas: &canvas, gs: gs, w: w)
-        drawMycelium(time: time, canvas: &canvas, gs: gs, w: w)
-        drawGround(canvas: &canvas, gs: gs)
-        drawLightPools(time: time, canvas: &canvas, gs: gs, w: w)
-        drawFerns(time: time, canvas: &canvas, gs: gs, w: w)
-        drawMushrooms(time: time, canvas: &canvas, gs: gs, w: w)
-        drawOwl(time: time, canvas: &canvas, gs: gs, w: w)
-        drawFireflies(time: time, canvas: &canvas, gs: gs, w: w)
+        let st = Stage(w: canvas.worldAspect, t: time)
+        let gs = Glyphs(ramp: canvas.ramp)
+        drawWorld(st, canvas: &canvas, gs: gs)
+        drawCanopy(st, canvas: &canvas, gs: gs)
+        drawMotes(st, canvas: &canvas, gs: gs)
+        drawBranch(st, canvas: &canvas, gs: gs)
+        drawOwl(st, canvas: &canvas, gs: gs)
+        drawMushrooms(st, canvas: &canvas, gs: gs)
+        drawFerns(st, canvas: &canvas, gs: gs)
+        drawFireflies(st, canvas: &canvas, gs: gs)
     }
 
-    // MARK: - Geometry
+    // MARK: - Shared fields
 
-    /// Fog banks: centre y and half-thickness. The trunk planes read this so
-    /// anything behind a bank dissolves into it.
-    private static let fogBands: [(Double, Double)] = [
-        (0.255, 0.055),
-        (0.545, 0.050),
-        (0.755, 0.040),
-    ]
-
-    /// The ground line: uneven, never perfectly level. Sits low so the soil
-    /// cross-section is about a tenth of the frame.
+    /// The ground line: uneven, never level.
     @inline(__always)
     private func surfaceY(_ x: Double) -> Double {
-        0.880 + 0.013 * sin(x * 2.1 + 1.3) + 0.006 * sin(x * 5.9 + 2.7)
+        0.886 + 0.012 * sin(x * 2.3 + 1.1) + 0.006 * sin(x * 6.1 + 0.4)
     }
 
-    /// Soft profile of the fog banks at a height: 0 clear air, 1 bank core.
-    @inline(__always)
-    private func fogProfile(_ y: Double) -> Double {
-        var p = 0.0
-        for band in Self.fogBands {
-            let fy = (y - band.0) / band.1
-            p = max(p, exp(-fy * fy * 1.0))
-        }
-        return p
-    }
-
-    /// Smooth 2D value noise: blobs, not grain. Used for fog wisps.
+    /// Smooth 2D value noise: blobs, not grain.
     @inline(__always)
     private func blob(_ x: Double, _ y: Double, _ s: UInt64) -> Double {
         let xi = Int(floor(x)), yi = Int(floor(y))
@@ -200,896 +213,378 @@ public struct UnderstoryScene: Plate {
         return top + (bot - top) * sy
     }
 
-    /// Glyph for a stroke direction, in cells. Near-vertical strokes need the
-    /// pipe: without it a frond drawn straight up comes out as a run of
-    /// slashes and turns into scribble.
-    @inline(__always)
-    private static func directionGlyph(_ gs: InkGlyphs, _ dx: Double, _ dy: Double) -> UInt8 {
-        let ax = abs(dx)
-        let ay = abs(dy)
-        if ay > ax * 2.2 { return gs.pipe }
-        if ax > ay * 2.2 { return gs.dash }
-        return dx * dy > 0 ? gs.backslash : gs.slash
-    }
-
-    /// Windows of open sky between the leaf clumps. The centre one is the
-    /// clearing: nothing hangs over the middle of the frame.
-    private func inSkyGap(_ x: Double, _ y: Double, _ w: Double) -> Bool {
-        let gaps: [(Double, Double, Double, Double)] = [
-            (0.255 * w, 0.058, 0.072, 0.062),
-            (0.500 * w, 0.038, 0.150, 0.090),
-            (0.735 * w, 0.072, 0.066, 0.052),
-        ]
-        for g in gaps {
-            let dx = (x - g.0) / g.2
-            let dy = (y - g.1) / g.3
-            if dx * dx + dy * dy < 1 { return true }
-        }
-        return false
-    }
-
-    /// 1 in the open clearing, 0 out where the near trunks frame the plate.
-    /// Composition only: the trunk planes and the canopy both read it, so
-    /// nothing tall lands in the middle ~60% of the width.
-    @inline(__always)
-    private func clearing(_ x: Double, _ w: Double) -> Double {
-        let u = (x / max(w, 1e-6) - 0.5) / 0.30
-        return max(0, 1 - u * u)
-    }
-
-    // MARK: - Soil cross-section
-
-    private func drawSoilBase(canvas: inout GlyphCanvas, gs: InkGlyphs) {
-        let rows = canvas.rows
-        let cols = canvas.cols
-        let cw = canvas.cellW
-        for c in 0..<cols {
-            let x = (Double(c) + 0.5) * cw
-            let top = Int(surfaceY(x) * Double(rows)) + 1
-            if top >= rows { continue }
-            for r in max(0, top)..<rows {
-                let n = hash2(c, r, seed &+ 91)
-                if n < 0.34 {
-                    let deep = Double(r) / Double(rows)
-                    let ink = Self.soil.mix(Self.barkDark, Float(0.5 * deep))
-                    canvas.put(x: c, y: r, glyph: n < 0.10 ? gs.colon : gs.dot,
-                               ink: ink, density: Float(0.04 + 0.06 * n))
-                }
-            }
-        }
-    }
-
-    // MARK: - Light shafts
-
-    /// x fraction of the width, slope, half-width at the top, half-width at
-    /// the floor, top y, floor y, phase, strength. Three beams, all leaning
-    /// out of the open sky above the clearing.
-    private static let shaftPlans: [(Double, Double, Double, Double, Double, Double, Double, Double)] = [
-        (0.278, 0.30, 0.013, 0.090, 0.010, 0.862, 0.0, 0.70),
-        (0.462, 0.26, 0.011, 0.072, 0.008, 0.802, 2.2, 0.58),
-        (0.648, 0.34, 0.009, 0.054, 0.022, 0.748, 4.1, 0.44),
+    /// Light shafts: angle from straight down (radians), half-width at the
+    /// source, spread per unit length, strength, phase. They fan out of a
+    /// gap in the canopy up and to the left of the owl.
+    private static let beams: [(Double, Double, Double, Double, Double)] = [
+        (0.34, 0.012, 0.055, 0.46, 0.0),
+        (0.55, 0.010, 0.045, 0.30, 2.1),
+        (0.17, 0.008, 0.038, 0.22, 4.0),
     ]
 
-    /// Where a beam sits at a fraction t down its run: a gentle curve, so the
-    /// slant reads all the way instead of only near the floor.
+    /// Lit air at a point: brightness 0...1 and how warm it is 0...1.
     @inline(__always)
-    private static func shaftX(_ x0: Double, _ slope: Double, _ t: Double) -> Double {
-        x0 + slope * t * (0.45 + 0.55 * t)
+    private func air(_ st: Stage, _ x: Double, _ y: Double, _ fogN: Double) -> (Double, Double) {
+        // The pale glow low behind the trees, behind the owl's left shoulder.
+        let gx = (x - st.glowX) / 0.44
+        let gy = (y - st.glowY) / 0.20
+        let g = exp(-(gx * gx + gy * gy))
+        let core = exp(-(gx * gx + gy * gy) * 4.0)
+
+        // Shafts: soft-edged, only visible where there is fog to catch them.
+        var b = 0.0
+        let rx = x - st.beamSrc.x
+        let ry = y - st.beamSrc.y
+        for beam in Self.beams {
+            let dx = sin(beam.0), dy = cos(beam.0)
+            let along = rx * dx + ry * dy
+            if along <= 0 { continue }
+            let perp = rx * dy - ry * dx
+            let half = beam.1 + along * beam.2
+            let k = perp / half
+            if abs(k) >= 1 { continue }
+            let prof = (1 - k * k) * (1 - k * k)
+            let breath = 0.75 + 0.25 * sin(st.t * 0.09 + beam.4)
+            let fade = smoothstep(0.10, 0.40, along) * (1 - smoothstep(0.80, 1.20, along))
+            b += beam.3 * breath * prof * fade
+        }
+
+        // Ground fog bank.
+        let bank = smoothstep(0.60, 0.88, y)
+        let dens = 0.55 + 0.80 * (fogN - 0.5)
+
+        let lum = 0.020 + 0.24 * g * (0.6 + 0.6 * dens) + 0.22 * core + b * (0.45 + 0.55 * dens) + bank * 0.15 * (0.5 + 0.8 * dens)
+        let warm = min(1, (0.24 * g + 0.22 * core + b * 0.6) / max(0.001, lum))
+        return (lum, warm)
     }
 
-    private func drawShafts(time: Double, canvas: inout GlyphCanvas, gs: InkGlyphs, w: Double) {
-        let rows = canvas.rows
+    /// Ink for lit air at a brightness and warmth.
+    @inline(__always)
+    private func airInk(_ lum: Double, _ warm: Double, _ core: Double = 0) -> Ink {
+        let base = Self.fogCool.mix(Self.dawn, Float(warm * 0.85))
+        let hot = base.mix(Self.dawnHot, Float(core))
+        return hot.scaled(Float(min(1.0, 0.30 + 1.10 * lum)))
+    }
+
+    // MARK: - World pass
+
+    /// One pass over every cell: canopy, near trunks, far trunks in the fog,
+    /// the lit air, the floor. Each cell takes whatever is nearest.
+    private func drawWorld(_ st: Stage, canvas: inout GlyphCanvas, gs: Glyphs) {
         let cols = canvas.cols
-        let cw = canvas.cellW
-        for (si, sh) in Self.shaftPlans.enumerated() {
-            let (xf, slope, w0, w1, y0, y1, phase, strength) = sh
-            let x0 = xf * w
-            let breath = 0.72 + 0.28 * sin(time * 0.105 + phase)
-            let r0 = max(0, Int(y0 * Double(rows)))
-            let r1 = min(rows - 1, Int(y1 * Double(rows)))
-            guard r1 >= r0 else { continue }
-            let sseed = seed &+ UInt64(si) &* 977 &+ 601
-
-            for r in r0...r1 {
-                let y = (Double(r) + 0.5) / Double(rows)
-                let t = (y - y0) / max(1e-6, y1 - y0)
-                let cx = Self.shaftX(x0, slope, t)
-                let half = w0 + (w1 - w0) * t
-                let fade = smoothstep(0.0, 0.12, t) * (1 - smoothstep(0.86, 1.06, t))
-                let peak = strength * breath * fade * 0.95
-                if peak < 0.03 { continue }
-                let c0 = max(0, Int((cx - half) / cw))
-                let c1 = min(cols - 1, Int((cx + half) / cw))
-                guard c1 >= c0 else { continue }
-                var prevGlyph: UInt8 = 0
-                var run = 0
-                for c in c0...c1 {
-                    let x = (Double(c) + 0.5) * cw
-                    let ac = (x - cx) / half
-                    let prof = max(0, 1 - ac * ac)
-                    if prof < 0.18 { run = 0; prevGlyph = 0; continue }
-                    let n = hash2(c, r, sseed)
-                    if n > min(1.0, peak * (0.55 + 0.70 * prof)) { run = 0; prevGlyph = 0; continue }
-                    let pk = hash2(c, r &+ 19, sseed &+ 5)
-                    var glyph: UInt8 = pk > 0.82 ? gs.tick : (pk > 0.44 ? gs.apos : gs.dot)
-                    if glyph == prevGlyph && run >= 2 {
-                        glyph = glyph == gs.dot ? gs.apos : gs.dot
-                        run = 1
-                    } else {
-                        run = glyph == prevGlyph ? run + 1 : 1
-                    }
-                    let ink = prof > 0.50
-                        ? Self.amber.mix(Self.mist, Float(0.38 + 0.34 * prof))
-                        : Self.amber.mix(Self.fogInk, 0.28)
-                    canvas.put(x: c, y: r, glyph: glyph, ink: ink,
-                               density: Float(0.10 + 0.16 * prof * strength * breath))
-                    prevGlyph = glyph
-                }
-            }
-
-            // One clean pale strand down the beam core gives it its slant.
-            for r in r0...r1 {
-                let y = (Double(r) + 0.5) / Double(rows)
-                let t = (y - y0) / max(1e-6, y1 - y0)
-                let cx = Self.shaftX(x0, slope, t)
-                let fade = smoothstep(0.02, 0.12, t) * (1 - smoothstep(0.74, 1.02, t))
-                let k = fade * breath * strength
-                if k < 0.15 { continue }
-                canvas.plot(cx, y, glyph: gs.backslash, ink: Self.amber.mix(Self.mist, 0.55),
-                            density: Float(0.09 + 0.09 * k))
-            }
-
-            // drifting dust motes
-            var rng = Rand(seed: seed &+ UInt64(si) &* 131 &+ 37)
-            for _ in 0..<18 {
-                let start = rng.unit()
-                let rate = rng.range(0.012, 0.030)
-                let side = rng.range(-0.9, 0.9)
-                let wob = rng.range(0, 6.28)
-                let tt = (start + time * rate).truncatingRemainder(dividingBy: 1.0)
-                let y = y0 + (y1 - y0) * tt
-                let cx = Self.shaftX(x0, slope, tt)
-                let half = w0 + (w1 - w0) * tt
-                let x = cx + side * half * (0.55 + 0.35 * sin(time * 0.2 + wob))
-                let vis = smoothstep(0.02, 0.24, tt) * (1 - smoothstep(0.78, 1.0, tt))
-                if vis < 0.04 { continue }
-                canvas.plot(x, y, glyph: gs.apos, ink: Self.amber.mix(Self.mist, 0.40),
-                            density: Float(0.20 * vis * strength))
-            }
-        }
-    }
-
-    /// Where each beam meets the floor: a shallow ellipse of warm stipple.
-    private func drawLightPools(time: Double, canvas: inout GlyphCanvas, gs: InkGlyphs, w: Double) {
         let rows = canvas.rows
-        let cols = canvas.cols
-        let cw = canvas.cellW
-        for (si, sh) in Self.shaftPlans.enumerated() {
-            let (xf, slope, _, w1, _, _, phase, strength) = sh
-            let x0 = xf * w
-            let breath = 0.72 + 0.28 * sin(time * 0.105 + phase)
-            let cx = Self.shaftX(x0, slope, 1.0)
-            let rx = w1 * 1.30
-            let py = surfaceY(cx) - 0.016
-            let ry = 0.024
-            let pseed = seed &+ UInt64(si) &* 379 &+ 9001
-            let r0 = max(0, Int((py - ry) * Double(rows)))
-            let r1 = min(rows - 1, Int((py + ry * 0.55) * Double(rows)))
-            let c0 = max(0, Int((cx - rx) / cw))
-            let c1 = min(cols - 1, Int((cx + rx) / cw))
-            guard r1 >= r0, c1 >= c0 else { continue }
-            for r in r0...r1 {
-                let y = (Double(r) + 0.5) / Double(rows)
-                let dy = (y - py) / ry
-                for c in c0...c1 {
-                    let x = (Double(c) + 0.5) * cw
-                    let dx = (x - cx) / rx
-                    let d2 = dx * dx + dy * dy
-                    if d2 > 1 { continue }
-                    let a = (1 - d2) * (1 - d2) * strength * breath
-                    let roll = hash2(c, r, pseed)
-                    if roll > a * 0.62 { continue }
-                    let pick = hash2(c >> 1, r >> 1, pseed &+ 3)
-                    let glyph: UInt8 = pick > 0.80 ? gs.comma : (pick > 0.34 ? gs.apos : gs.dot)
-                    let ink = Self.amber.mix(Self.mist, Float(0.22 + 0.34 * a))
-                    canvas.put(x: c, y: r, glyph: glyph, ink: ink,
-                               density: Float(0.05 + 0.15 * a))
-                }
-            }
-        }
-    }
-
-    // MARK: - Trunks
-
-    private func drawFarTrunks(canvas: inout GlyphCanvas, gs: InkGlyphs, w: Double) {
-        // Only a few, hugging the framed sides. A far trunk anywhere in the
-        // middle turns the plate into a fence.
-        let slots: [Double] = [0.028, 0.104, 0.900, 0.966]
-        var rng = Rand(seed: seed &+ 3)
-        for (i, s) in slots.enumerated() {
-            let x = s * w + rng.range(-0.008, 0.008)
-            let fade = rng.range(0.34, 0.62)
-            let plan = TrunkPlan(
-                x: x,
-                width: rng.range(0.007, 0.013),
-                lean: rng.range(-0.030, 0.030),
-                bend: rng.range(0.002, 0.009),
-                baseY: 0.880 + rng.range(-0.012, 0.012),
-                moss: 0,
-                swell: rng.range(0, 6.28),
-                id: seed &+ UInt64(i) &* 7 &+ 1
-            )
-            trunk(plan, plane: 0, fade: fade, canvas: &canvas, gs: gs)
-        }
-    }
-
-    private func drawMidPlane(time: Double, canvas: inout GlyphCanvas, gs: InkGlyphs, w: Double) {
-        // Two thin ones on the left, one on the right: enough to give the
-        // framing some depth, none of them inside the clearing.
-        let slots: [(Double, Double, Double)] = [
-            (0.074, 0.034, 0.55),
-            (0.152, 0.025, 0.30),
-            (0.898, 0.029, 0.40),
-        ]
-        var rng = Rand(seed: seed &+ 41)
-        let owlX = w - 0.246
-        for (i, s) in slots.enumerated() {
-            let x = s.0 * w + rng.range(-0.010, 0.010)
-            if abs(x - owlX) < 0.075 { continue }
-            let plan = TrunkPlan(
-                x: x,
-                width: s.1,
-                lean: rng.range(-0.030, 0.030),
-                bend: rng.range(0.004, 0.012),
-                baseY: 0.880,
-                moss: s.2 * 0.5,
-                swell: rng.range(0, 6.28),
-                id: seed &+ UInt64(i) &* 53 &+ 211
-            )
-            trunk(plan, plane: 1, canvas: &canvas, gs: gs)
-            twigs(plan, canvas: &canvas, gs: gs)
-        }
-    }
-
-    /// Short stubs off a middle-plane trunk, to break the vertical rhythm.
-    private func twigs(_ p: TrunkPlan, canvas: inout GlyphCanvas, gs: InkGlyphs) {
-        var rng = Rand(seed: p.id &+ 91)
-        for _ in 0..<3 {
-            let y = rng.range(0.13, 0.66)
-            let t = min(1.0, y / p.baseY)
-            let cx = p.x + p.lean * (1 - t) * (1 - t) + p.bend * sin(t * 2.4 + p.swell)
-            let dir: Double = rng.unit() > 0.5 ? 1 : -1
-            let len = rng.range(0.024, 0.044)
-            let a = SIMD2(cx + dir * p.width * 0.30, y)
-            let b = SIMD2(a.x + dir * len, y - rng.range(0.004, 0.026))
-            let mid = SIMD2((a.x + b.x) * 0.5, (a.y + b.y) * 0.5 - 0.010)
-            stroke(points: [a, mid, b], ink: Self.barkDark.mix(Self.bark, 0.34),
-                   density: 0.30, canvas: &canvas, gs: gs)
-        }
-    }
-
-    private func drawNearPlane(time: Double, canvas: inout GlyphCanvas, gs: InkGlyphs, w: Double) {
-        let left = TrunkPlan(
-            x: 0.004, width: 0.170, lean: 0.032, bend: 0.012,
-            baseY: 0.880, moss: 1.0, swell: 1.1, id: seed &+ 701
-        )
-        trunk(left, plane: 2, canvas: &canvas, gs: gs)
-        roots(left, canvas: &canvas, gs: gs)
-
-        let right = TrunkPlan(
-            x: w - 0.008, width: 0.205, lean: -0.040, bend: 0.014,
-            baseY: 0.880, moss: 0.85, swell: 3.4, id: seed &+ 733
-        )
-        trunk(right, plane: 2, canvas: &canvas, gs: gs)
-        roots(right, canvas: &canvas, gs: gs)
-
-        // A bare branch reaching in from the left trunk, with a leaf clump.
-        limb(from: SIMD2(0.078, 0.292), to: SIMD2(0.230, 0.326),
-             curve: 0.020, thick: 2, canvas: &canvas, gs: gs)
-        limb(from: SIMD2(0.190, 0.313), to: SIMD2(0.215, 0.282),
-             curve: 0.006, thick: 1, canvas: &canvas, gs: gs)
-        leafCluster(
-            LeafCluster(x: 0.244, y: 0.334, rx: 0.058, ry: 0.044,
-                        sway: 0.008, phase: 0.9, mass: 0.95, id: seed &+ 811),
-            time: time, canvas: &canvas, gs: gs, w: w
-        )
-        limb(from: SIMD2(0.062, 0.560), to: SIMD2(0.128, 0.588),
-             curve: 0.012, thick: 1, canvas: &canvas, gs: gs)
-
-        // The owl's perch: out of the right trunk toward the open middle.
-        limb(from: SIMD2(w - 0.115, 0.398), to: SIMD2(w - 0.312, 0.438),
-             curve: 0.014, thick: 2, canvas: &canvas, gs: gs)
-        limb(from: SIMD2(w - 0.115, 0.560), to: SIMD2(w - 0.192, 0.545),
-             curve: 0.010, thick: 1, canvas: &canvas, gs: gs)
-        leafCluster(
-            LeafCluster(x: w - 0.352, y: 0.472, rx: 0.052, ry: 0.050,
-                        sway: 0.010, phase: 2.7, mass: 0.9, id: seed &+ 823),
-            time: time, canvas: &canvas, gs: gs, w: w
-        )
-    }
-
-    /// plane: 0 far haze, 1 middle, 2 near.
-    private func trunk(_ p: TrunkPlan, plane: Int, fade: Double = 1, canvas: inout GlyphCanvas, gs: InkGlyphs) {
-        let rows = canvas.rows
-        let cols = canvas.cols
-        let cw = canvas.cellW
-        let rEnd = min(rows - 1, Int(p.baseY * Double(rows)))
-        guard rEnd > 1 else { return }
-
-        var knots: [(Double, Double, Double)] = []
-        if plane == 2 {
-            var rng = Rand(seed: p.id &+ 13)
-            for _ in 0..<3 {
-                knots.append((rng.range(0.12, 0.60), rng.range(-0.5, 0.5), rng.range(0.015, 0.026)))
-            }
-        }
-
-        for r in 0...rEnd {
-            let y = (Double(r) + 0.5) / Double(rows)
-            let t = min(1.0, y / p.baseY)
-            let cx = p.x + p.lean * (1 - t) * (1 - t) + p.bend * sin(t * 2.4 + p.swell)
-            var half = p.width * 0.5 * (0.78 + 0.22 * t)
-            if plane == 2 {
-                let flare = max(0, (t - 0.90) / 0.10)
-                half *= 1 + 0.25 * flare * flare
-            }
-            let c0 = max(0, Int((cx - half) / cw))
-            let c1 = min(cols - 1, Int((cx + half) / cw))
-            guard c1 >= c0 else { continue }
-            let safeHalf = max(half, 1e-6)
-
-            switch plane {
-            case 0:
-                // Barely above the background: these only hint at depth.
-                let grain = hash2(r >> 1, Int(p.x * 97), p.id)
-                let glyph: UInt8 = grain > 0.90 ? gs.ell : gs.pipe
-                let fog = fogProfile(y)
-                var ink = Self.bgMid.mix(Self.fogInk, Float(0.06 + 0.10 * fade))
-                ink = ink.mix(Self.fogInk.scaled(0.55), Float(0.55 * fog))
-                let density = Float((0.05 + 0.05 * fade) * (1 - 0.5 * fog))
-                for c in c0...c1 {
-                    canvas.put(x: c, y: r, glyph: glyph, ink: ink, density: density)
-                }
-
-            case 1:
-                let haze = smoothstep(0.55, 0.06, y)
-                let fog = fogProfile(y)
-                for c in c0...c1 {
-                    let x = (Double(c) + 0.5) * cw
-                    let u = (x - cx) / safeHalf
-                    let grain = hash2(c, r >> 2, p.id)
-                    var glyph: UInt8 = grain > 0.84 ? gs.ell : (grain > 0.70 ? gs.capI : gs.pipe)
-                    if u < -0.82 { glyph = gs.lParen } else if u > 0.82 { glyph = gs.rParen }
-                    let lit = max(0, 1 - abs(u + 0.35) * 1.6)
-                    var ink = Self.barkDark.mix(Self.bark, Float(0.26 + 0.55 * lit))
-                    ink = ink.mix(Self.fogInk, Float(0.32 * haze))
-                    var density = Float((0.20 + 0.14 * lit) * (1 - 0.30 * haze))
-                    // pushed back: half way to the background, then dissolved
-                    // into every fog bank it passes behind
-                    ink = ink.mix(Self.bgMid, 0.50).mix(Self.fogInk, Float(0.80 * fog))
-                    density *= Float(1 - 0.55 * fog)
-                    canvas.put(x: c, y: r, glyph: glyph, ink: ink, density: density)
-                }
-
-            default:
-                let haze = smoothstep(0.40, 0.04, y)
-                for c in c0...c1 {
-                    let x = (Double(c) + 0.5) * cw
-                    let u = (x - cx) / safeHalf
-                    let grain = hash2(c, r >> 1, p.id)
-                    var glyph: UInt8 = gs.pipe
-                    if grain > 0.88 { glyph = gs.ell }
-                    else if grain > 0.76 { glyph = gs.capI }
-                    else if grain > 0.64 { glyph = gs.bang }
-                    if u < -0.84 { glyph = gs.lParen } else if u > 0.84 { glyph = gs.rParen }
-
-                    let lit = max(0, 1 - abs(u + 0.34) * 1.5)
-                    var ink = Self.barkDark.mix(Self.bark, Float(0.20 + 0.80 * lit))
-                    if u < -0.68 {
-                        ink = Self.lichen.mix(Self.sage, 0.65).scaled(Float(0.48 + 0.42 * lit))
-                    }
-                    var density = Float(0.36 + 0.22 * lit)
-                    ink = ink.mix(Self.fogInk.scaled(0.5), Float(0.55 * haze))
-                    density *= Float(1 - 0.30 * haze)
-
-                    let mossN = hash2(c >> 1, (r * 3) / 4, p.id &+ 91)
-                    if mossN > 0.88 - p.moss * 0.12 && abs(u) < 0.82 && y > 0.34 {
-                        ink = Self.sage.mix(Self.lichen, Float(0.18 + 0.42 * hash2(c, r, p.id &+ 7)))
-                        glyph = hash2(c, r, p.id &+ 3) > 0.48 ? gs.comma : gs.dot
-                        density = 0.28
-                    }
-
-                    for k in knots {
-                        let dx = x - (cx + k.1 * safeHalf)
-                        let dy = y - k.0
-                        if dx * dx + dy * dy * 0.32 < k.2 * k.2 {
-                            ink = Self.barkDark.scaled(0.50)
-                            glyph = u < k.1 ? gs.lParen : gs.rParen
-                            density = 0.38
-                            break
-                        }
-                    }
-                    canvas.put(x: c, y: r, glyph: glyph, ink: ink, density: density)
-                }
-            }
-        }
-    }
-
-    private func roots(_ p: TrunkPlan, canvas: inout GlyphCanvas, gs: InkGlyphs) {
-        var rng = Rand(seed: p.id &+ 57)
-        for i in 0..<5 {
-            let dir = Double(i) / 4.0 * 2 - 1
-            let reach = p.width * rng.range(0.55, 1.05)
-            let end = SIMD2(p.x + dir * reach, p.baseY + rng.range(0.030, 0.085))
-            let mid = SIMD2(p.x + dir * reach * 0.35, p.baseY + rng.range(0.006, 0.020))
-            stroke(points: [SIMD2(p.x + dir * p.width * 0.25, p.baseY - 0.004), mid, end],
-                   ink: Self.barkDark.mix(Self.bark, 0.32), density: 0.30,
-                   canvas: &canvas, gs: gs)
-        }
-    }
-
-    private func limb(from a: SIMD2<Double>, to b: SIMD2<Double>, curve: Double, thick: Int,
-                      canvas: inout GlyphCanvas, gs: InkGlyphs) {
-        let mid = SIMD2((a.x + b.x) * 0.5, (a.y + b.y) * 0.5 - curve)
-        stroke(points: [a, mid, b], ink: Self.barkDark.mix(Self.bark, 0.55),
-               density: 0.55, canvas: &canvas, gs: gs)
-        if thick > 1 {
-            let d = canvas.cellH
-            stroke(points: [SIMD2(a.x, a.y + d), SIMD2(mid.x, mid.y + d), SIMD2(b.x, b.y + d)],
-                   ink: Self.barkDark.mix(Self.bark, 0.25), density: 0.46, canvas: &canvas, gs: gs)
-        }
-    }
-
-    private func stroke(points: [SIMD2<Double>], ink: Ink, density: Float,
-                        canvas: inout GlyphCanvas, gs: InkGlyphs) {
-        guard points.count >= 2 else { return }
         let cw = canvas.cellW
         let ch = canvas.cellH
-        for i in 0..<(points.count - 1) {
-            let a = points[i]
-            let b = points[i + 1]
-            let x0 = a.x / cw, y0 = a.y / ch
-            let x1 = b.x / cw, y1 = b.y / ch
-            let dx = x1 - x0, dy = y1 - y0
-            let len = max(abs(dx), abs(dy))
-            guard len > 0.25 else { continue }
-            let glyph = Self.directionGlyph(gs, dx, dy)
-            let n = max(1, Int((len * 2).rounded(.up)))
-            for s in 0...n {
-                let t = Double(s) / Double(n)
-                canvas.put(x: Int((x0 + dx * t).rounded()), y: Int((y0 + dy * t).rounded()),
-                           glyph: glyph, ink: ink, density: density)
+        let t = st.t
+
+        // Far trunks: x, half-width, opacity, lean. Two depths.
+        var far: [(Double, Double, Double, Double)] = []
+        var rng = Rand(seed: seed &+ 3)
+        let farCount = max(3, Int(st.w * 3.2))
+        for i in 0..<farCount {
+            let slot = (Double(i) + rng.range(0.15, 0.85)) / Double(farCount) * (st.trunkX - st.frameR * 2)
+            let near = rng.unit() > 0.55
+            far.append((
+                st.frameX + slot,
+                near ? rng.range(0.020, 0.030) : rng.range(0.009, 0.016),
+                near ? rng.range(0.50, 0.62) : rng.range(0.24, 0.36),
+                rng.range(-0.035, 0.035)
+            ))
+        }
+
+        let sway = 0.006 * sin(t * 0.17)
+        let drift = t * 0.010
+
+        for c in 0..<cols {
+            let x = (Double(c) + 0.5) * cw
+            let floorY = surfaceY(x)
+            // Near trunk geometry (cylinders, slight lean).
+            for r in 0..<rows {
+                let y = (Double(r) + 0.5) * ch
+                let i = r * cols + c
+                let fogN = blob(x * 2.4 + drift, y * 5.5, seed &+ 21) * 0.7
+                    + blob(x * 6.0 - drift * 1.6, y * 13.0, seed &+ 22) * 0.3
+
+                // Big right trunk.
+                let tx = st.trunkX - 0.030 * (y - 0.5) + 0.006 * sin(y * 7.0)
+                let tR = st.trunkR * (1 + 0.10 * smoothstep(0.70, 0.90, y) + 0.4 * smoothstep(0.84, 0.92, y))
+                let tu = (x - tx) / tR
+                if abs(tu) < 1 && y < floorY + 0.01 {
+                    shadeTrunk(st, canvas: &canvas, gs: gs, i: i, c: c, r: r, u: tu, x: x, y: y,
+                               fogN: fogN, rimSide: -1, rimK: 1.0, fillK: 1.0)
+                    continue
+                }
+                // Thin frame trunk, half out of frame on the left.
+                let fx = st.frameX + 0.020 * (y - 0.5)
+                let fu = (x - fx) / (st.frameR * (1 + 0.25 * smoothstep(0.80, 0.92, y)))
+                if abs(fu) < 1 && y < floorY + 0.01 {
+                    shadeTrunk(st, canvas: &canvas, gs: gs, i: i, c: c, r: r, u: fu, x: x, y: y,
+                               fogN: fogN, rimSide: 1, rimK: 0.45, fillK: 0.45)
+                    continue
+                }
+
+                if y > floorY {
+                    // Forest floor: dark loam under a mossy lip, ground fog over it.
+                    let depth = y - floorY
+                    let (al, aw) = air(st, x, floorY - 0.01, fogN)
+                    let lip = 1 - smoothstep(0.0, 0.020, depth)
+                    let n = hash2(c, r, seed &+ 41)
+                    var lum = 0.04 + 0.05 * n + lip * (0.10 + 0.45 * al)
+                    lum *= 1 - 0.5 * smoothstep(0.02, 0.12, depth)
+                    var ink = Self.soil.mix(Self.moss, Float(lip * 0.8))
+                    ink = ink.mix(airInk(al, aw), Float(lip * 0.35))
+                    let g: UInt8
+                    if lip > 0.6 {
+                        g = n > 0.5 ? gs.g("~") : (n > 0.2 ? gs.g("-") : gs.g("_"))
+                    } else {
+                        g = stippled(gs.solid, lum, c, r, seed &+ 42)
+                    }
+                    if g > 0 {
+                        canvas.cells[i].glyph = g
+                        canvas.cells[i].ink = ink.scaled(Float(0.40 + 1.1 * lum))
+                        canvas.cells[i].density = Float(0.02 + 0.10 * lip * al)
+                    }
+                    continue
+                }
+
+                // Lit air, with far trunks standing in it as silhouettes.
+                var (lum, warm) = air(st, x, y, fogN)
+                let gx = (x - st.glowX) / 0.44, gy = (y - st.glowY) / 0.20
+                let core = exp(-(gx * gx + gy * gy) * 4.0)
+                let bank = smoothstep(0.62, 0.88, y)
+                for tr in far {
+                    let cx = tr.0 + tr.3 * (y - 0.5)
+                    let hw = tr.1 * (1 + 0.6 * smoothstep(0.80, 0.90, y))
+                    let d = abs(x - cx) / hw
+                    if d < 1 {
+                        let edgeSoft = 1 - smoothstep(0.75, 1.0, d)
+                        let op = tr.2 * edgeSoft * (1 - 0.75 * bank)
+                        lum = lum * (1 - op) + 0.012 * op
+                        warm *= 1 - op * 0.6
+                    }
+                }
+                let g = stippled(gs.air, (lum - 0.15) * 2.2, c, r, seed &+ 23)
+                if g > 0 {
+                    canvas.cells[i].glyph = g
+                    canvas.cells[i].ink = airInk(lum, warm, core * 0.6)
+                    canvas.cells[i].density = Float(lum * lum * 0.7)
+                }
             }
         }
+    }
+
+    /// A trunk cell: a cylinder of furrowed bark, lit softly from the front
+    /// left, with a warm rim on the side that faces the glow. Bark texture
+    /// comes from stretched noise, not dithering, so it reads as ridges
+    /// rather than a dot grid. Its foot dissolves into the ground fog.
+    @inline(__always)
+    private func shadeTrunk(_ st: Stage, canvas: inout GlyphCanvas, gs: Glyphs, i: Int, c: Int, r: Int,
+                            u: Double, x: Double, y: Double, fogN: Double, rimSide: Double, rimK: Double,
+                            fillK: Double) {
+        let nz = (max(0, 1 - u * u)).squareRoot()
+        // Furrows: stretched noise across the cylinder, so they wrap round it.
+        let au = asin(max(-1, min(1, u)))
+        let fur = blob(au * 3.4 + rimSide * 7, y * 5.0, seed &+ 51)
+        let fine = blob(au * 8.0, y * 20.0, seed &+ 52)
+        let ridge = 0.60 * fur + 0.40 * fine
+        let side = u * rimSide
+        let fill = nz * (0.55 + 0.45 * side) * fillK
+        // Rim: the edge facing the glow, brightest where the glow is.
+        let rim = pow(max(0, side), 6) * rimK
+        let (al, _) = air(st, x - rimSide * 0.10, y, fogN)
+        let rimL = rim * (0.30 + 1.6 * al)
+        var level = smoothstep(0.30, 0.80, ridge) * (0.22 + 0.48 * fill) + rimL * (0.6 + 0.6 * ridge)
+        // Ground fog over the foot.
+        let bank = smoothstep(0.68, 0.92, y)
+        let fogMix = bank * 0.6
+        level = level * (1 - fogMix) + al * 0.8 * fogMix
+        var ink = Self.barkFill.mix(Self.fogCool, Float(0.20 + 0.25 * ridge)).scaled(Float(0.55 + 0.75 * fill))
+        ink = ink.mix(Self.barkRim, Float(min(1, rimL * 1.6)))
+        ink = ink.mix(Self.fogCool.scaled(0.8), Float(fogMix))
+        // Moss on the shaded side low down.
+        if y > 0.60 && side < 0.3 && fine > 0.52 {
+            ink = ink.mix(Self.moss, Float(0.65 * smoothstep(0.60, 0.80, y)))
+            level += 0.06
+        }
+        let ramp = gs.solid
+        let li = Int(level * Double(ramp.count) + hash2(c, r, seed &+ 53) * 0.6)
+        guard li > 0 else { return }
+        canvas.cells[i].glyph = ramp[min(ramp.count, li) - 1]
+        canvas.cells[i].ink = ink
+        canvas.cells[i].density = Float(rimL * 0.6)
     }
 
     // MARK: - Canopy
 
-    private func drawCanopy(time: Double, canvas: inout GlyphCanvas, gs: InkGlyphs, w: Double) {
-        let cols = canvas.cols
-        let rows = canvas.rows
-        let cw = canvas.cellW
-        let id = seed &+ 211
-
-        // The mass hanging off the top edge: lit along its ragged underside
-        // and dark where it is deep, so the silhouette reads against the sky.
-        // Over the clearing the edge climbs away, thinning to a fringe so the
-        // pale sky gap shows through and the beams start there.
-        for c in 0..<cols {
-            let x = (Double(c) + 0.5) * cw
-            let sway = sin(time * 0.26 + x * 1.9) * 0.005
-            let open = clearing(x, w)
-            let base = 0.046
-                + 0.028 * sin(x * 3.1 + 0.7)
-                + 0.016 * sin(x * 7.3 + 2.1)
-                + sway
-                + (hash2(c, 3, id) - 0.5) * 0.014
-                - 0.040 * open
-            let rEdge = max(0, Int(base * Double(rows)))
-            for r in 0...rEdge {
-                let y = (Double(r) + 0.5) / Double(rows)
-                if inSkyGap(x, y, w) { continue }
-                let edgeDist = (base - y) / 0.16
-                let rim = max(0.0, 1 - edgeDist)
-                let pk = hash2(c >> 2, r >> 1, id)
-                let clump = 0.66 + 0.52 * hash2(c >> 3, r >> 2, id &+ 13)
-                let b = min(1.0, rim * clump * (0.55 + 0.60 * pk) * (1 - 0.45 * open))
-                var glyph: UInt8
-                var ink: Ink
-                if b > 0.62 {
-                    glyph = pk > 0.45 ? gs.star : gs.amp
-                    ink = Self.leafMid.mix(Self.leafLit, Float(min(1, (b - 0.5) * 1.9)))
-                    if b > 0.92 && pk > 0.5 { ink = Self.leafTip }
-                } else if b > 0.28 {
-                    glyph = pk > 0.5 ? gs.percent : gs.hash
-                    ink = Self.leafDeep.mix(Self.leafMid, Float((b - 0.28) * 2.6))
-                } else {
-                    glyph = pk > 0.42 ? gs.hash : gs.eight
-                    ink = Self.leafDeep.mix(Self.leafMid, Float(0.18 * b))
-                }
-                canvas.put(x: c, y: r, glyph: glyph, ink: ink, density: Float(0.22 + 0.46 * b))
-            }
-        }
-
-        // Clumps hanging below the edge, with clear sky between them. None in
-        // the middle: that gap is the way the light gets in.
-        var rng = Rand(seed: seed &+ 311)
-        let slots: [Double] = [0.050, 0.130, 0.205, 0.285, 0.730, 0.805, 0.885, 0.955]
-        for (i, s) in slots.enumerated() {
-            let x = s * (w + 0.14) - 0.07 + rng.range(-0.018, 0.018)
-            let open = clearing(x, w)
-            let ry = rng.range(0.030, 0.058) * (1 - 0.80 * open)
-            let cl = LeafCluster(
-                x: x,
-                y: 0.052 + rng.range(0.0, 0.062) * (1 - 0.85 * open),
-                rx: rng.range(0.042, 0.082) * (1 - 0.35 * open),
-                ry: max(0.010, ry),
-                sway: rng.range(0.006, 0.015),
-                phase: rng.range(0, 6.28),
-                mass: rng.range(0.85, 1.1),
-                id: seed &+ UInt64(i) &* 71 &+ 2003
-            )
-            leafCluster(cl, time: time, canvas: &canvas, gs: gs, w: w)
-        }
-    }
-
-    private func leafCluster(_ cl: LeafCluster, time: Double, canvas: inout GlyphCanvas,
-                             gs: InkGlyphs, w: Double) {
-        let rows = canvas.rows
-        let cols = canvas.cols
-        let cw = canvas.cellW
-        let ch = canvas.cellH
-        let ccx = cl.x / cw
-        let ccy = cl.y / ch
-        let arx = max(cl.rx / cw, 0.6)
-        let ary = max(cl.ry / ch, 0.6)
-        let r0 = max(0, Int(ccy - ary - 1.8))
-        let r1 = min(rows - 1, Int(ccy + ary + 1.8))
-        let c0 = max(0, Int(ccx - arx - 2.2))
-        let c1 = min(cols - 1, Int(ccx + arx + 2.2))
-        guard r0 <= r1, c0 <= c1 else { return }
-
-        for r in r0...r1 {
-            let yy = (Double(r) + 0.5) / Double(rows)
-            let dy = (yy - cl.y) / max(cl.ry, 1e-6)
-            if abs(dy) > 1.75 { continue }
-            let shear = sin(time * 0.28 + cl.phase + dy * 0.8) * cl.sway / cw
-            for c in c0...c1 {
-                let dx = ((Double(c) + 0.5) - ccx) / arx - shear
-                let d2 = dx * dx + dy * dy
-                if d2 > 1.45 { continue }
-                let n = hash2(c >> 1, r, cl.id)
-                if d2 > 1.0 + 0.34 * (n - 0.5) * 2 { continue }
-                if inSkyGap((Double(c) + 0.5) * cw, yy, w) { continue }
-
-                // Coarse runs: neighbouring cells share a glyph, so the mass
-                // reads as a clump rather than as grain.
-                let pk = hash2(c >> 2, r >> 1, cl.id &+ 3)
-                let rim = smoothstep(0.55, 1.02, d2)
-                let dirLit = 0.5 - 0.5 * dx
-                let b = rim * (0.35 + 0.65 * dirLit)
-                var glyph: UInt8
-                var ink: Ink
-                if d2 > 0.68 {
-                    glyph = pk > 0.42 ? gs.star : gs.amp
-                    ink = Self.leafMid.mix(Self.leafLit, Float(min(1, b * 1.5)))
-                    if b > 0.80 && pk > 0.4 { ink = Self.leafTip }
-                } else {
-                    glyph = pk > 0.70 ? gs.percent : (pk > 0.34 ? gs.hash : gs.eight)
-                    ink = Self.leafDeep.mix(Self.leafMid, Float(0.10 + 0.55 * (1 - d2)))
-                }
-                canvas.put(x: c, y: r, glyph: glyph, ink: ink,
-                           density: Float((0.24 + 0.46 * b) * cl.mass))
-            }
-        }
-    }
-
-    private func drawShrubs(canvas: inout GlyphCanvas, gs: InkGlyphs, w: Double) {
-        var rng = Rand(seed: seed &+ 331)
-        for i in 0..<8 {
-            let x = (Double(i) + rng.range(0.2, 0.8)) / 8.0 * (w + 0.10) - 0.05
-            let y = surfaceY(x)
-            let rx = rng.range(0.026, 0.062)
-            let ry = rng.range(0.030, 0.070)
-            let cw = canvas.cellW
-            let ch = canvas.cellH
-            let ccx = x / cw
-            let ccy = (y - ry * 0.85) / ch
-            let arx = rx / cw
-            let ary = ry / ch
-            let r0 = max(0, Int(ccy - ary - 1))
-            let r1 = min(canvas.rows - 1, Int(ccy + ary + 1))
-            let c0 = max(0, Int(ccx - arx - 1))
-            let c1 = min(canvas.cols - 1, Int(ccx + arx + 1))
-            guard r0 <= r1, c0 <= c1 else { continue }
-            let id = seed &+ UInt64(i) &* 17 &+ 3001
-            for r in r0...r1 {
-                let dy = ((Double(r) + 0.5) - ccy) / ary
-                for c in c0...c1 {
-                    let dx = ((Double(c) + 0.5) - ccx) / arx
-                    let d2 = dx * dx + dy * dy
-                    let n = hash2(c, r, id)
-                    if d2 > 1.0 + 0.40 * (n - 0.5) * 2 { continue }
-                    if n > 0.62 { continue }
-                    let pk = hash2(c >> 1, r >> 1, id &+ 5)
-                    let glyph: UInt8 = pk > 0.66 ? gs.tilde : (pk > 0.34 ? gs.comma : gs.apos)
-                    let ink = Self.leafDeep.mix(Self.leafMid, Float(0.60 + 0.40 * (1 - dy)))
-                    canvas.put(x: c, y: r, glyph: glyph, ink: ink, density: 0.18)
-                }
-            }
-        }
-    }
-
-    // MARK: - Ground
-
-    private func drawGround(canvas: inout GlyphCanvas, gs: InkGlyphs) {
-        let rows = canvas.rows
-        let cols = canvas.cols
-        let cw = canvas.cellW
-        for c in 0..<cols {
-            let x = (Double(c) + 0.5) * cw
-            let r = Int(surfaceY(x) * Double(rows))
-            guard r > 1, r < rows - 1 else { continue }
-            let n = hash2(c, 5, seed)
-            let glyph: UInt8
-            if n > 0.94 { glyph = gs.under }
-            else if n > 0.66 { glyph = gs.comma }
-            else if n > 0.38 { glyph = gs.dot }
-            else { glyph = gs.under }
-            let ink = Self.sage.mix(Self.lichen, Float(0.10 + 0.45 * n)).scaled(Float(0.72 + 0.35 * n))
-            canvas.put(x: c, y: r, glyph: glyph, ink: ink, density: 0.24)
-
-            let n2 = hash2(c, 9, seed &+ 4)
-            if n2 > 0.86 {
-                canvas.put(x: c, y: r - 1, glyph: n2 > 0.94 ? gs.apos : gs.tick,
-                           ink: Self.sage.scaled(0.90), density: 0.22)
-            } else if n2 < 0.07 {
-                canvas.put(x: c, y: r - 1, glyph: gs.tick,
-                           ink: Self.bark.mix(Self.amber, 0.30), density: 0.18)
-            }
-            if hash2(c, 11, seed &+ 8) > 0.62 {
-                canvas.put(x: c, y: r + 1, glyph: gs.colon, ink: Self.barkDark, density: 0.12)
-            }
-        }
-    }
-
-    // MARK: - Ferns
-
-    private func drawFerns(time: Double, canvas: inout GlyphCanvas, gs: InkGlyphs, w: Double) {
-        // Two framing ferns at the sides, then a cluster in the clearing.
-        // The cluster is the focal point at ground level: the tallest frond
-        // sits just left of centre and the shorter ones step away from it.
-        let spots: [(Double, Double, Double, Double, Int)] = [
-            (0.148, 0.196, -0.22, 0.0, 3),
-            (0.412, 0.250, 0.05, 2.1, 4),
-            (0.492, 0.158, 0.26, 4.2, 3),
-            (0.742, 0.182, -0.18, 4.0, 3),
+    /// A few leafy sprays hanging in from the top edge: dark, catching a
+    /// little light on their upper faces. They frame the sky without
+    /// closing it.
+    private func drawCanopy(_ st: Stage, canvas: inout GlyphCanvas, gs: Glyphs) {
+        var rng = Rand(seed: seed &+ 121)
+        let sprays: [(Double, Double, Double)] = [
+            (0.02, 0.20, 0.8), (0.12, 0.12, 0.5), (0.26, 0.07, 0.3),
+            (st.w - 0.30, 0.09, -0.4), (st.w - 0.16, 0.16, -0.7),
         ]
-        for s in spots {
-            let x = s.0 * w
-            let y = surfaceY(x) + 0.010
-            let h = s.1
-            let lean = s.2
-            let phase = s.3
-            let fronds = s.4
-            for f in 0..<fronds {
-                // -1 ... 1 across the fan, so odd counts keep a centre frond.
-                let k = fronds == 1 ? 0 : Double(f) / Double(fronds - 1) * 2 - 1
-                let dir = k * 0.78
-                let len = h * (0.72 + 0.28 * (1 - abs(k) * 0.7))
-                let steps = max(5, Int(len / canvas.cellH))
-                var prevC = Int(x / canvas.cellW)
-                var prevR = Int(y / canvas.cellH)
-                for st in 1...steps {
-                    let t = Double(st) / Double(steps)
-                    let sway = sin(time * 0.50 + phase + Double(f) * 0.9) * 0.013 * t * t
-                    let px = x + (lean + sin(dir)) * len * pow(t, 1.30) + sway
-                    let py = y - cos(dir) * len * t * (1 - 0.05 * t)
-                    let pc = Int(px / canvas.cellW)
-                    let pr = Int(py / canvas.cellH)
-                    if pc == prevC && pr == prevR { continue }
-                    let glyph = Self.directionGlyph(gs, Double(pc - prevC), Double(pr - prevR))
-                    let stemInk = Self.sage.mix(Self.lichen, Float(0.26 + 0.40 * t))
-                    canvas.put(x: pc, y: pr, glyph: glyph, ink: stemInk,
-                               density: Float(0.28 + 0.14 * t))
-                    // Pinnae: sparse leaf pairs, upright low on the frond and
-                    // drooping near the tip. Every third step only, so the
-                    // frond stays an arc instead of turning into scribble.
-                    if st % 3 == 1 && t > 0.22 && t < 0.88 {
-                        let leafInk = Self.sage.mix(Self.lichen, Float(0.34 + 0.50 * t))
-                        if t < 0.58 {
-                            canvas.put(x: pc - 1, y: pr - 1, glyph: gs.slash, ink: leafInk, density: 0.24)
-                            canvas.put(x: pc + 1, y: pr - 1, glyph: gs.backslash, ink: leafInk, density: 0.24)
-                        } else {
-                            canvas.put(x: pc - 1, y: pr, glyph: gs.comma, ink: leafInk, density: 0.22)
-                            canvas.put(x: pc + 1, y: pr, glyph: gs.comma, ink: leafInk, density: 0.22)
-                        }
-                    }
-                    if st == steps {
-                        canvas.put(x: pc, y: pr, glyph: gs.apos,
-                                   ink: Self.lichen.scaled(0.88), density: 0.34)
-                    }
-                    prevC = pc
-                    prevR = pr
-                }
+        for sp in sprays {
+            let ph = rng.range(0, 6.28)
+            let sway = 0.005 * sin(st.t * 0.15 + ph) + 0.002 * sin(st.t * 0.37 + ph)
+            let steps = max(3, Int(sp.1 / 0.022))
+            for k in 0...steps {
+                let t = Double(k) / Double(steps)
+                let x = sp.0 * (st.w > 0 ? 1 : 1) + sp.2 * 0.10 * t + sway * t * t
+                let y = -0.02 + sp.1 * t
+                leafClump(at: SIMD2(x, y), n: 3, rng: &rng, canvas: &canvas, gs: gs, st: st, sway: sway * t, dark: 1.0)
             }
         }
     }
 
-    // MARK: - Mushrooms
+    // MARK: - Motes
 
-    private func drawMushrooms(time: Double, canvas: inout GlyphCanvas, gs: InkGlyphs, w: Double) {
-        // The bright cluster sits in the clearing, just right of the ferns, so
-        // the centre of the frame has something to land on. A dimmer one on
-        // the left keeps the composition from being lopsided.
-        let clusters: [(Double, Double, Double)] = [
-            (0.348, 0.0, 0.72),
-            (0.566, 2.9, 1.0),
-        ]
-        for cl in clusters {
-            let x = cl.0 * w
-            let glow = cl.2
-            let baseRow = Int(surfaceY(x) * Double(canvas.rows)) + 1
-            let cc = Int(x / canvas.cellW)
-            let specs: [(Int, Int, Int)] = [(0, 5, 4), (-5, 3, 3), (5, 3, 3), (8, 2, 2)]
-            for (si, spec) in specs.enumerated() {
-                let pulse = (0.84 + 0.16 * sin(time * 0.42 + cl.1 + Double(si) * 1.9)) * glow
-                let c = cc + spec.0
-                let halfW = spec.1 / 2
-                let top = baseRow - spec.2
-                for k in 1..<max(2, spec.2) {
-                    canvas.put(x: c, y: baseRow - k, glyph: gs.pipe,
-                               ink: Self.lichen.mix(Self.sage, 0.55).scaled(0.80), density: 0.24)
-                }
-                for dw in -halfW...halfW {
-                    let edge = dw == -halfW || dw == halfW
-                    let glyph: UInt8 = dw == -halfW ? gs.lParen : (dw == halfW ? gs.rParen : gs.dash)
-                    let ink = Self.amber.mix(Self.lichen, edge ? 0.35 : 0.0)
-                    canvas.put(x: c + dw, y: top + 1, glyph: glyph, ink: ink,
-                               density: Float((edge ? 0.55 : 0.90) * pulse))
-                }
-                canvas.put(x: c, y: top, glyph: gs.tilde,
-                           ink: Self.amber.mix(Self.mist, 0.45), density: Float(0.50 * pulse))
-                canvas.put(x: c - halfW - 1, y: top + 1, glyph: gs.dot,
-                           ink: Self.amber.scaled(0.55), density: Float(0.14 * glow))
-                canvas.put(x: c + halfW + 1, y: top + 1, glyph: gs.dot,
-                           ink: Self.amber.scaled(0.55), density: Float(0.14 * glow))
-                canvas.put(x: c, y: top - 1, glyph: gs.dot,
-                           ink: Self.amber.scaled(0.45), density: Float(0.11 * glow))
+    /// Dust drifting down the shafts, very slowly.
+    private func drawMotes(_ st: Stage, canvas: inout GlyphCanvas, gs: Glyphs) {
+        var rng = Rand(seed: seed &+ 71)
+        let dot = gs.g("."), apos = gs.g("'")
+        for (bi, beam) in Self.beams.enumerated() {
+            let dx = sin(beam.0), dy = cos(beam.0)
+            for _ in 0..<(bi == 0 ? 16 : 9) {
+                let start = rng.unit()
+                let rate = rng.range(0.006, 0.014)
+                let side = rng.range(-0.8, 0.8)
+                let wob = rng.range(0, 6.28)
+                let a = (start + st.t * rate).truncatingRemainder(dividingBy: 1.0)
+                let along = 0.25 + a * 0.85
+                let half = beam.1 + along * beam.2
+                let off = side * half * (0.8 + 0.2 * sin(st.t * 0.21 + wob))
+                let x = st.beamSrc.x + dx * along + dy * off
+                let y = st.beamSrc.y + dy * along - dx * off
+                let vis = smoothstep(0.0, 0.15, a) * (1 - smoothstep(0.80, 1.0, a))
+                let tw = 0.6 + 0.4 * sin(st.t * 0.6 + wob)
+                let k = vis * tw * beam.3 * 2.2
+                if k < 0.08 { continue }
+                canvas.plot(x, y, glyph: k > 0.45 ? apos : dot,
+                            ink: Self.dawnHot.scaled(Float(min(1, 0.35 + k))),
+                            density: Float(0.35 * k))
             }
         }
     }
 
-    // MARK: - Mycelium
+    // MARK: - Branch
 
-    private func drawMycelium(time: Double, canvas: inout GlyphCanvas, gs: InkGlyphs, w: Double) {
-        var rng = Rand(seed: seed &+ 401)
-        let anchors: [Double] = [0.06, 0.23, 0.41, 0.60, 0.78, 0.94]
-        for (i, a) in anchors.enumerated() {
-            let x = a * w + rng.range(-0.015, 0.015)
-            let top = surfaceY(x) + 0.016
-            let phase = Double(i) * 1.7 + rng.range(0, 0.9)
-            let seedi = seed &+ UInt64(i) &* 131 &+ 4001
-            // a short fork just under the surface
-            for d in 0..<2 {
-                let spread = Double(d) / 1.0 * 2 - 1
-                let start = SIMD2(x + spread * 0.010, top)
-                let end = SIMD2(x + spread * rng.range(0.026, 0.050), top + rng.range(0.028, 0.062))
-                mycel(start, end, bend: rng.range(-0.010, 0.010),
-                      phase: phase + Double(d) * 0.40, time: time,
-                      seedi: seedi, canvas: &canvas, gs: gs)
-            }
-            // a runner that wanders along the band
-            var prev = SIMD2(x + (i % 2 == 0 ? -0.005 : 0.005), top + 0.016)
-            let dir: Double = i % 2 == 0 ? 1 : -1
-            for s in 0..<2 {
-                let nx = prev.x + dir * rng.range(0.045, 0.095)
-                let ny = min(0.988, max(top - 0.004, prev.y + rng.range(-0.008, 0.024)))
-                mycel(prev, SIMD2(nx, ny), bend: rng.range(-0.012, 0.012),
-                      phase: phase + 0.5 + Double(s) * 0.30, time: time,
-                      seedi: seedi &+ UInt64(s) &* 17, canvas: &canvas, gs: gs)
-                prev = SIMD2(nx, ny)
-            }
-        }
+    /// The limb the owl sits on: from the big trunk out to a leafy tip on
+    /// the left. Thick and mossy near the trunk, thin at the end, a little
+    /// drooped.
+    private func branchGeom(_ st: Stage, _ x: Double) -> (Double, Double, Double)? {
+        let x0 = st.trunkX - st.trunkR * 0.4
+        guard x <= x0, x >= st.tipX else { return nil }
+        let u = (x0 - x) / (x0 - st.tipX)
+        let uo = (x0 - st.owlX) / (x0 - st.tipX)
+        func th(_ u: Double) -> Double { 0.034 * (1 - u) + 0.0065 * u }
+        func lift(_ u: Double) -> Double { 0.045 * u - 0.020 * sin(.pi * u) - 0.035 * (1 - u) * (1 - u) }
+        let yA = st.footY + th(uo) - lift(uo)
+        return (yA + lift(u), th(u), u)
     }
 
-    /// One hypha: a slightly bowed stroke whose amber signal travels from a to b
-    /// and fades in and out at the ends.
-    private func mycel(_ a: SIMD2<Double>, _ b: SIMD2<Double>, bend: Double,
-                       phase: Double, time: Double, seedi: UInt64,
-                       canvas: inout GlyphCanvas, gs: InkGlyphs) {
-        let cw = canvas.cellW
-        let ch = canvas.cellH
-        let mid = SIMD2((a.x + b.x) * 0.5, (a.y + b.y) * 0.5 + bend)
-        let pts = [a, mid, b]
-        let pulsePos = (time * 0.050 + phase).truncatingRemainder(dividingBy: 1.0)
-        let gate = smoothstep(0.02, 0.18, pulsePos) * (1 - smoothstep(0.70, 0.95, pulsePos))
-        for seg in 0..<2 {
-            let p0 = pts[seg], p1 = pts[seg + 1]
-            let x0 = p0.x / cw, y0 = p0.y / ch
-            let x1 = p1.x / cw, y1 = p1.y / ch
-            let dx = x1 - x0, dy = y1 - y0
-            let len = max(abs(dx), abs(dy))
-            guard len > 0.2 else { continue }
-            let glyph = Self.directionGlyph(gs, dx, dy)
-            let n = max(1, Int((len * 2).rounded(.up)))
-            for k in 0...n {
-                let tt = (Double(seg) + Double(k) / Double(n)) * 0.5
-                let px = x0 + dx * (Double(k) / Double(n))
-                let py = y0 + dy * (Double(k) / Double(n))
-                let dist = abs(tt - pulsePos * 0.80)
-                let pulse = pow(max(0, 1 - dist * 4.0), 3) * gate
-                let cc = Int(px.rounded())
-                let rr = Int(py.rounded())
-                let ink = Self.amber.scaled(Float(0.42 + 0.58 * pulse))
-                let g: UInt8 = pulse > 0.86 ? gs.star : glyph
-                canvas.put(x: cc, y: rr, glyph: g,
-                           ink: pulse > 0.86 ? Self.amber.mix(Self.lichen, 0.25) : ink,
-                           density: Float(0.14 + 0.82 * pulse))
-                if pulse > 0.05 {
-                    canvas.put(x: cc - 1, y: rr, glyph: glyph, ink: ink.scaled(0.72),
-                               density: Float(0.10 + 0.34 * pulse))
-                    canvas.put(x: cc + 1, y: rr, glyph: glyph, ink: ink.scaled(0.72),
-                               density: Float(0.10 + 0.34 * pulse))
-                }
-                if pulse < 0.05 && hash2(cc, rr, seedi) > 0.55 {
-                    canvas.put(x: cc, y: rr + (hash2(rr, cc, seedi) > 0.5 ? 1 : 0),
-                               glyph: gs.dot, ink: Self.amber.scaled(0.35), density: 0.10)
-                }
-            }
-        }
-    }
-
-    // MARK: - Fog
-
-    private func drawFog(time: Double, canvas: inout GlyphCanvas, gs: InkGlyphs) {
-        let rows = canvas.rows
-        let cols = canvas.cols
-        let cw = canvas.cellW
-        // The troughs match fogProfile's banks, so the trunks fade exactly
-        // where the banks thicken.
-        let speeds: [Double] = [0.0115, -0.0082, 0.0150]
-        for (bi, band) in Self.fogBands.enumerated() {
-            let (y0, thick) = band
-            let speed = speeds[bi]
-            let r0 = max(0, Int((y0 - thick * 2.2) * Double(rows)))
-            let r1 = min(rows - 1, Int((y0 + thick * 2.2) * Double(rows)))
+    private func drawBranch(_ st: Stage, canvas: inout GlyphCanvas, gs: Glyphs) {
+        let cols = canvas.cols, rows = canvas.rows
+        let cw = canvas.cellW, ch = canvas.cellH
+        let c0 = max(0, Int(st.tipX / cw)), c1 = min(cols - 1, Int((st.trunkX - st.trunkR * 0.4) / cw))
+        guard c1 >= c0 else { return }
+        for c in c0...c1 {
+            let x = (Double(c) + 0.5) * cw
+            guard let (yc, th, u) = branchGeom(st, x) else { continue }
+            let r0 = max(0, Int((yc - th) / ch)), r1 = min(rows - 1, Int((yc + th) / ch))
             guard r1 >= r0 else { continue }
-            let drift = time * speed
-            let bseed = seed &+ UInt64(bi) &* 131 &+ 17
             for r in r0...r1 {
-                let y = (Double(r) + 0.5) / Double(rows)
-                let fy = (y - y0) / thick
-                let prof = exp(-fy * fy)
-                if prof < 0.12 { continue }
-                var prevGlyph: UInt8 = 0
-                var run = 0
-                for c in 0..<cols {
-                    let x = (Double(c) + 0.5) * cw
-                    // Two octaves of drifting value noise; the soft shoulder
-                    // turns the field into patches instead of a solid bank.
-                    let n1 = blob((x - drift) * 3.4, (y + drift * 0.30) * 17.0, bseed)
-                    let n2 = blob((x - drift * 1.7) * 8.5, (y + drift * 0.18) * 44.0, bseed &+ 7)
-                    let a = smoothstep(0.32, 0.72, 0.62 * n1 + 0.38 * n2) * prof
-                    if a < 0.03 { run = 0; prevGlyph = 0; continue }
-                    // Stipple: every cell rolls its own dice, so the prints
-                    // never join into a run.
-                    let roll = hash2(c, r, bseed &+ 5)
-                    if roll > a * 0.85 { run = 0; prevGlyph = 0; continue }
-                    let pick = hash2(c, r &+ 37, bseed &+ 11)
-                    var glyph: UInt8 = pick > 0.88 ? gs.comma : (pick > 0.44 ? gs.apos : gs.dot)
-                    if glyph == prevGlyph && run >= 2 {
-                        // Never print three of the same mark in a row: a short
-                        // run of dots is a ledge, not a wisp.
-                        glyph = glyph == gs.dot ? gs.apos : gs.dot
-                        run = 1
-                    } else {
-                        run = glyph == prevGlyph ? run + 1 : 1
-                    }
-                    let ink = Self.fogInk.scaled(0.55).mix(Self.mist.scaled(0.90), Float(0.12 + 0.38 * a))
-                    canvas.put(x: c, y: r, glyph: glyph, ink: ink,
-                               density: Float(0.07 + 0.16 * a))
-                    prevGlyph = glyph
+                let y = (Double(r) + 0.5) * ch
+                var v = (y - yc) / th
+                if abs(v) > 1 {
+                    // A thin branch still gets one row.
+                    if r0 != r1 { continue }
+                    v = max(-1, min(1, v))
+                }
+                let nz = (max(0, 1 - v * v)).squareRoot()
+                let fogN = 0.5
+                let (al, _) = air(st, x, yc - 0.06, fogN)
+                let bark = blob(x * 38, v * 1.5, seed &+ 61)
+                let top = max(0, -v)
+                let mossy = top > 0.35 && blob(x * 16, 0.5, seed &+ 62) > 0.38 - 0.25 * (1 - u)
+                var lum = 0.14 + 0.26 * nz * (0.4 + 0.6 * bark) + top * top * (0.25 + 0.9 * al)
+                lum *= 1 - 0.45 * max(0, v)
+                var ink = Self.barkFill.mix(Self.fogCool, Float(0.25 * bark)).scaled(Float(0.75 + 0.6 * nz))
+                if mossy {
+                    ink = Self.moss.mix(Self.mossLit, Float(min(1, top * (0.3 + al * 1.6))))
+                    lum += 0.08
+                } else {
+                    ink = ink.mix(Self.barkRim, Float(min(1, top * top * al * 2.4)))
+                }
+                let i = r * cols + c
+                let li = Int(lum * Double(gs.solid.count) * 1.15 + hash2(c, r, seed &+ 64) * 0.7)
+                let g = mossy && top > 0.75 ? gs.g("~") : gs.solid[max(0, min(gs.solid.count - 1, li - 1))]
+                canvas.cells[i].glyph = g
+                canvas.cells[i].ink = ink.scaled(Float(0.70 + 0.9 * lum))
+                canvas.cells[i].density = Float(0.04 + top * top * al * 0.8)
+            }
+        }
+
+        // Twigs and a small clump of leaves at the tip, swaying a little.
+        var rng = Rand(seed: seed &+ 63)
+        let sway = 0.004 * sin(st.t * 0.23) + 0.002 * sin(st.t * 0.41 + 1.0)
+        guard let (yt, _, _) = branchGeom(st, st.tipX + 0.0001) else { return }
+        let twigs: [(Double, Double, Double)] = [(-0.10, -0.055, 0.0), (-0.07, 0.045, 0.6), (0.06, -0.075, 0.25)]
+        for tw in twigs {
+            let bx = st.tipX + 0.035 + tw.2 * 0.08
+            guard let (by, bth, _) = branchGeom(st, bx) else { continue }
+            let start = SIMD2(bx, by + (tw.1 < 0 ? -bth : bth))
+            let end = SIMD2(bx + tw.0 + sway, by + tw.1)
+            twigLine(start, end, canvas: &canvas, gs: gs, st: st)
+            leafClump(at: end, n: 4, rng: &rng, canvas: &canvas, gs: gs, st: st, sway: sway)
+        }
+        leafClump(at: SIMD2(st.tipX - 0.01 + sway, yt), n: 6, rng: &rng, canvas: &canvas, gs: gs, st: st, sway: sway)
+    }
+
+    private func twigLine(_ a: SIMD2<Double>, _ b: SIMD2<Double>, canvas: inout GlyphCanvas, gs: Glyphs, st: Stage) {
+        let dx = b.x - a.x, dy = b.y - a.y
+        let len = (dx * dx + dy * dy).squareRoot()
+        let n = max(1, Int(len / (canvas.cellH * 0.5)))
+        let ax = abs(dx) / canvas.worldAspect * Double(canvas.cols)
+        let ay = abs(dy) * Double(canvas.rows)
+        let g: UInt8 = ay > ax * 2 ? gs.g("|") : (ax > ay * 2 ? gs.g("-") : (dx * dy > 0 ? gs.g("\\") : gs.g("/")))
+        for s in 0...n {
+            let t = Double(s) / Double(n)
+            canvas.plot(a.x + dx * t, a.y + dy * t, glyph: g, ink: Self.barkFill.mix(Self.barkRim, 0.25), density: 0.05)
+        }
+    }
+
+    /// A few small leaves: lit on top, dark below.
+    private func leafClump(at p: SIMD2<Double>, n: Int, rng: inout Rand, canvas: inout GlyphCanvas,
+                           gs: Glyphs, st: Stage, sway: Double, dark: Double = 1.0) {
+        let cw = canvas.cellW, ch = canvas.cellH
+        for k in 0..<n {
+            let ang = rng.range(0, 6.28)
+            let dist = rng.range(0.008, 0.030)
+            let cx = p.x + cos(ang) * dist * 1.4 + sway * Double(k % 2 == 0 ? 1 : 0.6)
+            let cy = p.y + sin(ang) * dist
+            let rx = rng.range(0.016, 0.024), ry = rng.range(0.008, 0.012)
+            let tilt = rng.range(-0.6, 0.6)
+            let ct = cos(tilt), sn = sin(tilt)
+            let c0 = Int((cx - rx) / cw), c1 = Int((cx + rx) / cw)
+            let r0 = Int((cy - rx) / ch), r1 = Int((cy + rx) / ch)
+            guard c1 >= c0, r1 >= r0 else { continue }
+            for r in r0...r1 {
+                for c in c0...c1 {
+                    guard let i = canvas.cellIndex(c, r) else { continue }
+                    let x = (Double(c) + 0.5) * cw - cx
+                    let y = (Double(r) + 0.5) * ch - cy
+                    let lx = (x * ct + y * sn) / rx
+                    let ly = (-x * sn + y * ct) / ry
+                    let q = lx * lx + ly * ly
+                    if q > 1 { continue }
+                    let lit = max(0, -ly) * (1 - q * 0.5)
+                    let (al, _) = air(st, cx, cy, 0.5)
+                    let lum = 0.10 + 0.35 * lit + 0.3 * al * lit
+                    canvas.cells[i].glyph = dithered(gs.leaf, lum * 1.8, c, r, floor: 2)
+                    canvas.cells[i].ink = Self.leafMid.mix(Self.leafLit, Float(lit + al * 0.4)).scaled(Float((0.5 + lum) * dark))
+                    canvas.cells[i].density = Float((0.10 * lit + 0.1 * al) * dark)
                 }
             }
         }
@@ -1097,98 +592,410 @@ public struct UnderstoryScene: Plate {
 
     // MARK: - Owl
 
-    /// A small perched owl. Two big round eyes, a slow blink, an occasional
-    /// head turn. Drawn cell by cell because at this size the eyes carry it.
-    private func drawOwl(time: Double, canvas: inout GlyphCanvas, gs: InkGlyphs, w: Double) {
-        let cw = canvas.cellW
-        let ch = canvas.cellH
-        let oc = Int((w - 0.246) / cw)
-        let or = Int((0.4335) / ch)
+    /// Eye closure 0 (wide) ... 1 (shut). Mostly heavy-lidded at this hour;
+    /// slow blinks; about every 47 s it wakes up properly for a few seconds.
+    private func owlState(_ t: Double) -> (close: Double, turn: Double, alert: Double) {
+        let ap = (t + 20).truncatingRemainder(dividingBy: 47.0) / 47.0
+        let ad = (ap - 0.5) / 0.065
+        let alert = exp(-ad * ad * ad * ad)
+        let bp = (t + 4).truncatingRemainder(dividingBy: 9.5) / 9.5
+        let bd = (bp - 0.5) / 0.022
+        let blink = exp(-bd * bd)
+        let drowse = 0.50 + 0.14 * sin(t * 0.071) + 0.06 * sin(t * 0.19 + 1.3)
+        let close = min(1, drowse * (1 - alert) + blink)
+        // Head: drifts a little all the time, turns to look round when awake.
+        let look = sin((ap - 0.5) * 2 * .pi * 7.5) * alert
+        let turn = 0.018 * sin(t * 0.043) + 0.010 * sin(t * 0.097 + 2.0) + 0.040 * look
+        return (close, turn, alert)
+    }
 
-        let cycle = 52.0
-        let tp = ((time + 3.0).truncatingRemainder(dividingBy: cycle) - cycle * 0.5) / cycle
-        let turn = pow(sin(tp * 2 * .pi), 3) * 1.0
-        let hshift = Int(turn.rounded())
+    private func drawOwl(_ st: Stage, canvas: inout GlyphCanvas, gs: Glyphs) {
+        let cols = canvas.cols, rows = canvas.rows
+        let cw = canvas.cellW, ch = canvas.cellH
+        let H = st.owlH
+        let (close, turn, alert) = owlState(st.t)
+        let breathe = 1 + 0.010 * sin(st.t * 0.55)
 
-        let blinkCycle = 12.0
-        let bp = (time + Double(seed % 5) * 1.3).truncatingRemainder(dividingBy: blinkCycle)
-        let closed = bp < 0.15
+        let c0 = max(0, Int((st.owlX - 0.36 * H) / cw)), c1 = min(cols - 1, Int((st.owlX + 0.36 * H) / cw))
+        let r0 = max(0, Int((st.owlTop - 0.02 * H) / ch)), r1 = min(rows - 1, Int((st.owlTop + 1.04 * H) / ch))
+        guard c1 >= c0, r1 >= r0 else { return }
 
-        let rows = canvas.rows
-        let mask: [String] = [
-            "  ^%%%^  ",
-            " (#%%%#) ",
-            "(@@)v(@@)",
-            " ##%%%## ",
-            " (&%%%&) ",
-            "  #%%%#  ",
-            "  '   '  ",
-        ]
-        let maskTop = or - 6
-        for (my, line) in mask.enumerated() {
-            let r = maskTop + my
-            if r < 0 || r >= rows { continue }
-            let shift = my <= 2 ? hshift : 0
-            var mx = 0
-            for ch2 in line {
-                let c = oc + mx + shift
-                mx += 1
-                guard ch2 != " " else { continue }
-                let glyph: UInt8
-                let ink: Ink
-                var density: Float = 0.62
-                switch ch2 {
-                case "^":
-                    glyph = gs.caret; ink = Self.owlMid
-                case "(":
-                    glyph = gs.lParen; ink = Self.owlLit; density = 0.70
-                case ")":
-                    glyph = gs.rParen; ink = Self.owlMid.scaled(0.8)
-                case "@":
-                    if closed {
-                        glyph = gs.dash; ink = Self.owlMid.scaled(0.7); density = 0.45
-                    } else {
-                        glyph = gs.atSign; ink = Self.mist; density = 1.0
+        // Light: a cool soft fill from above and in front, a warm rim from
+        // behind on the left (the glow).
+        let fl = SIMD3<Double>(0.30, -0.50, 0.81)
+        let fillDir = fl / (fl * fl).sum().squareRoot()
+        let headCX = turn * 0.40
+        let headCY = 0.268
+        let faceCX = turn * 0.60
+        // Head tilt: a slow drift, and a curious cock of the head when awake.
+        let tilt = 0.045 * sin(st.t * 0.037) + 0.17 * alert * sin(st.t * 0.21 + 0.6)
+        let ct = cos(tilt), sn = sin(tilt)
+        let vee = gs.g("v"), dash = gs.g("-"), under = gs.g("_"), pipe = gs.g("|")
+        let slash = gs.g("/"), back = gs.g("\\"), lpar = gs.g("("), rpar = gs.g(")")
+        let at = gs.g("@"), oo = gs.g("o"), star = gs.g("*"), capV = gs.g("V")
+        let eyeR = 0.068
+        let eyeY = 0.017
+        let discR = 0.116
+        let discY = 0.024
+
+        for r in r0...r1 {
+            let y = (Double(r) + 0.5) * ch
+            let py = (y - st.owlTop) / H
+            for c in c0...c1 {
+                let x = (Double(c) + 0.5) * cw
+                let px = (x - st.owlX) / H
+
+                // Body: an egg, narrow at the shoulders, full at the belly.
+                let by = (py - 0.660) / (0.340 * breathe)
+                let egg = 0.86 + 0.12 * by - 0.10 * max(0, by) * max(0, by)
+                let bx = px / (0.330 * breathe * egg)
+                let qb = bx * bx + by * by
+                // Head, in its own tilted frame (lx, ly).
+                let ox = px - headCX, oy = py - headCY
+                let lx = ox * ct + oy * sn
+                let ly = -ox * sn + oy * ct
+                let hx = lx / 0.250, hy = ly / 0.196
+                let qh = hx * hx + hy * hy
+                // Ear tufts: short blunt triangles, leaning out.
+                var tuft = false
+                for s in [-1.0, 1.0] {
+                    let ax = s * 0.160, ay = -0.236
+                    let tx = (lx - ax) * s, ty = ly - ay
+                    if ty > 0 && ty < 0.12 && tx > -0.065 * (ty / 0.12) - 0.004 && tx < 0.045 * (ty / 0.12) + 0.006 {
+                        tuft = true
                     }
-                case "v":
-                    glyph = gs.vee; ink = Self.amber; density = 0.80
-                case "&":
-                    glyph = gs.amp; ink = Self.owlLit
-                case "%":
-                    glyph = gs.percent; ink = Self.owlDeep.mix(Self.owlMid, 0.80)
-                case "#":
-                    glyph = gs.hash; ink = Self.owlDeep.mix(Self.owlMid, 0.48)
-                case "'":
-                    glyph = gs.apos; ink = Self.amber.scaled(0.7); density = 0.55
-                default:
-                    glyph = gs.glyph(ch2); ink = Self.owlMid
                 }
-                canvas.put(x: c, y: r, glyph: glyph, ink: ink, density: density)
+                let inBody = qb < 1, inHead = qh < 1
+                guard inBody || inHead || tuft else { continue }
+
+                // Normal of whichever surface we are on.
+                var n: SIMD3<Double>
+                if inHead && (py < 0.43 || !inBody) {
+                    n = SIMD3(hx, hy * 0.9, (max(0, 1 - qh)).squareRoot())
+                } else if inBody {
+                    n = SIMD3(bx, by * 0.8, (max(0, 1 - qb)).squareRoot())
+                } else {
+                    n = SIMD3(lx < 0 ? -0.5 : 0.5, -0.6, 0.5)
+                }
+                n /= max(1e-6, (n * n).sum().squareRoot())
+                let fill = max(0, (n * fillDir).sum())
+                let rimSide = max(0, -n.x * 0.92 - n.y * 0.38)
+                let rim = pow(1 - n.z, 1.5) * rimSide
+                var lum = 0.30 + 0.55 * fill
+
+                // Defaults: mottled crown and back feathers.
+                let mott = blob(px * 26, py * 30, seed &+ 101)
+                var albedo = Self.owlBody.mix(Self.owlDark, Float(0.5 * mott))
+                var glyph: UInt8 = 0
+                var dens: Float = 0.12
+                var bright = 1.0
+
+                // Folded wings over the sides: dark, spotted coverts, barred tips.
+                var onWing = false
+                for s in [-1.0, 1.0] {
+                    let wx = (px - s * 0.205) / 0.140, wy = (py - 0.675) / 0.305
+                    let rot = wx + s * wy * 0.20
+                    let q = rot * rot + wy * wy
+                    if q < 1 && py > 0.43 && inBody {
+                        onWing = true
+                        albedo = Self.owlDark.mix(Self.owlBody, Float(0.35 * mott))
+                        if q > 0.78 && rot * s < 0 {
+                            // Inner edge of the wing: a darker seam against the breast.
+                            albedo = Self.owlDark.scaled(0.75)
+                        } else if py > 0.86 {
+                            let band = py * 34 - floor(py * 34)
+                            albedo = band < 0.5 ? Self.owlDark : Self.owlBody.mix(Self.owlPale, 0.3)
+                        } else {
+                            let fu = px * 20 + 0.5 * floor(py * 14)
+                            let fv = py * 14
+                            let su = fu - floor(fu), sv = fv - floor(fv)
+                            if su > 0.32 && su < 0.68 && sv > 0.35 && sv < 0.75 {
+                                albedo = Self.owlPale.mix(Self.owlBody, 0.45)
+                            }
+                        }
+                    }
+                }
+
+                // Breast and belly: pale buff with rows of dark chevrons.
+                if inBody && !onWing && py > 0.45 {
+                    albedo = Self.owlBody.mix(Self.owlPale, 0.62)
+                    bright = 1.08
+                    let row = py * 16
+                    let rowI = floor(row)
+                    let off = rowI.truncatingRemainder(dividingBy: 2) == 0 ? 0.0 : 0.5
+                    let colU = px / 0.058 + off
+                    let fv = row - rowI
+                    let fu = colU - floor(colU)
+                    if fv > 0.40 && abs(fu - 0.5) < 0.30 {
+                        albedo = Self.owlDark.mix(Self.owlBody, 0.4)
+                        glyph = vee
+                    }
+                }
+
+                // Facial disc: two pale rounds of feathers radiating from the
+                // eyes, edged with a dark rim.
+                let eLx = faceCX - 0.096, eRx = faceCX + 0.096
+                let dLx = lx - eLx, dRx = lx - eRx, ddy = (ly - discY) * 1.05
+                let dL = (dLx * dLx + ddy * ddy).squareRoot()
+                let dR = (dRx * dRx + ddy * ddy).squareRoot()
+                let nearL = dL < dR
+                let dd = nearL ? dL : dR
+                if inHead && dd < discR + 0.024 && ly > -0.135 {
+                    let rx = nearL ? dLx : dRx
+                    if dd > discR {
+                        // Rim: an outline of brackets round the face.
+                        let outer = (nearL && rx < 0) || (!nearL && rx > 0)
+                        albedo = Self.owlRim.mix(Self.owlBody, 0.35)
+                        glyph = outer ? (nearL ? lpar : rpar) : (ly < discY ? vee : dash)
+                        bright = 1.1
+                        dens = 0.08
+                    } else {
+                        let k = dd / discR
+                        albedo = Self.owlPale.mix(Self.owlDisc, Float(0.3 + 0.7 * k))
+                        let ang = atan2(ddy, rx)
+                        let a = abs(ang)
+                        let up = ang < 0
+                        if a < 0.39 || a > 2.75 { glyph = dash }
+                        else if a > 1.18 && a < 1.96 { glyph = pipe }
+                        else { glyph = (up == (a < 1.57)) ? slash : back }
+                        n = SIMD3(n.x * 0.4, n.y * 0.4, 1)
+                        n /= (n * n).sum().squareRoot()
+                        lum = 0.42 + 0.50 * max(0, (n * fillDir).sum())
+                        bright = 1.0
+                        dens = 0.30
+                    }
+                }
+                // Pale brows meeting in a V above the beak.
+                let browD = abs(abs(lx - faceCX) - (-0.098 - ly) * 0.55)
+                if inHead && ly > -0.148 && ly < -0.058 && browD < 0.020 && abs(lx - faceCX) < 0.09 {
+                    albedo = Self.owlPale
+                    glyph = (lx - faceCX) < 0 ? back : slash
+                    bright = 1.2
+                    dens = 0.35
+                }
+
+                lum += rim * 0.85
+                var ink = albedo.scaled(Float((0.70 + 0.80 * lum) * bright)).mix(Self.rimLight, Float(min(1, rim * 1.3)))
+                dens += Float(0.55 * rim)
+
+                // Eyes.
+                for s in [-1.0, 1.0] {
+                    let ex = faceCX + s * 0.096
+                    let ux = (lx - ex) / eyeR, uy = (ly - eyeY) / (eyeR * 0.95)
+                    let d2 = ux * ux + uy * uy
+                    guard d2 < 1 else { continue }
+                    let lidLine = -1 + 2 * close
+                    if uy < lidLine {
+                        // Lid: feathered, with a dark line along its edge.
+                        let edge = lidLine - uy < 0.45
+                        ink = edge ? Self.owlRim.mix(Self.owlBody, 0.4) : Self.owlDisc.scaled(Float(0.85 + 0.3 * fill))
+                        glyph = edge ? under : dash
+                        dens = 0.18
+                    } else {
+                        let d = d2.squareRoot()
+                        let pupilR = 0.50 - 0.12 * alert
+                        if d < pupilR {
+                            ink = Self.pupil
+                            glyph = at
+                            dens = 0
+                            // Catchlight, upper left.
+                            if ux > -0.42 && ux < -0.02 && uy > -0.46 && uy < -0.02 && close < 0.80 {
+                                ink = Self.dawnHot
+                                glyph = star
+                                dens = 0.7
+                            }
+                        } else {
+                            let ring = (d - pupilR) / (1 - pupilR)
+                            let glowK = 0.85 + 0.20 * uy + 0.25 * alert
+                            ink = Self.irisHot.mix(Self.iris, Float(ring)).scaled(Float(min(1.15, glowK)))
+                            glyph = d > 0.86 ? oo : at
+                            dens = Float(0.62 + 0.18 * alert)
+                        }
+                    }
+                }
+
+                // Beak, between and below the eyes, hooked.
+                let bkx = abs(lx - faceCX * 1.05), bky = ly - 0.050
+                if bky > 0 && bky < 0.095 && bkx < 0.030 * (1 - bky / 0.095) + 0.004 {
+                    ink = Self.beak.scaled(Float(0.75 + 0.45 * fill))
+                    glyph = bky < 0.035 ? capV : vee
+                    dens = 0.20
+                }
+
+                let i = r * cols + c
+                canvas.cells[i].glyph = glyph > 0 ? glyph : dithered(gs.solid, 0.30 + 0.70 * lum, c, r, floor: 3)
+                canvas.cells[i].ink = ink
+                canvas.cells[i].density = dens
+            }
+        }
+
+        // Talons gripping the branch.
+        let footY = st.footY + 0.004
+        for s in [-1.0, 1.0] {
+            for k in 0..<3 {
+                let x = st.owlX + s * 0.080 * H + (Double(k) - 1) * cw
+                canvas.plot(x, footY, glyph: k == 1 ? capV : vee,
+                            ink: Self.beak.scaled(0.85), density: 0.15)
             }
         }
     }
 
+    // MARK: - Mushrooms
+
+    /// Foxfire caps at the foot of the big trunk, and a pair by the frame
+    /// trunk. They breathe slowly; their glow pools on the ground.
+    private func drawMushrooms(_ st: Stage, canvas: inout GlyphCanvas, gs: Glyphs) {
+        let cw = canvas.cellW, ch = canvas.cellH
+        var caps: [(Double, Double, Double)] = [
+            (st.trunkX - st.trunkR - 0.030, 0.040, 0.0),
+            (st.trunkX - st.trunkR - 0.092, 0.026, 1.7),
+            (st.trunkX - st.trunkR - 0.135, 0.018, 3.1),
+            (st.frameX + st.frameR + 0.040, 0.026, 4.4),
+            (st.frameX + st.frameR + 0.085, 0.017, 5.2),
+        ]
+        if st.w > 1.9 { caps.append((st.w * 0.36, 0.020, 2.4)) }
+        let stemG = gs.g("|"), dot = gs.g("."), comma = gs.g(","), lpar = gs.g("("), rpar = gs.g(")")
+        for cap in caps {
+            let (mx, rad, ph) = cap
+            let ground = surfaceY(mx) + 0.006
+            let stemH = rad * 1.1
+            let capY = ground - stemH
+            let capH = rad * 0.85
+            let pulse = 0.80 + 0.20 * sin(st.t * 0.33 + ph)
+
+            // Glow pooled on the moss round the foot.
+            let pr0 = Int((ground - 0.012) / ch), pr1 = Int((ground + 0.010) / ch)
+            let pc0 = Int((mx - rad * 2.6) / cw), pc1 = Int((mx + rad * 2.6) / cw)
+            if pr1 >= pr0 && pc1 >= pc0 {
+                for r in pr0...pr1 {
+                    for c in pc0...pc1 {
+                        guard let i = canvas.cellIndex(c, r) else { continue }
+                        let u = ((Double(c) + 0.5) * cw - mx) / (rad * 2.6)
+                        let k = (1 - u * u) * pulse
+                        if k <= 0 || hash2(c, r, seed &+ 111) > k * 0.8 { continue }
+                        canvas.cells[i].glyph = hash2(c, r, seed &+ 112) > 0.5 ? comma : dot
+                        canvas.cells[i].ink = Self.foxfire.scaled(Float(0.35 + 0.45 * k))
+                        canvas.cells[i].density = Float(0.30 * k)
+                    }
+                }
+            }
+            // Stem.
+            let sc = Int(mx / cw)
+            let sr0 = Int(capY / ch) + 1, sr1 = Int((ground - 0.002) / ch)
+            if sr1 >= sr0 {
+                for r in sr0...sr1 {
+                    canvas.put(x: sc, y: r, glyph: stemG, ink: Self.foxStem.scaled(Float(0.75 * pulse)), density: 0.35 * Float(pulse))
+                }
+            }
+            // Cap: a small stepped dome, two or three rows, lit from the
+            // upper left, with bracket edges on its brim.
+            let hw = max(1, Int((rad / cw).rounded()))
+            let nRows = hw >= 4 ? 3 : 2
+            let brimRow = Int(capY / ch)
+            for k in 0..<nRows {
+                let r = brimRow - (nRows - 1 - k)
+                let wk = hw - (nRows - 1 - k)
+                guard wk >= 1 else { continue }
+                for j in -wk...wk {
+                    guard let i = canvas.cellIndex(sc + j, r) else { continue }
+                    let a = Double(j) / Double(wk)
+                    let edge = abs(j) == wk
+                    let lum = (0.62 + 0.25 * Double(k == 0 ? 1 : 0) - 0.30 * a * 0.5 - 0.25 * a * a) * pulse
+                    let g: UInt8
+                    if edge {
+                        g = k == nRows - 1 ? (j < 0 ? lpar : rpar) : (j < 0 ? dot : dot)
+                    } else {
+                        g = dithered(gs.solid, lum, sc + j, r, floor: 4)
+                    }
+                    canvas.cells[i].glyph = g
+                    canvas.cells[i].ink = Self.foxfire.mix(Self.dawnHot, Float(k == 0 ? 0.25 : 0)).scaled(Float(0.60 + 0.55 * lum))
+                    canvas.cells[i].density = Float(0.95 * pulse)
+                }
+            }
+        }
+    }
+
+    // MARK: - Ferns
+
+    /// Feathery fronds in the near corners, framing the bottom of the plate:
+    /// a dark stem with soft leaflets either side, catching a little fog light.
+    private func drawFerns(_ st: Stage, canvas: inout GlyphCanvas, gs: Glyphs) {
+        var rng = Rand(seed: seed &+ 81)
+        let bases: [(Double, Double)] = [
+            (0.03, 1), (0.10, 1), (0.17, -1),
+            (st.w - 0.015, -1),
+        ]
+        let comma = gs.g(","), apos = gs.g("'"), semi = gs.g(";"), tick = gs.g("`")
+        for (bx, dir) in bases {
+            for f in 0..<3 {
+                let lean = dir * rng.range(0.45, 1.05) * (f == 1 ? 0.55 : 1.0)
+                let len = rng.range(0.15, 0.25)
+                let ph = rng.range(0, 6.28)
+                let lit = rng.range(0.5, 1.0)
+                let sway = 0.007 * sin(st.t * 0.19 + ph) + 0.003 * sin(st.t * 0.43 + ph * 2)
+                let base = SIMD2(bx + rng.range(-0.02, 0.02), 0.985)
+                let steps = 26
+                var prev = base
+                for s in 1...steps {
+                    let t = Double(s) / Double(steps)
+                    // Rachis: rises, then arches over and droops at the tip.
+                    let x = base.x + lean * len * (t * t * 1.1) + sway * t * t
+                    let y = base.y - len * (1.6 * t - 0.85 * t * t)
+                    let d = SIMD2(x, y) - prev
+                    prev = SIMD2(x, y)
+                    let tip = 1 - t
+                    let shade = Float((0.45 + 0.55 * t) * lit)
+                    let ink = Self.leafMid.mix(Self.leafLit, shade * 0.8).scaled(0.80 + shade * 0.5)
+                    canvas.plot(x, y, glyph: dirGlyph(gs, d.x, d.y, canvas), ink: ink.scaled(0.8), density: 0.02)
+                    // Leaflets: a short run of soft marks each side, shorter
+                    // towards the tip, hanging slightly.
+                    if s % 2 == 0 && s < steps - 1 {
+                        let pl = 0.040 * (0.35 + 0.65 * tip) * (t < 0.15 ? t / 0.15 : 1)
+                        let dl = max(1e-9, (d.x * d.x + d.y * d.y).squareRoot())
+                        let nx = -d.y / dl, ny = d.x / dl
+                        for side in [-1.0, 1.0] {
+                            let k = 3
+                            for j in 1...k {
+                                let a = Double(j) / Double(k)
+                                let ex = x + side * nx * pl * a + d.x / dl * pl * 0.35 * a
+                                let ey = y + side * ny * pl * a * 0.75 + pl * 0.30 * a * a
+                                let g: UInt8 = ey > y + 0.004 ? comma : (j == k ? tick : (side > 0 ? apos : semi))
+                                canvas.plot(ex, ey, glyph: g, ink: ink.scaled(Float(1.0 - 0.25 * a)), density: 0.03)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @inline(__always)
+    private func dirGlyph(_ gs: Glyphs, _ dx: Double, _ dy: Double, _ canvas: GlyphCanvas) -> UInt8 {
+        let ax = abs(dx) / canvas.cellW
+        let ay = abs(dy) / canvas.cellH
+        if ay > ax * 2.2 { return gs.g("|") }
+        if ax > ay * 2.2 { return gs.g("-") }
+        return dx * dy > 0 ? gs.g("\\") : gs.g("/")
+    }
+
     // MARK: - Fireflies
 
-    private func drawFireflies(time: Double, canvas: inout GlyphCanvas, gs: InkGlyphs, w: Double) {
-        var rng = Rand(seed: seed &+ 601)
-        for _ in 0..<7 {
-            let bx = rng.range(0.08, max(0.10, w - 0.08))
-            let by = rng.range(0.620, 0.840)
-            let phase = rng.range(0, 6.28)
-            let speed = rng.range(0.26, 0.48)
-            let on = pow(max(0, sin(time * speed + phase)), 5)
-            if on < 0.02 { continue }
-            let x = bx + sin(time * 0.075 + phase) * 0.026
-            let y = by + cos(time * 0.055 + phase * 1.7) * 0.018
-            let inside = min(1, (surfaceY(x) - 0.045 - y) * 26)
-            if inside <= 0 { continue }
-            canvas.plot(x, y, glyph: gs.star, ink: Self.amber.mix(Self.lichen, 0.25),
-                        density: Float(0.20 + 0.80 * on * inside))
-            if on > 0.30 {
-                canvas.plot(x - canvas.cellW, y, glyph: gs.apos,
-                            ink: Self.amber.scaled(0.55), density: Float(0.10 * on))
-            }
+    private func drawFireflies(_ st: Stage, canvas: inout GlyphCanvas, gs: Glyphs) {
+        var rng = Rand(seed: seed &+ 91)
+        let count = 5 + Int(st.w * 2)
+        for _ in 0..<count {
+            let bx = rng.range(0.10, max(0.12, st.w - 0.10))
+            let by = rng.range(0.58, 0.84)
+            let ph = rng.range(0, 6.28)
+            let sp = rng.range(0.7, 1.3)
+            let on = pow(max(0, sin(st.t * 0.31 * sp + ph)), 6)
+            if on < 0.03 { continue }
+            let x = bx + 0.040 * sin(st.t * 0.050 * sp + ph) + 0.015 * sin(st.t * 0.13 + ph * 2)
+            let y = by + 0.022 * sin(st.t * 0.061 * sp + ph * 1.7)
+            if y > surfaceY(x) - 0.02 { continue }
+            canvas.plot(x, y, glyph: on > 0.5 ? gs.g("*") : (on > 0.2 ? gs.g("+") : gs.g(".")),
+                        ink: Self.firefly.scaled(Float(0.45 + 0.6 * on)),
+                        density: Float(on))
         }
     }
 }
