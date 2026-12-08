@@ -26,10 +26,10 @@ No Xcode is needed. Shaders compile at run time.
 Open `build/Galley.app`.
 
 - **Install screen saver** copies `Galley.saver` into `~/Library/Screen Savers` and restarts the saver host. Pick Galley in System Settings → Screen Saver.
-- **Run as wallpaper** starts `GalleyAgent`. It draws a window on every display, one level above the desktop picture and below the icons. Its menu bar item switches plates, pauses, freezes a frame, or stops.
+- **Run as wallpaper** starts `GalleyAgent`. It draws a window on every display, one level above the desktop picture and below the icons. Its menu bar item switches plates, pauses, freezes a frame, or stops. It animates at 20 fps (10 on battery or in Low Power Mode) and stops drawing entirely when it is hidden, the screen is locked, the displays sleep, or the screen saver runs.
 - **Freeze frame as wallpaper** renders a still at display resolution and sets it as the desktop picture on every screen.
 
-Settings live in `~/Library/Application Support/Galley/settings.json`. The app, the saver and the agent all read it, so a change in the app applies to all three.
+Settings live in `~/Library/Application Support/Galley/settings.json`. The app, the saver and the agent all read it, so a change in the app applies to all three. `wallpaperFPS` sets the wallpaper frame rate (default 20).
 
 ## Render a frame without the app
 
@@ -49,5 +49,4 @@ A plate is a Swift type that paints into `GlyphCanvas` at a fixed cell size. Add
 ## Known rough edges
 
 - The art on Understory and Rooftop is a first pass.
-- The wallpaper agent uses about a fifth of one core at 30 fps across two displays.
 - The app has an ad-hoc signature. First launch may need a right click → Open.

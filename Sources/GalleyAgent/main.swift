@@ -1,12 +1,25 @@
 import AppKit
 import AsciiCore
+import IOKit.ps
 
 final class AgentDelegate: NSObject, NSApplicationDelegate {
     private var windows: [NSWindow] = []
     private var views: [AsciiSceneView] = []
+    private var occlusionObservers: [NSObjectProtocol] = []
     private var statusItem: NSStatusItem?
     private var settings = LiveSettings.load()
-    private var paused = false
+
+    // Reasons the wallpaper should not animate. Any one of them stops the
+    // display links outright, so a hidden wallpaper costs no CPU at all.
+    private var manualPause = false
+    private var screenLocked = CGSessionCopyCurrentDictionary()
+        .flatMap { ($0 as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool } ?? false
+    private var displaysAsleep = false
+    private var saverRunning = false
+    private var sawVisibleWindow = false
+
+    private var powerSourceRunLoop: CFRunLoopSource?
+
     private var pidURL: URL { SettingsStore.directory.appendingPathComponent("agent.pid") }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -18,6 +31,7 @@ final class AgentDelegate: NSObject, NSApplicationDelegate {
         buildWindows()
         buildStatusItem()
         observeSystem()
+        observePowerSource()
 
         NotificationCenter.default.addObserver(
             self, selector: #selector(screensChanged),
@@ -32,11 +46,16 @@ final class AgentDelegate: NSObject, NSApplicationDelegate {
     // MARK: - Windows
 
     private func buildWindows() {
+        for observer in occlusionObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        occlusionObservers.removeAll()
         for w in windows { w.orderOut(nil); w.close() }
         windows.removeAll()
         views.removeAll()
 
         let level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)) + 1)
+        let fps = desiredFPS
 
         for screen in NSScreen.screens {
             let window = NSWindow(
@@ -58,21 +77,28 @@ final class AgentDelegate: NSObject, NSApplicationDelegate {
             let info = PlateCatalog.named(settings.sceneID) ?? PlateCatalog.fallback
             let view = AsciiSceneView(frame: screen.frame, plate: info.make(0x5EED_0001), settings: settings)
             view.autoresizingMask = [.width, .height]
-            view.preferredFramesPerSecond = 30
+            view.preferredFramesPerSecond = fps
 
-            NotificationCenter.default.addObserver(
+            let observer = NotificationCenter.default.addObserver(
                 forName: NSWindow.didChangeOcclusionStateNotification,
                 object: window,
                 queue: .main
-            ) { [weak view] _ in
-                let visible = window.occlusionState.contains(.visible)
-                view?.isPausedForPower = !visible
+            ) { [weak self] _ in
+                self?.refreshPauseState()
             }
+            occlusionObservers.append(observer)
+
             window.contentView = view
             window.orderFrontRegardless()
 
             windows.append(window)
             views.append(view)
+        }
+
+        refreshPauseState()
+        // The occlusion state settles just after the window is ordered in.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            self?.refreshPauseState()
         }
     }
 
@@ -80,18 +106,74 @@ final class AgentDelegate: NSObject, NSApplicationDelegate {
         buildWindows()
     }
 
+    /// Pause every view whose window is hidden or occluded, and every view while
+    /// the machine is locked, asleep or running the screen saver.
+    private func refreshPauseState() {
+        let stopped = manualPause || screenLocked || displaysAsleep || saverRunning
+        for (index, view) in views.enumerated() {
+            let visible = index < windows.count && windows[index].occlusionState.contains(.visible)
+            if visible { sawVisibleWindow = true }
+            // Until a window has been seen visible once, keep drawing: a black
+            // desktop is worse than a little wasted work at launch.
+            view.isPausedForPower = stopped || (!visible && sawVisibleWindow)
+        }
+    }
+
     private func applySettings() {
         settings.save()
         for view in views {
             view.apply(settings: settings)
         }
+        updateFrameRate()
         rebuildMenu()
     }
 
     private func setPaused(_ value: Bool) {
-        paused = value
-        for view in views { view.isPausedForPower = value }
+        manualPause = value
+        refreshPauseState()
         rebuildMenu()
+    }
+
+    // MARK: - Frame rate
+
+    /// Wallpaper frame rate: the configured rate on power, 10 fps on battery or
+    /// in Low Power Mode. The screen saver keeps its own 30 fps.
+    private var desiredFPS: Int {
+        if isOnBattery || ProcessInfo.processInfo.isLowPowerModeEnabled {
+            return 10
+        }
+        let configured = Int(settings.wallpaperFPS.rounded())
+        return max(1, min(120, configured))
+    }
+
+    private var isOnBattery: Bool {
+        guard let type = IOPSGetProvidingPowerSourceType(nil)?.takeUnretainedValue() else { return false }
+        return (type as String) == (kIOPSBatteryPowerValue as String)
+    }
+
+    private func updateFrameRate() {
+        let fps = desiredFPS
+        for view in views {
+            view.preferredFramesPerSecond = fps
+        }
+    }
+
+    private func observePowerSource() {
+        NotificationCenter.default.addObserver(
+            forName: .NSProcessInfoPowerStateDidChange, object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.updateFrameRate()
+        }
+
+        let context = Unmanaged.passUnretained(self).toOpaque()
+        let callback: IOPowerSourceCallbackType = { ctx in
+            guard let ctx else { return }
+            let delegate = Unmanaged<AgentDelegate>.fromOpaque(ctx).takeUnretainedValue()
+            delegate.updateFrameRate()
+        }
+        guard let source = IOPSNotificationCreateRunLoopSource(callback, context)?.takeRetainedValue() else { return }
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        powerSourceRunLoop = source
     }
 
     // MARK: - Menu bar
@@ -139,7 +221,7 @@ final class AgentDelegate: NSObject, NSApplicationDelegate {
 
         menu.addItem(.separator())
 
-        let pause = NSMenuItem(title: paused ? "Resume" : "Pause", action: #selector(togglePause), keyEquivalent: "")
+        let pause = NSMenuItem(title: manualPause ? "Resume" : "Pause", action: #selector(togglePause), keyEquivalent: "")
         pause.target = self
         menu.addItem(pause)
 
@@ -170,7 +252,7 @@ final class AgentDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func togglePause() {
-        setPaused(!paused)
+        setPaused(!manualPause)
     }
 
     @objc private func freezeFrame() {
@@ -211,24 +293,53 @@ final class AgentDelegate: NSObject, NSApplicationDelegate {
     private func observeSystem() {
         let ws = NSWorkspace.shared.notificationCenter
 
+        // Screen saver.
         let distributed = DistributedNotificationCenter.default()
         distributed.addObserver(forName: .init("com.apple.screensaver.didstart"), object: nil, queue: .main) { [weak self] _ in
-            self?.setPaused(true)
+            self?.saverRunning = true
+            self?.refreshPauseState()
         }
         distributed.addObserver(forName: .init("com.apple.screensaver.didstop"), object: nil, queue: .main) { [weak self] _ in
-            self?.setPaused(false)
+            self?.saverRunning = false
+            self?.refreshPauseState()
         }
+
+        // Screen lock.
+        distributed.addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
+            self?.screenLocked = true
+            self?.refreshPauseState()
+        }
+        distributed.addObserver(forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
+            self?.screenLocked = false
+            self?.refreshPauseState()
+        }
+
+        // Displays asleep.
+        ws.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.displaysAsleep = true
+            self?.refreshPauseState()
+        }
+        ws.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.displaysAsleep = false
+            self?.refreshPauseState()
+        }
+
+        // Whole machine asleep, or the user session switches away.
         ws.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.setPaused(true)
+            self?.displaysAsleep = true
+            self?.refreshPauseState()
         }
         ws.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.setPaused(false)
+            self?.displaysAsleep = false
+            self?.refreshPauseState()
         }
         ws.addObserver(forName: NSWorkspace.sessionDidResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.setPaused(true)
+            self?.screenLocked = true
+            self?.refreshPauseState()
         }
         ws.addObserver(forName: NSWorkspace.sessionDidBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.setPaused(false)
+            self?.screenLocked = false
+            self?.refreshPauseState()
         }
     }
 }
