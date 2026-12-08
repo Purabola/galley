@@ -149,6 +149,7 @@ public struct UnderstoryScene: Plate {
         drawNearPlane(time: time, canvas: &canvas, gs: gs, w: w)
         drawMycelium(time: time, canvas: &canvas, gs: gs, w: w)
         drawGround(canvas: &canvas, gs: gs)
+        drawLightPools(time: time, canvas: &canvas, gs: gs, w: w)
         drawFerns(time: time, canvas: &canvas, gs: gs, w: w)
         drawMushrooms(time: time, canvas: &canvas, gs: gs, w: w)
         drawOwl(time: time, canvas: &canvas, gs: gs, w: w)
@@ -199,18 +200,25 @@ public struct UnderstoryScene: Plate {
         return top + (bot - top) * sy
     }
 
+    /// Glyph for a stroke direction, in cells. Near-vertical strokes need the
+    /// pipe: without it a frond drawn straight up comes out as a run of
+    /// slashes and turns into scribble.
     @inline(__always)
     private static func directionGlyph(_ gs: InkGlyphs, _ dx: Double, _ dy: Double) -> UInt8 {
-        if abs(dx) > abs(dy) * 2.2 { return gs.dash }
+        let ax = abs(dx)
+        let ay = abs(dy)
+        if ay > ax * 2.2 { return gs.pipe }
+        if ax > ay * 2.2 { return gs.dash }
         return dx * dy > 0 ? gs.backslash : gs.slash
     }
 
-    /// Windows of open sky between the leaf clumps.
+    /// Windows of open sky between the leaf clumps. The centre one is the
+    /// clearing: nothing hangs over the middle of the frame.
     private func inSkyGap(_ x: Double, _ y: Double, _ w: Double) -> Bool {
         let gaps: [(Double, Double, Double, Double)] = [
-            (0.27 * w, 0.060, 0.080, 0.060),
-            (0.50 * w, 0.035, 0.100, 0.055),
-            (0.73 * w, 0.080, 0.062, 0.048),
+            (0.255 * w, 0.058, 0.072, 0.062),
+            (0.500 * w, 0.038, 0.150, 0.090),
+            (0.735 * w, 0.072, 0.066, 0.052),
         ]
         for g in gaps {
             let dx = (x - g.0) / g.2
@@ -218,6 +226,15 @@ public struct UnderstoryScene: Plate {
             if dx * dx + dy * dy < 1 { return true }
         }
         return false
+    }
+
+    /// 1 in the open clearing, 0 out where the near trunks frame the plate.
+    /// Composition only: the trunk planes and the canopy both read it, so
+    /// nothing tall lands in the middle ~60% of the width.
+    @inline(__always)
+    private func clearing(_ x: Double, _ w: Double) -> Double {
+        let u = (x / max(w, 1e-6) - 0.5) / 0.30
+        return max(0, 1 - u * u)
     }
 
     // MARK: - Soil cross-section
@@ -244,18 +261,29 @@ public struct UnderstoryScene: Plate {
 
     // MARK: - Light shafts
 
+    /// x fraction of the width, slope, half-width at the top, half-width at
+    /// the floor, top y, floor y, phase, strength. Three beams, all leaning
+    /// out of the open sky above the clearing.
+    private static let shaftPlans: [(Double, Double, Double, Double, Double, Double, Double, Double)] = [
+        (0.278, 0.30, 0.013, 0.090, 0.010, 0.862, 0.0, 0.70),
+        (0.462, 0.26, 0.011, 0.072, 0.008, 0.802, 2.2, 0.58),
+        (0.648, 0.34, 0.009, 0.054, 0.022, 0.748, 4.1, 0.44),
+    ]
+
+    /// Where a beam sits at a fraction t down its run: a gentle curve, so the
+    /// slant reads all the way instead of only near the floor.
+    @inline(__always)
+    private static func shaftX(_ x0: Double, _ slope: Double, _ t: Double) -> Double {
+        x0 + slope * t * (0.45 + 0.55 * t)
+    }
+
     private func drawShafts(time: Double, canvas: inout GlyphCanvas, gs: InkGlyphs, w: Double) {
         let rows = canvas.rows
         let cols = canvas.cols
         let cw = canvas.cellW
-        // x0, slope, width at top, width at bottom, top y, bottom y, phase, strength
-        let shafts: [(Double, Double, Double, Double, Double, Double, Double, Double)] = [
-            (0.235 * w, 0.30, 0.016, 0.115, 0.02, 0.86, 0.0, 1.0),
-            (0.500 * w, 0.22, 0.013, 0.095, 0.02, 0.78, 2.2, 0.85),
-            (0.770 * w, 0.34, 0.011, 0.065, 0.03, 0.72, 4.1, 0.6),
-        ]
-        for (si, sh) in shafts.enumerated() {
-            let (x0, slope, w0, w1, y0, y1, phase, strength) = sh
+        for (si, sh) in Self.shaftPlans.enumerated() {
+            let (xf, slope, w0, w1, y0, y1, phase, strength) = sh
+            let x0 = xf * w
             let breath = 0.72 + 0.28 * sin(time * 0.105 + phase)
             let r0 = max(0, Int(y0 * Double(rows)))
             let r1 = min(rows - 1, Int(y1 * Double(rows)))
@@ -265,28 +293,37 @@ public struct UnderstoryScene: Plate {
             for r in r0...r1 {
                 let y = (Double(r) + 0.5) / Double(rows)
                 let t = (y - y0) / max(1e-6, y1 - y0)
-                let cx = x0 + slope * t * t
+                let cx = Self.shaftX(x0, slope, t)
                 let half = w0 + (w1 - w0) * t
-                let fade = smoothstep(0.0, 0.12, t) * (1 - smoothstep(0.70, 1.0, t))
+                let fade = smoothstep(0.0, 0.12, t) * (1 - smoothstep(0.86, 1.06, t))
                 let peak = strength * breath * fade * 0.95
                 if peak < 0.03 { continue }
                 let c0 = max(0, Int((cx - half) / cw))
                 let c1 = min(cols - 1, Int((cx + half) / cw))
                 guard c1 >= c0 else { continue }
+                var prevGlyph: UInt8 = 0
+                var run = 0
                 for c in c0...c1 {
                     let x = (Double(c) + 0.5) * cw
                     let ac = (x - cx) / half
                     let prof = max(0, 1 - ac * ac)
-                    if prof < 0.22 { continue }
+                    if prof < 0.18 { run = 0; prevGlyph = 0; continue }
                     let n = hash2(c, r, sseed)
-                    if n > peak * prof * prof { continue }
-                    let pk = hash2(c >> 1, r, sseed &+ 5)
-                    let glyph: UInt8 = pk > 0.78 ? gs.dash : (pk > 0.40 ? gs.tick : gs.dot)
-                    let ink = prof > 0.55
-                        ? Self.amber.mix(Self.mist, Float(0.40 + 0.30 * prof))
-                        : Self.amber.mix(Self.fogInk, 0.30)
+                    if n > min(1.0, peak * (0.55 + 0.70 * prof)) { run = 0; prevGlyph = 0; continue }
+                    let pk = hash2(c, r &+ 19, sseed &+ 5)
+                    var glyph: UInt8 = pk > 0.82 ? gs.tick : (pk > 0.44 ? gs.apos : gs.dot)
+                    if glyph == prevGlyph && run >= 2 {
+                        glyph = glyph == gs.dot ? gs.apos : gs.dot
+                        run = 1
+                    } else {
+                        run = glyph == prevGlyph ? run + 1 : 1
+                    }
+                    let ink = prof > 0.50
+                        ? Self.amber.mix(Self.mist, Float(0.38 + 0.34 * prof))
+                        : Self.amber.mix(Self.fogInk, 0.28)
                     canvas.put(x: c, y: r, glyph: glyph, ink: ink,
-                               density: Float(0.07 + 0.12 * prof * strength * breath))
+                               density: Float(0.10 + 0.16 * prof * strength * breath))
+                    prevGlyph = glyph
                 }
             }
 
@@ -294,8 +331,8 @@ public struct UnderstoryScene: Plate {
             for r in r0...r1 {
                 let y = (Double(r) + 0.5) / Double(rows)
                 let t = (y - y0) / max(1e-6, y1 - y0)
-                let cx = x0 + slope * t * t
-                let fade = smoothstep(0.02, 0.12, t) * (1 - smoothstep(0.60, 0.94, t))
+                let cx = Self.shaftX(x0, slope, t)
+                let fade = smoothstep(0.02, 0.12, t) * (1 - smoothstep(0.74, 1.02, t))
                 let k = fade * breath * strength
                 if k < 0.15 { continue }
                 canvas.plot(cx, y, glyph: gs.backslash, ink: Self.amber.mix(Self.mist, 0.55),
@@ -311,7 +348,7 @@ public struct UnderstoryScene: Plate {
                 let wob = rng.range(0, 6.28)
                 let tt = (start + time * rate).truncatingRemainder(dividingBy: 1.0)
                 let y = y0 + (y1 - y0) * tt
-                let cx = x0 + slope * tt * tt
+                let cx = Self.shaftX(x0, slope, tt)
                 let half = w0 + (w1 - w0) * tt
                 let x = cx + side * half * (0.55 + 0.35 * sin(time * 0.2 + wob))
                 let vis = smoothstep(0.02, 0.24, tt) * (1 - smoothstep(0.78, 1.0, tt))
@@ -322,22 +359,62 @@ public struct UnderstoryScene: Plate {
         }
     }
 
+    /// Where each beam meets the floor: a shallow ellipse of warm stipple.
+    private func drawLightPools(time: Double, canvas: inout GlyphCanvas, gs: InkGlyphs, w: Double) {
+        let rows = canvas.rows
+        let cols = canvas.cols
+        let cw = canvas.cellW
+        for (si, sh) in Self.shaftPlans.enumerated() {
+            let (xf, slope, _, w1, _, _, phase, strength) = sh
+            let x0 = xf * w
+            let breath = 0.72 + 0.28 * sin(time * 0.105 + phase)
+            let cx = Self.shaftX(x0, slope, 1.0)
+            let rx = w1 * 1.30
+            let py = surfaceY(cx) - 0.016
+            let ry = 0.024
+            let pseed = seed &+ UInt64(si) &* 379 &+ 9001
+            let r0 = max(0, Int((py - ry) * Double(rows)))
+            let r1 = min(rows - 1, Int((py + ry * 0.55) * Double(rows)))
+            let c0 = max(0, Int((cx - rx) / cw))
+            let c1 = min(cols - 1, Int((cx + rx) / cw))
+            guard r1 >= r0, c1 >= c0 else { continue }
+            for r in r0...r1 {
+                let y = (Double(r) + 0.5) / Double(rows)
+                let dy = (y - py) / ry
+                for c in c0...c1 {
+                    let x = (Double(c) + 0.5) * cw
+                    let dx = (x - cx) / rx
+                    let d2 = dx * dx + dy * dy
+                    if d2 > 1 { continue }
+                    let a = (1 - d2) * (1 - d2) * strength * breath
+                    let roll = hash2(c, r, pseed)
+                    if roll > a * 0.62 { continue }
+                    let pick = hash2(c >> 1, r >> 1, pseed &+ 3)
+                    let glyph: UInt8 = pick > 0.80 ? gs.comma : (pick > 0.34 ? gs.apos : gs.dot)
+                    let ink = Self.amber.mix(Self.mist, Float(0.22 + 0.34 * a))
+                    canvas.put(x: c, y: r, glyph: glyph, ink: ink,
+                               density: Float(0.05 + 0.15 * a))
+                }
+            }
+        }
+    }
+
     // MARK: - Trunks
 
     private func drawFarTrunks(canvas: inout GlyphCanvas, gs: InkGlyphs, w: Double) {
+        // Only a few, hugging the framed sides. A far trunk anywhere in the
+        // middle turns the plate into a fence.
+        let slots: [Double] = [0.028, 0.104, 0.900, 0.966]
         var rng = Rand(seed: seed &+ 3)
-        let owlClear = w - 0.246
-        let count = max(8, Int((w * 9).rounded()))
-        for i in 0..<count {
-            var x = (Double(i) + rng.range(-0.45, 0.45)) / Double(max(1, count - 1)) * (w + 0.10) - 0.05
-            if abs(x - owlClear) < 0.045 { x += (x < owlClear ? -0.05 : 0.05) }
-            let fade = rng.range(0.10, 0.32)
+        for (i, s) in slots.enumerated() {
+            let x = s * w + rng.range(-0.008, 0.008)
+            let fade = rng.range(0.34, 0.62)
             let plan = TrunkPlan(
                 x: x,
-                width: rng.range(0.008, 0.020),
-                lean: rng.range(-0.050, 0.050),
-                bend: rng.range(0.003, 0.014),
-                baseY: 0.880 + rng.range(-0.014, 0.014),
+                width: rng.range(0.007, 0.013),
+                lean: rng.range(-0.030, 0.030),
+                bend: rng.range(0.002, 0.009),
+                baseY: 0.880 + rng.range(-0.012, 0.012),
                 moss: 0,
                 swell: rng.range(0, 6.28),
                 id: seed &+ UInt64(i) &* 7 &+ 1
@@ -347,23 +424,23 @@ public struct UnderstoryScene: Plate {
     }
 
     private func drawMidPlane(time: Double, canvas: inout GlyphCanvas, gs: InkGlyphs, w: Double) {
+        // Two thin ones on the left, one on the right: enough to give the
+        // framing some depth, none of them inside the clearing.
         let slots: [(Double, Double, Double)] = [
-            (0.105, 0.046, 0.5),
-            (0.275, 0.060, 0.8),
-            (0.430, 0.034, 0.25),
-            (0.665, 0.052, 0.7),
-            (0.900, 0.038, 0.3),
+            (0.074, 0.034, 0.55),
+            (0.152, 0.025, 0.30),
+            (0.898, 0.029, 0.40),
         ]
         var rng = Rand(seed: seed &+ 41)
         let owlX = w - 0.246
         for (i, s) in slots.enumerated() {
-            let x = s.0 * w + rng.range(-0.018, 0.018)
-            if abs(x - owlX) < 0.085 { continue }
+            let x = s.0 * w + rng.range(-0.010, 0.010)
+            if abs(x - owlX) < 0.075 { continue }
             let plan = TrunkPlan(
                 x: x,
                 width: s.1,
-                lean: rng.range(-0.040, 0.040),
-                bend: rng.range(0.004, 0.014),
+                lean: rng.range(-0.030, 0.030),
+                bend: rng.range(0.004, 0.012),
                 baseY: 0.880,
                 moss: s.2 * 0.5,
                 swell: rng.range(0, 6.28),
@@ -463,12 +540,13 @@ public struct UnderstoryScene: Plate {
 
             switch plane {
             case 0:
+                // Barely above the background: these only hint at depth.
                 let grain = hash2(r >> 1, Int(p.x * 97), p.id)
                 let glyph: UInt8 = grain > 0.90 ? gs.ell : gs.pipe
                 let fog = fogProfile(y)
-                var ink = Self.fogInk.mix(Self.mist, 0.22).scaled(Float(fade * (0.75 + 0.5 * grain)))
-                ink = ink.mix(Self.fogInk, Float(0.85 * fog))
-                let density = Float((0.04 + 0.08 * fade) * (1 - 0.5 * fog))
+                var ink = Self.bgMid.mix(Self.fogInk, Float(0.06 + 0.10 * fade))
+                ink = ink.mix(Self.fogInk.scaled(0.55), Float(0.55 * fog))
+                let density = Float((0.05 + 0.05 * fade) * (1 - 0.5 * fog))
                 for c in c0...c1 {
                     canvas.put(x: c, y: r, glyph: glyph, ink: ink, density: density)
                 }
@@ -595,14 +673,18 @@ public struct UnderstoryScene: Plate {
 
         // The mass hanging off the top edge: lit along its ragged underside
         // and dark where it is deep, so the silhouette reads against the sky.
+        // Over the clearing the edge climbs away, thinning to a fringe so the
+        // pale sky gap shows through and the beams start there.
         for c in 0..<cols {
             let x = (Double(c) + 0.5) * cw
             let sway = sin(time * 0.26 + x * 1.9) * 0.005
-            let base = 0.048
-                + 0.030 * sin(x * 3.1 + 0.7)
-                + 0.019 * sin(x * 7.3 + 2.1)
+            let open = clearing(x, w)
+            let base = 0.046
+                + 0.028 * sin(x * 3.1 + 0.7)
+                + 0.016 * sin(x * 7.3 + 2.1)
                 + sway
                 + (hash2(c, 3, id) - 0.5) * 0.014
+                - 0.040 * open
             let rEdge = max(0, Int(base * Double(rows)))
             for r in 0...rEdge {
                 let y = (Double(r) + 0.5) / Double(rows)
@@ -611,7 +693,7 @@ public struct UnderstoryScene: Plate {
                 let rim = max(0.0, 1 - edgeDist)
                 let pk = hash2(c >> 2, r >> 1, id)
                 let clump = 0.66 + 0.52 * hash2(c >> 3, r >> 2, id &+ 13)
-                let b = min(1.0, rim * clump * (0.55 + 0.60 * pk))
+                let b = min(1.0, rim * clump * (0.55 + 0.60 * pk) * (1 - 0.45 * open))
                 var glyph: UInt8
                 var ink: Ink
                 if b > 0.62 {
@@ -629,17 +711,19 @@ public struct UnderstoryScene: Plate {
             }
         }
 
-        // Clumps hanging below the edge, with clear sky between them.
+        // Clumps hanging below the edge, with clear sky between them. None in
+        // the middle: that gap is the way the light gets in.
         var rng = Rand(seed: seed &+ 311)
-        let slots: [Double] = [0.055, 0.18, 0.30, 0.44, 0.585, 0.72, 0.855]
+        let slots: [Double] = [0.050, 0.130, 0.205, 0.285, 0.730, 0.805, 0.885, 0.955]
         for (i, s) in slots.enumerated() {
-            let x = s * (w + 0.14) - 0.07 + rng.range(-0.022, 0.022)
-            let ry = rng.range(0.034, 0.062)
+            let x = s * (w + 0.14) - 0.07 + rng.range(-0.018, 0.018)
+            let open = clearing(x, w)
+            let ry = rng.range(0.030, 0.058) * (1 - 0.80 * open)
             let cl = LeafCluster(
                 x: x,
-                y: 0.060 + rng.range(0.0, 0.070),
-                rx: rng.range(0.048, 0.088),
-                ry: ry,
+                y: 0.052 + rng.range(0.0, 0.062) * (1 - 0.85 * open),
+                rx: rng.range(0.042, 0.082) * (1 - 0.35 * open),
+                ry: max(0.010, ry),
                 sway: rng.range(0.006, 0.015),
                 phase: rng.range(0, 6.28),
                 mass: rng.range(0.85, 1.1),
@@ -772,22 +856,27 @@ public struct UnderstoryScene: Plate {
     // MARK: - Ferns
 
     private func drawFerns(time: Double, canvas: inout GlyphCanvas, gs: InkGlyphs, w: Double) {
-        let spots: [(Double, Double, Double, Double)] = [
-            (0.175, 0.215, -0.24, 0.0),
-            (0.445, 0.170, 0.16, 2.1),
-            (0.705, 0.195, -0.18, 4.0),
+        // Two framing ferns at the sides, then a cluster in the clearing.
+        // The cluster is the focal point at ground level: the tallest frond
+        // sits just left of centre and the shorter ones step away from it.
+        let spots: [(Double, Double, Double, Double, Int)] = [
+            (0.148, 0.196, -0.22, 0.0, 3),
+            (0.412, 0.250, 0.05, 2.1, 4),
+            (0.492, 0.158, 0.26, 4.2, 3),
+            (0.742, 0.182, -0.18, 4.0, 3),
         ]
         for s in spots {
-            let x = s.0 * (w + 0.20) - 0.10
+            let x = s.0 * w
             let y = surfaceY(x) + 0.010
             let h = s.1
             let lean = s.2
             let phase = s.3
-            let fronds = 3
+            let fronds = s.4
             for f in 0..<fronds {
-                let k = Double(f) - 1.0
-                let dir = k * 0.80
-                let len = h * (0.70 + 0.30 * (1 - abs(k) * 0.8))
+                // -1 ... 1 across the fan, so odd counts keep a centre frond.
+                let k = fronds == 1 ? 0 : Double(f) / Double(fronds - 1) * 2 - 1
+                let dir = k * 0.78
+                let len = h * (0.72 + 0.28 * (1 - abs(k) * 0.7))
                 let steps = max(5, Int(len / canvas.cellH))
                 var prevC = Int(x / canvas.cellW)
                 var prevR = Int(y / canvas.cellH)
@@ -800,23 +889,25 @@ public struct UnderstoryScene: Plate {
                     let pr = Int(py / canvas.cellH)
                     if pc == prevC && pr == prevR { continue }
                     let glyph = Self.directionGlyph(gs, Double(pc - prevC), Double(pr - prevR))
-                    let stemInk = Self.sage.mix(Self.lichen, Float(0.28 * t))
+                    let stemInk = Self.sage.mix(Self.lichen, Float(0.26 + 0.40 * t))
                     canvas.put(x: pc, y: pr, glyph: glyph, ink: stemInk,
-                               density: Float(0.24 + 0.14 * t))
-                    // pinnae: chevrons along the stem, rounded toward the tip
-                    if st % 2 == 0 && t < 0.92 {
-                        let leafInk = Self.sage.mix(Self.lichen, Float(0.30 + 0.55 * t))
-                        if t < 0.60 {
-                            canvas.put(x: pc - 1, y: pr - 1, glyph: gs.slash, ink: leafInk, density: 0.22)
-                            canvas.put(x: pc + 1, y: pr - 1, glyph: gs.backslash, ink: leafInk, density: 0.22)
+                               density: Float(0.28 + 0.14 * t))
+                    // Pinnae: sparse leaf pairs, upright low on the frond and
+                    // drooping near the tip. Every third step only, so the
+                    // frond stays an arc instead of turning into scribble.
+                    if st % 3 == 1 && t > 0.22 && t < 0.88 {
+                        let leafInk = Self.sage.mix(Self.lichen, Float(0.34 + 0.50 * t))
+                        if t < 0.58 {
+                            canvas.put(x: pc - 1, y: pr - 1, glyph: gs.slash, ink: leafInk, density: 0.24)
+                            canvas.put(x: pc + 1, y: pr - 1, glyph: gs.backslash, ink: leafInk, density: 0.24)
                         } else {
-                            canvas.put(x: pc - 1, y: pr, glyph: gs.lParen, ink: leafInk, density: 0.20)
-                            canvas.put(x: pc + 1, y: pr, glyph: gs.rParen, ink: leafInk, density: 0.20)
+                            canvas.put(x: pc - 1, y: pr, glyph: gs.comma, ink: leafInk, density: 0.22)
+                            canvas.put(x: pc + 1, y: pr, glyph: gs.comma, ink: leafInk, density: 0.22)
                         }
                     }
                     if st == steps {
                         canvas.put(x: pc, y: pr, glyph: gs.apos,
-                                   ink: Self.lichen.scaled(0.85), density: 0.30)
+                                   ink: Self.lichen.scaled(0.88), density: 0.34)
                     }
                     prevC = pc
                     prevR = pr
@@ -828,14 +919,21 @@ public struct UnderstoryScene: Plate {
     // MARK: - Mushrooms
 
     private func drawMushrooms(time: Double, canvas: inout GlyphCanvas, gs: InkGlyphs, w: Double) {
-        let clusters: [(Double, Double)] = [(0.320, 0.0), (0.680, 2.9)]
+        // The bright cluster sits in the clearing, just right of the ferns, so
+        // the centre of the frame has something to land on. A dimmer one on
+        // the left keeps the composition from being lopsided.
+        let clusters: [(Double, Double, Double)] = [
+            (0.348, 0.0, 0.72),
+            (0.566, 2.9, 1.0),
+        ]
         for cl in clusters {
-            let x = cl.0 * (w + 0.20) - 0.10
+            let x = cl.0 * w
+            let glow = cl.2
             let baseRow = Int(surfaceY(x) * Double(canvas.rows)) + 1
             let cc = Int(x / canvas.cellW)
-            let specs: [(Int, Int, Int)] = [(0, 5, 4), (-5, 3, 3), (5, 3, 2)]
+            let specs: [(Int, Int, Int)] = [(0, 5, 4), (-5, 3, 3), (5, 3, 3), (8, 2, 2)]
             for (si, spec) in specs.enumerated() {
-                let pulse = 0.86 + 0.14 * sin(time * 0.42 + cl.1 + Double(si) * 1.9)
+                let pulse = (0.84 + 0.16 * sin(time * 0.42 + cl.1 + Double(si) * 1.9)) * glow
                 let c = cc + spec.0
                 let halfW = spec.1 / 2
                 let top = baseRow - spec.2
@@ -853,11 +951,11 @@ public struct UnderstoryScene: Plate {
                 canvas.put(x: c, y: top, glyph: gs.tilde,
                            ink: Self.amber.mix(Self.mist, 0.45), density: Float(0.50 * pulse))
                 canvas.put(x: c - halfW - 1, y: top + 1, glyph: gs.dot,
-                           ink: Self.amber.scaled(0.55), density: 0.14)
+                           ink: Self.amber.scaled(0.55), density: Float(0.14 * glow))
                 canvas.put(x: c + halfW + 1, y: top + 1, glyph: gs.dot,
-                           ink: Self.amber.scaled(0.55), density: 0.14)
+                           ink: Self.amber.scaled(0.55), density: Float(0.14 * glow))
                 canvas.put(x: c, y: top - 1, glyph: gs.dot,
-                           ink: Self.amber.scaled(0.45), density: 0.11)
+                           ink: Self.amber.scaled(0.45), density: Float(0.11 * glow))
             }
         }
     }
@@ -954,28 +1052,44 @@ public struct UnderstoryScene: Plate {
         for (bi, band) in Self.fogBands.enumerated() {
             let (y0, thick) = band
             let speed = speeds[bi]
-            let r0 = max(0, Int((y0 - thick * 2.1) * Double(rows)))
-            let r1 = min(rows - 1, Int((y0 + thick * 2.1) * Double(rows)))
+            let r0 = max(0, Int((y0 - thick * 2.2) * Double(rows)))
+            let r1 = min(rows - 1, Int((y0 + thick * 2.2) * Double(rows)))
             guard r1 >= r0 else { continue }
             let drift = time * speed
             let bseed = seed &+ UInt64(bi) &* 131 &+ 17
-            // wide, soft falloff: the bank is visible over ~10% of the height
             for r in r0...r1 {
                 let y = (Double(r) + 0.5) / Double(rows)
                 let fy = (y - y0) / thick
-                let prof = exp(-fy * fy * 1.0)
-                if prof < 0.10 { continue }
+                let prof = exp(-fy * fy)
+                if prof < 0.12 { continue }
+                var prevGlyph: UInt8 = 0
+                var run = 0
                 for c in 0..<cols {
                     let x = (Double(c) + 0.5) * cw
-                    let n = blob((x - drift) * 4.0, y * 26.0, bseed)
-                    let k = (n - 0.50) / 0.50
-                    if k <= 0 { continue }
-                    if k * prof < 0.20 { continue }
-                    let pick = hash2(c >> 2, r, bseed &+ 5)
-                    let glyph: UInt8 = pick > 0.88 ? gs.tilde : (pick > 0.72 ? gs.dash : (pick > 0.40 ? gs.comma : gs.dot))
-                    let ink = Self.fogInk.scaled(0.72).mix(Self.mist.scaled(0.85), Float(0.15 + 0.35 * prof))
+                    // Two octaves of drifting value noise; the soft shoulder
+                    // turns the field into patches instead of a solid bank.
+                    let n1 = blob((x - drift) * 3.4, (y + drift * 0.30) * 17.0, bseed)
+                    let n2 = blob((x - drift * 1.7) * 8.5, (y + drift * 0.18) * 44.0, bseed &+ 7)
+                    let a = smoothstep(0.32, 0.72, 0.62 * n1 + 0.38 * n2) * prof
+                    if a < 0.03 { run = 0; prevGlyph = 0; continue }
+                    // Stipple: every cell rolls its own dice, so the prints
+                    // never join into a run.
+                    let roll = hash2(c, r, bseed &+ 5)
+                    if roll > a * 0.85 { run = 0; prevGlyph = 0; continue }
+                    let pick = hash2(c, r &+ 37, bseed &+ 11)
+                    var glyph: UInt8 = pick > 0.88 ? gs.comma : (pick > 0.44 ? gs.apos : gs.dot)
+                    if glyph == prevGlyph && run >= 2 {
+                        // Never print three of the same mark in a row: a short
+                        // run of dots is a ledge, not a wisp.
+                        glyph = glyph == gs.dot ? gs.apos : gs.dot
+                        run = 1
+                    } else {
+                        run = glyph == prevGlyph ? run + 1 : 1
+                    }
+                    let ink = Self.fogInk.scaled(0.55).mix(Self.mist.scaled(0.90), Float(0.12 + 0.38 * a))
                     canvas.put(x: c, y: r, glyph: glyph, ink: ink,
-                               density: Float(0.13 + 0.12 * prof))
+                               density: Float(0.07 + 0.16 * a))
+                    prevGlyph = glyph
                 }
             }
         }
