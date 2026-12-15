@@ -10,15 +10,19 @@ Run in order with `/Applications/Blender.app/Contents/MacOS/Blender -b --factory
    `work/prep.blend`
 2. `build_mesh.py`: decimate to about 5,400 triangles, cut the jaw with mouth caps, cut the part borders along the
    planes in `spec.py`, new UVs with the face on its own island, bake the source colour, recolour it per texel to
-   cinnamon (tan muzzle, dark paws, nose, eyes, mouth line) and write the mask (`mask_fields.py`).
-   `work/mesh.blend`, `work/bear_base.png`, `work/bear_mask.png`
+   each coat (`mask_fields.COATS`: cinnamon, the default; black; blond; all with a tan muzzle, dark paws and ear
+   backs, nose, eyes, mouth line) and write the mask (`mask_fields.py`).
+   `work/mesh.blend`, `work/bear_base.png` (cinnamon), `work/bear_black.png`, `work/bear_blond.png`, `work/bear_mask.png`
 3. `build_rig.py`: armature from `spec.py` (27 deform joints plus IK targets and poles), heat weights, clean-up
    (jaw, ears, left/right, per-part bones, smoothing where the limbs meet the body), split into the parts.
    `work/rig.blend`
 4. `anim.py`: the 16 clips. `work/anim.blend`
-5. `export.py`: `assets/export/animals/bear.glb` and `bear_mask.png`
+5. `export.py`: `assets/export/animals/bear.glb` and `bear_mask.png`. The black and blond coats are embedded as
+   images `bear_black` and `bear_blond` (JPEG), listed with the default in the material extras
+   (`galley.variant` = "cinnamon", `galley.variants.<coat>.baseColor` = image index).
 6. `../preview_animal.py -- bear amble:0.5 rear.idle:1 dig:1 scratch:1`: previews in `assets/previews/`
    (its camera is framed on the standing bear, so reared poses are cut off at the top; use `poses.py` for those)
+7. `variant_previews.py`: one three-quarter still per coat, `assets/previews/bear_variant_<coat>.png`
 
 Checks and looks, run on a work file (`blender -b work/anim.blend --python <script> -- ...`):
 `check_clips.py` (IK miss, lowest toe, lowest skin point, worst edge stretch, root still, per clip),

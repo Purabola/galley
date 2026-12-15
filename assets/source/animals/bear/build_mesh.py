@@ -3,10 +3,11 @@
 - HIGH: the prep mesh (smoothed source, source UVs, source colour texture).
 - LOW: HIGH decimated to about 5,500 triangles (mirror-symmetric), a jaw cut free with closed mouth caps, plane-cut
   part borders, a new UV layout with the face (eyes, nose, mouth line) on one island of its own.
-- Colour: the source texture baked from HIGH into LOW's UVs, then recoloured per texel: cinnamon coat, tan muzzle,
+- Colour: the source texture baked from HIGH into LOW's UVs, then recoloured per texel for each coat (cinnamon, the
+  default; black; blond): coat, tan muzzle,
   dark paws, nose, eyes, mouth line and mouth caps, keeping the source fur's light and dark detail.
 - Mask: analytic, per texel (mask_fields.py), hard 0/255.
-Writes work/mesh.blend and work/bear_base.png, work/bear_mask.png.
+Writes work/mesh.blend and work/bear_base.png (cinnamon), bear_black.png, bear_blond.png, bear_mask.png.
 """
 import bpy, bmesh, math, os, sys
 import numpy as np
@@ -266,13 +267,17 @@ PIX = np.concatenate(PIX); PP = np.concatenate(PP); NN = np.concatenate(NN)
 NN /= np.maximum(np.linalg.norm(NN, axis=1, keepdims=True), 1e-9)
 PART = np.concatenate(PART).astype(str); CAP = np.concatenate(CAP)
 R, G, Bv = mask_fields.fields(PP, NN, PART, CAP)
-COL, DET = mask_fields.tint(PP, NN, PART, CAP)
+COATS = list(mask_fields.COATS)                       # cinnamon first: the default, bear_base.png
+TINT = {c: mask_fields.tint(PP, NN, PART, CAP, c) for c in COATS}
+DET = TINT[COATS[0]][1]
 R8 = np.zeros(TEX * TEX); G8 = np.zeros(TEX * TEX); B8 = np.zeros(TEX * TEX); FILL = np.zeros(TEX * TEX, bool)
-T8 = np.zeros((TEX * TEX, 3)); D8 = np.zeros(TEX * TEX)
+T8 = {c: np.zeros((TEX * TEX, 3)) for c in COATS}; D8 = np.zeros(TEX * TEX)
 R8[PIX] = R; G8[PIX] = G; B8[PIX] = np.round(Bv * 3) / 3; FILL[PIX] = True
-T8[PIX] = COL; D8[PIX] = DET
+for c in COATS:
+    T8[c][PIX] = TINT[c][0]
+D8[PIX] = DET
 R8, G8, B8, FILL, D8 = [a.reshape(TEX, TEX) for a in (R8, G8, B8, FILL, D8)]
-T8 = T8.reshape(TEX, TEX, 3)
+T8 = {c: a.reshape(TEX, TEX, 3) for c, a in T8.items()}
 
 
 def regions(maskarr):
@@ -305,7 +310,7 @@ for sel in (FILL & (G8 < 0.5), FILL & (G8 > 0.5)):
     detail[sel] = np.clip(((L[sel] + 1e-4) / (med + 1e-4)) ** 0.33, 0.72, 1.28)
 print("DETAIL coat median", round(float(np.median(L[FILL & (G8 < 0.5)])), 4), "muzzle median", round(float(np.median(L[FILL & (G8 > 0.5)])), 4))
 fac = 1 + D8 * (detail - 1)
-BASE = T8 * fac[..., None]
+BASE = {c: T8[c] * fac[..., None] for c in COATS}
 # grow every island by a few texels so filtering at island edges finds the same values
 for _ in range(12):
     for dy, dx in ((1, 0), (-1, 0), (0, 1), (0, -1)):
@@ -313,22 +318,28 @@ for _ in range(12):
         grow = ~FILL & nF
         for A in (R8, G8, B8):
             A[grow] = np.roll(A, (dy, dx), (0, 1))[grow]
-        BASE[grow] = np.roll(BASE, (dy, dx), (0, 1))[grow]
+        for c in COATS:
+            BASE[c][grow] = np.roll(BASE[c], (dy, dx), (0, 1))[grow]
         FILL = FILL | grow
-BASE[~FILL] = mask_fields.srgb_to_lin(mask_fields.CINNAMON)
-bim = bpy.data.images.new("bear_base", TEX, TEX, alpha=False, float_buffer=True)
-bpx = np.ones((TEX, TEX, 4), np.float32); bpx[..., :3] = BASE
+FILE = {"cinnamon": "bear_base", "black": "bear_black", "blond": "bear_blond"}
+cims = []
+for c in COATS:
+    BASE[c][~FILL] = mask_fields.srgb_to_lin(mask_fields.COATS[c]["coat"])
+    bim = bpy.data.images.new(FILE[c], TEX, TEX, alpha=False, float_buffer=True)
+    bpx = np.ones((TEX, TEX, 4), np.float32); bpx[..., :3] = BASE[c]
+    bim.pixels.foreach_set(bpx.ravel())
+    cims.append(bim)
 mim = bpy.data.images.new("bear_mask", TEX, TEX, alpha=False, float_buffer=True)
 mim.colorspace_settings.name = "Non-Color"
 mpx = np.ones((TEX, TEX, 4), np.float32); mpx[..., 0] = R8; mpx[..., 1] = G8; mpx[..., 2] = B8
-bim.pixels.foreach_set(bpx.ravel()); mim.pixels.foreach_set(mpx.ravel())
+mim.pixels.foreach_set(mpx.ravel())
 st = sc.render.image_settings
 st.file_format = 'PNG'; st.color_mode = 'RGB'; st.color_depth = '8'; st.compression = 90
 sc.render.dither_intensity = 0.0
 sc.display_settings.display_device = 'sRGB'
 sc.view_settings.view_transform = 'Standard'; sc.view_settings.look = 'None'
 sc.view_settings.exposure = 0; sc.view_settings.gamma = 1
-for imx in (bim, mim):
+for imx in cims + [mim]:
     # 8-bit PNG through the render settings (a float image's own save writes 16 bits); Standard view, no look.
     # The mask is Non-Color, so its values are written as they are.
     imx.save_render(os.path.join(WORK, imx.name + ".png"), scene=sc)

@@ -1,6 +1,11 @@
 """Step 5 of the bear: export work/anim.blend to assets/export/animals/bear.glb and finish it with glb_tool:
-root extras galley.parts, clip extras galley.loop/speed (and fadeIn/fadeOut on some one-shots), and the mask
-embedded as an image named bear_mask (also written next to the .glb as bear_mask.png)."""
+root extras galley.parts, clip extras galley.loop/speed (and fadeIn/fadeOut on some one-shots), the mask
+embedded as an image named bear_mask (also written next to the .glb as bear_mask.png), and the coat knob: the
+black and blond coats embedded as images bear_black and bear_blond, listed in the material extras
+
+  extras.galley = {mask, maskFile, variant: "cinnamon", variants: {cinnamon|black|blond: {baseColor: <image>}}}
+
+(image indices). The material's own texture is the cinnamon coat (bear_base)."""
 import bpy, os, sys, ast, shutil, struct, json
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "../../../.."))
@@ -52,20 +57,45 @@ doc = glb_tool.patch(path, parts=parts, clips=clips)
 mask_png = os.path.join(OUT, "bear_mask.png")
 shutil.copyfile(os.path.join(WORK, "bear_mask.png"), mask_png)
 doc, bn = glb_tool.read(path)
-data = open(mask_png, "rb").read()
-pad = (4 - len(bn) % 4) % 4
-bn = bn + b"\0" * pad
-doc.setdefault("bufferViews", []).append({"buffer": 0, "byteOffset": len(bn), "byteLength": len(data)})
-bn = bn + data
-doc["buffers"][0]["byteLength"] = len(bn)
-doc.setdefault("images", []).append({"name": "bear_mask", "mimeType": "image/png", "bufferView": len(doc["bufferViews"]) - 1})
-mask_index = len(doc["images"]) - 1
+
+
+def embed(name, file, mime):
+    global bn
+    data = open(file, "rb").read()
+    bn = bn + b"\0" * ((4 - len(bn) % 4) % 4)
+    doc.setdefault("bufferViews", []).append({"buffer": 0, "byteOffset": len(bn), "byteLength": len(data)})
+    bn = bn + data
+    doc["buffers"][0]["byteLength"] = len(bn)
+    doc.setdefault("images", []).append({"name": name, "mimeType": mime, "bufferView": len(doc["bufferViews"]) - 1})
+    return len(doc["images"]) - 1
+
+
+# the other coats (docs/V2.md knob), as JPEG like the default texture the exporter writes
+st = sc.render.image_settings
+st.file_format = 'JPEG'; st.color_mode = 'RGB'; st.quality = 92
+sc.view_settings.view_transform = 'Standard'; sc.view_settings.look = 'None'
+coat_jpg = {}
+for coat in ("black", "blond"):
+    imc = bpy.data.images.load(os.path.join(WORK, f"bear_{coat}.png"), check_existing=False)
+    imc.colorspace_settings.name = "sRGB"
+    coat_jpg[coat] = os.path.join(WORK, f"bear_{coat}.jpg")
+    imc.save_render(coat_jpg[coat], scene=sc)
+base_index = None
+for m in doc.get("materials", []):
+    t = m.get("pbrMetallicRoughness", {}).get("baseColorTexture")
+    if t is not None:
+        base_index = doc["textures"][t["index"]]["source"]
+        doc["images"][base_index]["name"] = "bear_base"
+mask_index = embed("bear_mask", mask_png, "image/png")
+variants = {"cinnamon": {"baseColor": base_index}}
+for coat in ("black", "blond"):
+    variants[coat] = {"baseColor": embed(f"bear_{coat}", coat_jpg[coat], "image/jpeg")}
+found = 0
 for m in doc.get("materials", []):
     if m.get("name") == "bear":
-        m.setdefault("extras", {}).setdefault("galley", {})["mask"] = mask_index
-        m["extras"]["galley"]["maskFile"] = "bear_mask.png"
-for im in doc["images"]:
-    if im.get("name", "").startswith("bear_base") or im.get("mimeType") == "image/jpeg":
-        im["name"] = "bear_base"
+        m["extras"] = {"galley": {"mask": mask_index, "maskFile": "bear_mask.png", "variant": "cinnamon",
+                                  "variants": variants}}
+        found += 1
+assert found == 1, found
 glb_tool.write(path, doc, bn)
-print("EXPORTED", path, os.path.getsize(path))
+print("EXPORTED", path, os.path.getsize(path), "images", [(i, im.get("name"), im.get("mimeType")) for i, im in enumerate(doc["images"])])
