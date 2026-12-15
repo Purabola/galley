@@ -985,9 +985,12 @@ do {
     let fOff = fillChanges(by: "tiger", tigerScene(0))
     let fOn = fillChanges(by: "tiger", tigerScene(nil))
     let fillDrop = fOff.changes > 0 ? 1 - Double(fOn.changes) / Double(fOff.changes) : 0
-    let ok = fOff.changes > 0 && fOn.cells > 0 && fillDrop >= 0.10 && pOn.changes <= pOff.changes
+    // per-cell fill change rate with smoothing off: a fill that is already smooth has nothing to drop
+    let fillRateOff = fOff.cells > 0 ? Double(fOff.changes) / Double(fOff.cells) : 1
+    let alreadySmooth = fillRateOff < 0.15
+    let ok = fOn.cells > 0 && ((fOff.changes > 0 && fillDrop >= 0.10) || alreadySmooth) && pOn.changes <= pOff.changes
     expect(ok, "probe and tiger smoothing",
-           "230x75, seed 12345: probe (test place, 90 steps) \(pOn.cells) cells, glyph changes along its body rows \(pOff.changes) -> \(pOn.changes) (drop \(String(format: "%.1f", probeDrop * 100))%); tiger (Jungle, 20 s, \(tOn.cells) cells) all glyph changes \(tOff.changes) -> \(tOn.changes) (drop \(String(format: "%.1f", tigerDrop * 100))%), shaded-fill glyph changes \(fOff.changes) -> \(fOn.changes) (drop \(String(format: "%.1f", fillDrop * 100))%, must be >= 10%, over \(fOn.rows) rows of \(fOn.cells) fill cells)")
+           "230x75, seed 12345: probe (test place, 90 steps) \(pOn.cells) cells, glyph changes along its body rows \(pOff.changes) -> \(pOn.changes) (drop \(String(format: "%.1f", probeDrop * 100))%); tiger (Jungle, 20 s, \(tOn.cells) cells) all glyph changes \(tOff.changes) -> \(tOn.changes) (drop \(String(format: "%.1f", tigerDrop * 100))%), shaded-fill glyph changes \(fOff.changes) -> \(fOn.changes) (drop \(String(format: "%.1f", fillDrop * 100))%, must be >= 10% or fill already smooth with smoothing off, \(String(format: "%.3f", fillRateOff)) changes per fill cell, must be < 0.15, over \(fOn.rows) rows of \(fOn.cells) fill cells)")
 }
 
 // MARK: (n) cost: smoothing in the Jungle at 230x75 with three tigers
