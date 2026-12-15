@@ -24,6 +24,11 @@ public struct ModelLook {
     public var noseRange: ClosedRange<Float> = 0.55...0.8
     /// mask blue in this range is a mouth or lip line
     public var mouthRange: ClosedRange<Float> = 0.25...0.45
+    /// Whether `cell` itself turns mask blue into a feature dot. Off by default: a blue patch is one feature, so the
+    /// caller finds each connected blue region once and draws a single mark at its centre (a `pen.dot` projected at
+    /// the region's UV centroid for a model creature, or the region's centre cell for a pass frame) with this on, and
+    /// leaves blue out of the per-cell lookup everywhere else, so the region's other cells render as normal fill.
+    public var dotsFromMask: Bool = false
 
     /// the most a stripe mark's colour may be, per channel
     public var stripeCap: V3 = rgb(90, 50, 30)
@@ -57,10 +62,12 @@ public struct ModelLook {
         let b = V3(clamp01(base.x), clamp01(base.y), clamp01(base.z))
         let m = V3(mask.x.isFinite ? mask.x : 0, mask.y.isFinite ? mask.y : 0, mask.z.isFinite ? mask.z : 0)
 
-        // 1. dots: eyes, noses, mouths
-        if m.z >= eyeMin { return (eyeGlyph, eyeColor) }
-        if noseRange.contains(m.z) { return (noseGlyph, clamped(b * noseGain)) }
-        if mouthRange.contains(m.z) { return (mouthGlyph, clamped(b * mouthGain)) }
+        // 1. dots: eyes, noses, mouths, only for a caller that asks for mask-driven dots
+        if dotsFromMask {
+            if m.z >= eyeMin { return (eyeGlyph, eyeColor) }
+            if noseRange.contains(m.z) { return (noseGlyph, clamped(b * noseGain)) }
+            if mouthRange.contains(m.z) { return (mouthGlyph, clamped(b * mouthGain)) }
+        }
 
         // 2. markings: stripes, dark with hard contrast
         if m.x > stripeThreshold {

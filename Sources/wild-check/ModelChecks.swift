@@ -1,0 +1,878 @@
+import Foundation
+import simd
+import Darwin
+import AsciiCore
+
+// Checks for the imported model creature: Pose (sampling, cross-fade, aim, skinning), ModelLook, ModelCreature
+// (asset loading, state, cell rules, feature dots), the TestDog species in a scene, determinism, keeping apart and
+// cost. The contract is docs/ASSETS.md.
+
+private func modelRoot() -> URL {
+    let here = URL(fileURLWithPath: #filePath)
+    return here.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+}
+
+private func dogOnlyOptions(count: Int? = nil, size: Float? = nil, spread: Float? = nil, on: Bool = true) -> SceneOptions {
+    var o = SceneOptions()
+    for type in Creatures.all {
+        let k = type.species.key
+        if k == "testdog" {
+            o.species[k] = SpeciesOptions(on: on, count: count, size: size, spread: spread)
+        } else {
+            o.species[k] = SpeciesOptions(on: false)
+        }
+    }
+    return o
+}
+
+private func finite3(_ v: V3) -> Bool { v.x.isFinite && v.y.isFinite && v.z.isFinite }
+private func finite2(_ v: SIMD2<Float>) -> Bool { v.x.isFinite && v.y.isFinite }
+private func finiteQ(_ q: simd_quatf) -> Bool {
+    q.imag.x.isFinite && q.imag.y.isFinite && q.imag.z.isFinite && q.real.isFinite
+}
+
+private func quatAngle(_ a: simd_quatf, _ b: simd_quatf) -> Float {
+    // the relative rotation: 2 atan2(|imag|, |real|) stays accurate near the identity
+    let r = simd_mul(simd_conjugate(a), b)
+    return 2 * atan2(simd_length(r.imag), abs(r.real))
+}
+
+private func angleBetween(_ a: V3, _ b: V3) -> Float {
+    let la = simd_length(a), lb = simd_length(b)
+    guard la > 1e-6, lb > 1e-6 else { return 0 }
+    return acos(min(max(simd_dot(a, b) / (la * lb), -1), 1))
+}
+
+private func poseEqual(_ a: Pose, _ b: Pose, tol: Float = 1e-5) -> Bool {
+    guard a.joints.count == b.joints.count else { return false }
+    for j in 0..<a.joints.count {
+        if simd_distance(a.joints[j].translation, b.joints[j].translation) > tol { return false }
+        if simd_distance(a.joints[j].scale, b.joints[j].scale) > tol { return false }
+        if quatAngle(a.joints[j].rotation, b.joints[j].rotation) > tol { return false }
+    }
+    return true
+}
+
+private func identityQuat() -> simd_quatf { simd_quatf(ix: 0, iy: 0, iz: 0, r: 1) }
+
+private func skinAll(_ asset: ModelAsset, _ pose: Pose, skeleton: ModelSkeleton) -> [[V3]] {
+    let mats = Skinning.matrices(pose: pose, skeleton: skeleton)
+    var out: [[V3]] = []
+    var sp: [V3] = [], sn: [V3] = []
+    for mesh in asset.meshes {
+        Skinning.apply(mesh, matrices: mats, positions: &sp, normals: &sn)
+        out.append(sp)
+    }
+    return out
+}
+
+private func vertexDiff(_ a: [[V3]], _ b: [[V3]]) -> Float {
+    guard a.count == b.count else { return .greatestFiniteMagnitude }
+    var worst: Float = 0
+    for (ma, mb) in zip(a, b) {
+        guard ma.count == mb.count else { return .greatestFiniteMagnitude }
+        for (p, q) in zip(ma, mb) { worst = max(worst, simd_distance(p, q)) }
+    }
+    return worst
+}
+
+func runModelChecks() {
+    section("model creature", "pose, skinning, aim, cross-fade, look rules, testdog in a scene, cost")
+
+    let testGrid = Grid(cols: 160, rows: 50, cellAspect: 2)
+    let smallGrid = Grid(cols: 120, rows: 40, cellAspect: 2)
+    guard let testPlace = Places.all.first(where: { $0.place.key == "test" }) else {
+        expect(false, "model test place", "no place with key test in Places.all")
+        return
+    }
+
+    guard let dogType = Creatures.all.first(where: { $0.species.key == "testdog" }) else {
+        expect(false, "model species registered", "no species with key testdog in Creatures.all")
+        return
+    }
+    _ = dogType
+
+    let compiled = ModelCreature.compiledModel("testdog")
+    let asset = compiled.asset
+    guard !compiled.isPlaceholder, let skel = asset.skeleton, let clipsIdle = asset.clips["idle"],
+          let clipsWalk = asset.clips["walk"], let clipsSit = asset.clips["sit"] else {
+        expect(false, "model testdog asset", "testdog fixture missing or incomplete: placeholder \(compiled.isPlaceholder), skeleton \(asset.skeleton != nil), clips \(asset.clips.keys.sorted())")
+        return
+    }
+
+    // MARK: testdog asset, body length, feature regions
+
+    do {
+        let lengthOK = abs(compiled.bodyLength - 1.0) < 0.01
+        // the mask's eyes and nose, from the fixture's own UV formulas
+        func headFrontUV(_ x: Float, _ z: Float) -> SIMD2<Float> {
+            SIMD2<Float>(0.10 + 0.30 * (x + 0.11) / 0.22, 1 - (0.62 + 0.30 * (z - 0.50) / 0.28))
+        }
+        let eyes = [headFrontUV(0.075, 0.70), headFrontUV(-0.075, 0.70)]
+        let nose = headFrontUV(0.0, 0.56)
+        let look = ModelLook()
+        func kindOf(_ f: ModelFeature) -> Int {
+            if f.blue >= look.eyeMin { return 1 }
+            if look.noseRange.contains(f.blue) { return 2 }
+            if look.mouthRange.contains(f.blue) { return 3 }
+            return 0
+        }
+        let eyeFeatures = compiled.features.filter { kindOf($0) == 1 }
+        let noseFeatures = compiled.features.filter { kindOf($0) == 2 }
+        let mouthFeatures = compiled.features.filter { kindOf($0) == 3 }
+        let countsOK = eyeFeatures.count == 2 && noseFeatures.count == 1 && mouthFeatures.isEmpty
+        var uvOK = true
+        for e in eyes {
+            if !eyeFeatures.contains(where: { simd_distance($0.uv, e) < 0.01 }) { uvOK = false }
+        }
+        if !noseFeatures.contains(where: { simd_distance($0.uv, nose) < 0.01 }) { uvOK = false }
+        let partsOK = compiled.features.allSatisfy { f in
+            f.mesh >= 0 && f.mesh < asset.meshes.count && f.corners.0 >= 0 && f.corners.1 >= 0 && f.corners.2 >= 0
+                && asset.meshes[f.mesh].part == asset.part("head")
+        }
+        let baryOK = compiled.features.allSatisfy { abs($0.bary.x + $0.bary.y + $0.bary.z - 1) < 1e-3 }
+        expect(lengthOK && countsOK && uvOK && partsOK && baryOK, "model testdog asset",
+               "bodyLength \(String(format: "%.4f", compiled.bodyLength)) m (want 1.0), mask features \(compiled.features.count): \(eyeFeatures.count) eyes, \(noseFeatures.count) nose, \(mouthFeatures.count) mouth = \(countsOK), centroids at the fixture UVs = \(uvOK), all on the head part = \(partsOK), barycentric sums 1 = \(baryOK)")
+    }
+
+    // MARK: ModelLook rules
+
+    do {
+        let look = ModelLook()
+        let base = rgb(200, 120, 60)
+        let lum: Float = 0.7
+        let fillGlyph = look.fill.glyph(lum)
+        // dotsFromMask defaults off: blue renders as normal fill; on: eye, nose, mouth dots
+        let off = look.cell(lum: lum, base: base, mask: V3(0, 0, 1), rim: nil)
+        var on = look
+        on.dotsFromMask = true
+        let eye = on.cell(lum: lum, base: base, mask: V3(0, 0, 1), rim: nil)
+        let nose = on.cell(lum: lum, base: base, mask: V3(0, 0, 0.7), rim: nil)
+        let mouth = on.cell(lum: lum, base: base, mask: V3(0, 0, 0.35), rim: nil)
+        func clamp3(_ v: V3) -> V3 { V3(clamp01(v.x), clamp01(v.y), clamp01(v.z)) }
+        let dotsOK = look.dotsFromMask == false && off.glyph == fillGlyph
+            && eye.glyph == look.eyeGlyph && simd_distance(eye.color, look.eyeColor) < 1e-6
+            && nose.glyph == look.noseGlyph && simd_distance(nose.color, clamp3(base * look.noseGain)) < 1e-5
+            && mouth.glyph == look.mouthGlyph && simd_distance(mouth.color, clamp3(base * look.mouthGain)) < 1e-5
+        // feature boundaries: eye at eyeMin, nose at both ends, mouth at both ends, and just outside each
+        let eyeAt = on.cell(lum: lum, base: base, mask: V3(0, 0, look.eyeMin), rim: nil).glyph
+        let eyeBelow = on.cell(lum: lum, base: base, mask: V3(0, 0, look.eyeMin - 0.0005), rim: nil).glyph
+        let noseLo = on.cell(lum: lum, base: base, mask: V3(0, 0, look.noseRange.lowerBound), rim: nil).glyph
+        let noseHi = on.cell(lum: lum, base: base, mask: V3(0, 0, look.noseRange.upperBound), rim: nil).glyph
+        let noseJustOut = on.cell(lum: lum, base: base, mask: V3(0, 0, look.noseRange.upperBound + 0.001), rim: nil).glyph
+        let mouthLo = on.cell(lum: lum, base: base, mask: V3(0, 0, look.mouthRange.lowerBound), rim: nil).glyph
+        let mouthHi = on.cell(lum: lum, base: base, mask: V3(0, 0, look.mouthRange.upperBound), rim: nil).glyph
+        let mouthBelow = on.cell(lum: lum, base: base, mask: V3(0, 0, look.mouthRange.lowerBound - 0.001), rim: nil).glyph
+        let mouthAbove = on.cell(lum: lum, base: base, mask: V3(0, 0, look.mouthRange.upperBound + 0.001), rim: nil).glyph
+        let boundsOK = eyeAt == look.eyeGlyph && eyeBelow != look.eyeGlyph
+            && noseLo == look.noseGlyph && noseHi == look.noseGlyph && noseJustOut != look.noseGlyph
+            && mouthLo == look.mouthGlyph && mouthHi == look.mouthGlyph
+            && mouthBelow != look.mouthGlyph && mouthAbove != look.mouthGlyph
+        // stripes: red exactly at the threshold is not a stripe; above it is a dark mark with its stroke glyph
+        let atThreshold = look.cell(lum: lum, base: base, mask: V3(look.stripeThreshold, 0, 0), rim: nil)
+        let overThreshold = look.cell(lum: lum, base: base, mask: V3(look.stripeThreshold + 0.001, 0, 0), rim: nil,
+                                      stroke: ch("|"))
+        let overFallback = look.cell(lum: lum, base: base, mask: V3(0.9, 0, 0), rim: nil)
+        let stripeExp = V3(min(clamp01(base.x * look.stripeGain), look.stripeCap.x),
+                           min(clamp01(base.y * look.stripeGain), look.stripeCap.y),
+                           min(clamp01(base.z * look.stripeGain), look.stripeCap.z))
+        let stripeOK = atThreshold.glyph == fillGlyph && overThreshold.glyph == ch("|")
+            && overFallback.glyph == look.stripeFallback
+            && simd_distance(overThreshold.color, stripeExp) < 1e-5
+        // pale areas keep more light; rim overrides fill; marks and dots override rim
+        let pale = look.cell(lum: lum, base: base, mask: V3(0, 0.9, 0), rim: nil)
+        let paleExp = clamp3(Shade.color(base, lum: lum, floor: look.paleFloor, k: look.paleK))
+        let plainExp = clamp3(Shade.color(base, lum: lum))
+        let paleOK = pale.glyph == fillGlyph && simd_distance(pale.color, paleExp) < 1e-5
+            && simd_distance(plainExp, paleExp) > 0.01
+            && simd_distance(off.color, plainExp) < 1e-5
+        let rimCell = look.cell(lum: lum, base: base, mask: .zero, rim: ch("("))
+        let rimExp = clamp3(Shade.color(base, lum: lum, floor: look.rimFloor, k: look.rimK))
+        let rimOK = rimCell.glyph == ch("(") && simd_distance(rimCell.color, rimExp) < 1e-5
+        let markOverRim = look.cell(lum: lum, base: base, mask: V3(0.9, 0, 0), rim: ch("("), stroke: ch("-"))
+        let dotOverRim = on.cell(lum: lum, base: base, mask: V3(0.9, 0.9, 1), rim: ch("("), stroke: ch("-"))
+        let orderOK = markOverRim.glyph == ch("-") && dotOverRim.glyph == look.eyeGlyph
+        // bad numbers never crash: NaN lum, NaN base, NaN mask
+        let nanCell = look.cell(lum: .nan, base: V3(.nan, .nan, .nan), mask: V3(.nan, .nan, .nan), rim: nil)
+        let nanOK = finite3(nanCell.color) && nanCell.glyph == look.fill.glyph(0)
+        // the look's fields are vars: an override changes the result
+        var custom = ModelLook()
+        custom.fill = Ramp("[]")
+        custom.stripeGain = 0.5
+        custom.stripeCap = V3(1, 1, 1)
+        let customStripe = custom.cell(lum: lum, base: base, mask: V3(0.9, 0, 0), rim: nil, stroke: ch("="))
+        let customOK = custom.fill.glyph(lum) != fillGlyph
+            && customStripe.glyph == ch("=")
+            && abs(customStripe.color.x - clamp01(base.x * 0.5)) < 1e-5
+        expect(dotsOK && boundsOK && stripeOK && paleOK && rimOK && orderOK && nanOK && customOK, "model look rules",
+               "dotsFromMask off ignores blue (\(off.glyph) vs fill \(fillGlyph)), on gives eye/nose/mouth = \(dotsOK); feature bounds eye \(eyeAt == look.eyeGlyph)/below \(eyeBelow != look.eyeGlyph), nose ends \(noseLo == look.noseGlyph)/\(noseHi == look.noseGlyph)/out \(noseJustOut != look.noseGlyph), mouth ends \(mouthLo == look.mouthGlyph)/\(mouthHi == look.mouthGlyph)/out \(mouthBelow != look.mouthGlyph)/\(mouthAbove != look.mouthGlyph) = \(boundsOK); stripe at threshold 0.5 is fill = \(atThreshold.glyph == fillGlyph), above gives stroke | and dark capped colour = \(stripeOK); pale colour floor = \(paleOK); rim overrides fill = \(rimOK); marks and dots override rim = \(orderOK); NaN inputs give fill glyph and finite colour = \(nanOK); overrides change fill and stripe = \(customOK)")
+    }
+
+    // MARK: Pose sampling: LINEAR lerp/slerp, STEP, loop wrap, clamp, rest for missing channels
+
+    do {
+        let s = ModelSkeleton(names: ["a", "b"], parents: [-1, 0],
+                              inverseBind: [matrix_identity_float4x4, matrix_identity_float4x4],
+                              restTranslation: [.zero, V3(1, 0, 0)],
+                              restRotation: [identityQuat(), identityQuat()],
+                              restScale: [V3(1, 1, 1), V3(1, 1, 1)])
+        let half = Float.pi / 4
+        let q90 = simd_quatf(ix: 0, iy: sin(half), iz: 0, r: cos(half))
+        let chT = ModelClip.Channel(joint: 0, path: .translation, interpolation: .linear, times: [0, 1, 2],
+                                    values: [SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(2, 0, 0, 0), SIMD4<Float>(4, 0, 0, 0)])
+        let chR = ModelClip.Channel(joint: 0, path: .rotation, interpolation: .linear, times: [0, 1],
+                                    values: [SIMD4<Float>(0, 0, 0, 1), SIMD4<Float>(q90.imag.x, q90.imag.y, q90.imag.z, q90.real)])
+        let chS = ModelClip.Channel(joint: 1, path: .scale, interpolation: .step, times: [0, 0.5, 1],
+                                    values: [SIMD4<Float>(1, 1, 1, 0), SIMD4<Float>(2, 2, 2, 0), SIMD4<Float>(3, 3, 3, 0)])
+        let clip = ModelClip(name: "t", duration: 1, loop: true, speed: 0, channels: [chT, chR, chS])
+        var clamped = clip
+        clamped.loop = false
+
+        // LINEAR translation: x(t) = 0 + 2t up to t=1, then 2 + 2(t-1) to t=2
+        let p025 = Pose.sample(clip: clip, at: 0.25, rest: s)
+        let p075 = Pose.sample(clip: clip, at: 0.75, rest: s)
+        let transOK = abs(p025.joints[0].translation.x - 0.5) < 1e-5 && abs(p075.joints[0].translation.x - 1.5) < 1e-5
+        // LINEAR rotation: slerp along the shortest arc; a quarter of the way to 90 degrees
+        let expectedQ = simd_slerp(identityQuat(), q90, 0.25)
+        let rotOK = quatAngle(p025.joints[0].rotation, expectedQ) < 1e-4
+            && abs((p025.forward(ofJoint: "a", skeleton: s)?.z ?? 0) - cos(Float.pi / 8)) < 1e-4
+        // STEP holds the key at or before the time
+        let s049 = Pose.sample(clip: clip, at: 0.49, rest: s).joints[1].scale.x
+        let s050 = Pose.sample(clip: clip, at: 0.5, rest: s).joints[1].scale.x
+        let s099 = Pose.sample(clip: clip, at: 0.99, rest: s).joints[1].scale.x
+        let stepOK = abs(s049 - 1) < 1e-5 && abs(s050 - 2) < 1e-5 && abs(s099 - 2) < 1e-5
+        // loop wraps: 1.25 is 0.25, -0.25 is 0.75; clamp holds the ends for a non-looping clip
+        let wrapA = Pose.sample(clip: clip, at: 1.25, rest: s).joints[0].translation.x
+        let wrapB = Pose.sample(clip: clip, at: -0.25, rest: s).joints[0].translation.x
+        let clampLo = Pose.sample(clip: clamped, at: -3, rest: s).joints[0].translation.x
+        let clampHi = Pose.sample(clip: clamped, at: 9, rest: s).joints[0].translation.x
+        let loopOK = abs(wrapA - 0.5) < 1e-4 && abs(wrapB - 1.5) < 1e-4 && abs(clampLo) < 1e-5 && abs(clampHi - 2) < 1e-4
+        // a channel's first key later than 0 holds its first value before it
+        let late = ModelClip(name: "late", duration: 2, loop: false, speed: 0,
+                             channels: [ModelClip.Channel(joint: 0, path: .translation, interpolation: .linear,
+                                                          times: [0.5, 1.5],
+                                                          values: [SIMD4<Float>(7, 0, 0, 0), SIMD4<Float>(9, 0, 0, 0)])])
+        let lateBefore = Pose.sample(clip: late, at: 0.1, rest: s).joints[0].translation.x
+        let lateAfter = Pose.sample(clip: late, at: 1.9, rest: s).joints[0].translation.x
+        let lateOK = abs(lateBefore - 7) < 1e-5 && abs(lateAfter - 9) < 1e-5
+        // rest kept where the clip has no channel; nil, empty and NaN-time clips
+        let restKept = simd_distance(p025.joints[1].translation, V3(1, 0, 0)) < 1e-6
+            && simd_distance(Pose.sample(clip: nil, at: 0.5, rest: s).joints[1].translation, V3(1, 0, 0)) < 1e-6
+        let nanTime = Pose.sample(clip: clip, at: .nan, rest: s).joints[0].translation.x
+        let nanRot = Pose.sample(clip: ModelClip(name: "bad", duration: 1, loop: false, speed: 0,
+                                                 channels: [ModelClip.Channel(joint: 0, path: .rotation, interpolation: .linear,
+                                                                              times: [0, 1],
+                                                                              values: [SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0)])]),
+                                 at: 0.5, rest: s).joints[0].rotation
+        let badOK = abs(nanTime) < 1e-5 && finiteQ(nanRot) && abs(abs(nanRot.real) - 1) < 1e-5
+        // world matrices: joint b sits at a's translation plus a's rotation carrying the rest offset (1, 0, 0)
+        let world = p025.worldMatrices(s)
+        let worldB = Pose.point(world[1], .zero)
+        let expB = p025.joints[0].translation + p025.joints[0].rotation.act(V3(1, 0, 0))
+        let worldOK = simd_distance(worldB, expB) < 1e-5
+        // out-of-range joint channels and a self-parenting joint do not crash or hang
+        let rogue = ModelClip(name: "rogue", duration: 1, loop: false, speed: 0,
+                              channels: [ModelClip.Channel(joint: 99, path: .translation, interpolation: .linear,
+                                                           times: [0], values: [SIMD4<Float>(1, 1, 1, 0)])])
+        let roguePose = Pose.sample(clip: rogue, at: 0.5, rest: s)
+        let cyclic = ModelSkeleton(names: ["a"], parents: [0], inverseBind: [matrix_identity_float4x4],
+                                   restTranslation: [V3(1, 2, 3)], restRotation: [identityQuat()], restScale: [V3(1, 1, 1)])
+        let cycW = Pose(rest: cyclic).worldMatrices(cyclic)
+        let cycOK = roguePose.joints.count == 2 && finite3(Pose.point(cycW[0], .zero))
+            && simd_distance(Pose.point(cycW[0], .zero), V3(1, 2, 3)) < 1e-5
+        expect(transOK && rotOK && stepOK && loopOK && lateOK && restKept && badOK && worldOK && cycOK, "model pose sampling",
+               "LINEAR translation 0.25 -> \(p025.joints[0].translation.x) (0.5), 0.75 -> \(p075.joints[0].translation.x) (1.5) = \(transOK); LINEAR rotation slerp quarter way = \(rotOK); STEP 0.49/0.5/0.99 -> \(s049)/\(s050)/\(s099) (1/2/2) = \(stepOK); loop 1.25 -> \(wrapA) and -0.25 -> \(wrapB), clamp -3 -> \(clampLo), 9 -> \(clampHi) = \(loopOK); keys from 0.5 hold 7 then 9 = \(lateOK); rest kept and nil clip = \(restKept); NaN time -> 0 and zero quaternion -> identity = \(badOK); world composition = \(worldOK); out-of-range channel and cyclic parent safe = \(cycOK)")
+    }
+
+    // MARK: rest pose skinning reproduces bind positions within 1e-4
+
+    do {
+        let rest = Pose(rest: skel)
+        let mats = Skinning.matrices(pose: rest, skeleton: skel)
+        var worstPos: Float = 0
+        var worstNrm: Float = 0
+        var skinnedMeshes = 0
+        var sp: [V3] = [], sn: [V3] = []
+        for mesh in asset.meshes where mesh.joints != nil {
+            skinnedMeshes += 1
+            Skinning.apply(mesh, matrices: mats, positions: &sp, normals: &sn)
+            for i in 0..<mesh.positions.count {
+                worstPos = max(worstPos, simd_distance(sp[i], mesh.positions[i]))
+                if i < mesh.normals.count {
+                    worstNrm = max(worstNrm, simd_distance(sn[i], mesh.normals[i]))
+                }
+            }
+        }
+        // the rest*inverseBind product itself is the identity to float precision
+        let world = rest.worldMatrices(skel)
+        var worstM: Float = 0
+        for j in 0..<skel.jointCount {
+            let w = world[j] * skel.inverseBind[j]
+            for c in 0..<4 {
+                for r in 0..<4 {
+                    worstM = max(worstM, abs(w[c][r] - (c == r ? 1 : 0)))
+                }
+            }
+        }
+        expect(skinnedMeshes == asset.meshes.count && worstPos < 1e-4 && worstNrm < 1e-3 && worstM < 1e-4,
+               "model rest skinning",
+               "wrapped meshes \(asset.meshes.count - skinnedMeshes) of \(asset.meshes.count); rest pose skinned vs bind: worst position error \(String(format: "%.2e", worstPos)) m (must be under 1e-4), worst normal error \(String(format: "%.2e", worstNrm)); rest world x inverseBind worst element \(String(format: "%.2e", worstM)) (must be under 1e-4)")
+    }
+
+    // MARK: skinning rules: 4 weights, normalisation, zero/NaN weights, non-skinned passthrough
+
+    do {
+        var r0 = matrix_identity_float4x4
+        r0.columns.3 = SIMD4<Float>(1, 0, 0, 1)
+        var r1 = matrix_identity_float4x4
+        r1.columns.3 = SIMD4<Float>(0, 2, 0, 1)
+        var rotZ = simd_float4x4(simd_quatf(angle: Float.pi / 2, axis: V3(0, 0, 1)))
+        rotZ.columns.3 = SIMD4<Float>(0, 0, 0, 1)
+        let mesh = ModelMesh(name: "m", part: 0,
+                             positions: [.zero, .zero, .zero, .zero, .zero],
+                             normals: [V3(1, 0, 0), V3(1, 0, 0), V3(0, 0, 1), V3(1, 0, 0), V3(1, 0, 0)],
+                             uvs: [SIMD2<Float>(repeating: 0), SIMD2<Float>(repeating: 0), SIMD2<Float>(repeating: 0),
+                                   SIMD2<Float>(repeating: 0), SIMD2<Float>(repeating: 0)],
+                             joints: [SIMD4<UInt16>(0, 1, 0, 0), SIMD4<UInt16>(0, 0, 0, 0), SIMD4<UInt16>(0, 1, 0, 0),
+                                      SIMD4<UInt16>(0, 0, 0, 0), SIMD4<UInt16>(7, 0, 0, 0)],
+                             weights: [SIMD4<Float>(0.5, 0.5, 0, 0), SIMD4<Float>(0, 0, 0, 0),
+                                       SIMD4<Float>(1, 1, 0, 0), SIMD4<Float>(.nan, 0, 0, 0),
+                                       SIMD4<Float>(1, 0, 0, 0)],
+                             indices: [], isLines: false)
+        var sp: [V3] = [], sn: [V3] = []
+        Skinning.apply(mesh, matrices: [r0, r1], positions: &sp, normals: &sn)
+        let halfOK = simd_distance(sp[0], V3(0.5, 1, 0)) < 1e-5 && simd_distance(sn[0], V3(1, 0, 0)) < 1e-5
+        let zeroOK = simd_distance(sp[1], .zero) < 1e-6 && simd_distance(sn[1], V3(1, 0, 0)) < 1e-5
+        let normOK = simd_distance(sp[2], V3(0.5, 1, 0)) < 1e-5
+        let nanOK = simd_distance(sp[3], .zero) < 1e-6 && finite3(sn[3])
+        let badJointOK = simd_distance(sp[4], .zero) < 1e-6 && finite3(sn[4])
+        let spinMesh = ModelMesh(name: "spin", part: 0, positions: [.zero], normals: [V3(1, 0, 0)],
+                                 uvs: [SIMD2<Float>(0, 0)], joints: [SIMD4<UInt16>(0, 0, 0, 0)],
+                                 weights: [SIMD4<Float>(1, 0, 0, 0)], indices: [])
+        var sn2: [V3] = [], sp2: [V3] = []
+        Skinning.apply(spinMesh, matrices: [rotZ, r1], positions: &sp2, normals: &sn2)
+        // a 90 degree Z rotation carrying normal (1,0,0) gives (0,1,0)
+        let rotOK = sn2.count == 1 && simd_distance(norm(sn2[0]), V3(0, 1, 0)) < 1e-4
+        let plain = ModelMesh(name: "plain", part: 0, positions: [V3(0.3, 0.2, 0.1)], normals: [V3(0, 1, 0)],
+                              uvs: [SIMD2<Float>(0, 0)], indices: [])
+        var sp3: [V3] = [], sn3: [V3] = []
+        Skinning.apply(plain, matrices: [r0, r1], positions: &sp3, normals: &sn3)
+        let plainOK = sp3.count == 1 && simd_distance(sp3[0], V3(0.3, 0.2, 0.1)) < 1e-6
+        expect(halfOK && zeroOK && normOK && nanOK && badJointOK && rotOK && plainOK, "model skinning rules",
+               "two joints half each -> \(sp[0]) (0.5,1,0) = \(halfOK); zero weights keep bind = \(zeroOK); unnormalised weights normalise = \(normOK); NaN weight keeps bind and finite normal = \(nanOK); joint index out of range keeps bind = \(badJointOK); normal rotated to \(sn2.first ?? .zero) = \(rotOK); mesh without skin copied = \(plainOK)")
+    }
+
+    // MARK: walk moves feet relative to the body; idle barely does
+
+    do {
+        func relativeMotion(_ clip: ModelClip, _ t0: Float, _ t1: Float, meshName: String) -> Float {
+            let mA = skinAll(asset, Pose.sample(clip: clip, at: t0, rest: skel), skeleton: skel)
+            let mB = skinAll(asset, Pose.sample(clip: clip, at: t1, rest: skel), skeleton: skel)
+            guard let bmi = asset.meshes.firstIndex(where: { $0.name == "body" }),
+                  let lmi = asset.meshes.firstIndex(where: { $0.name == meshName }),
+                  bmi < mA.count, lmi < mA.count, !mA[bmi].isEmpty, mA[lmi].count == mB[lmi].count else { return -1 }
+            func centroid(_ ps: [V3]) -> V3 {
+                var c = V3.zero
+                for p in ps { c += p }
+                return c / Float(max(ps.count, 1))
+            }
+            let ca = centroid(mA[bmi]), cb = centroid(mB[bmi])
+            var worst: Float = 0
+            for i in 0..<mA[lmi].count {
+                let a = mA[lmi][i] - ca, b = mB[lmi][i] - cb
+                worst = max(worst, simd_distance(a, b))
+            }
+            return worst
+        }
+        let legs = ["leg.FL", "leg.FR", "leg.BL", "leg.BR"]
+        let walkFeet = legs.map { relativeMotion(clipsWalk, 0.2, 0.5, meshName: $0) }
+        let idleFeet = relativeMotion(clipsIdle, 0.2, 1.2, meshName: "leg.FL")
+        let walkOK = walkFeet.allSatisfy { $0 > 0.1 }
+        expect(walkOK && idleFeet < 0.05, "model walk feet",
+               "legs vs body centroid between walk t=0.2 and 0.5: " + zip(legs, walkFeet).map { "\($0) \(String(format: "%.4f", $1)) m" }.joined(separator: ", ") + " (each must be over 0.1); idle leg.FL t=0.2..1.2: \(String(format: "%.4f", idleFeet)) m (breathing moves it a little; must be under 0.05) = \(walkOK && idleFeet < 0.05)")
+    }
+
+    // MARK: cross-fade is continuous
+
+    do {
+        let a = Pose.sample(clip: clipsIdle, at: 0.4, rest: skel)
+        let b = Pose.sample(clip: clipsWalk, at: 0.3, rest: skel)
+        let steps = 40
+        var prev = skinAll(asset, Pose.blend(a, b, weight: 0), skeleton: skel)
+        let first = prev
+        var worstStep: Float = 0
+        var worstRot: Float = 0
+        var prevPose = Pose.blend(a, b, weight: 0)
+        for k in 1...steps {
+            let w = Float(k) / Float(steps)
+            let pose = Pose.blend(a, b, weight: w)
+            let cur = skinAll(asset, pose, skeleton: skel)
+            worstStep = max(worstStep, vertexDiff(prev, cur))
+            for j in 0..<min(pose.joints.count, prevPose.joints.count) {
+                worstRot = max(worstRot, quatAngle(pose.joints[j].rotation, prevPose.joints[j].rotation))
+            }
+            prev = cur
+            prevPose = pose
+        }
+        let total = vertexDiff(first, prev)
+        let endpoints = poseEqual(Pose.blend(a, b, weight: 0), a) && poseEqual(Pose.blend(a, b, weight: 1), b)
+            && poseEqual(Pose.blend(a, b, weight: .nan), a) && poseEqual(Pose.blend(a, b, weight: -2), a)
+            && poseEqual(Pose.blend(a, b, weight: 5), b)
+        // per step of 1/40 the largest vertex move stays well under a cm and the largest rotation under a few degrees
+        let ok = endpoints && total > 0.05 && worstStep < 0.02 && worstRot < 0.15
+        expect(ok, "model cross-fade",
+               "idle@0.4 -> walk@0.3 in \(steps) blends: worst vertex step \(String(format: "%.4f", worstStep)) m (must be under 0.02), worst joint rotation step \(String(format: "%.4f", worstRot)) rad (must be under 0.15), total move \(String(format: "%.3f", total)) m (over 0.05), weight 0/1 exact and NaN/-2/5 clamped = \(endpoints)")
+    }
+
+    // MARK: aim turns neck and head toward a point, within limits
+
+    do {
+        let rest = Pose(rest: skel)
+        guard let headPos = rest.worldPosition(ofJoint: "head", skeleton: skel),
+              let before = rest.forward(ofJoint: "head", skeleton: skel) else {
+            expect(false, "model aim", "no head joint in the testdog skeleton")
+            return
+        }
+        let target = headPos + V3(1.4, 0.4, 0.8)
+        let targetDir = norm(target - headPos)
+        let beforeAngle = angleBetween(before, targetDir)
+        var aimed = rest
+        aimed.aimHead(at: target, weight: 1, limit: 0.7, skeleton: skel)
+        let after = aimed.forward(ofJoint: "head", skeleton: skel) ?? before
+        let afterAngle = angleBetween(after, targetDir)
+        let neckDelta = quatAngle(rest.joints[skel.index(of: "neck") ?? 0].rotation, aimed.joints[skel.index(of: "neck") ?? 0].rotation)
+        let headDelta = quatAngle(rest.joints[skel.index(of: "head") ?? 0].rotation, aimed.joints[skel.index(of: "head") ?? 0].rotation)
+        let turned = afterAngle < beforeAngle - 0.35
+        let limitsOK = neckDelta <= 0.7 * 0.55 + 1e-3 && headDelta <= 0.7 + 1e-3 && neckDelta > 0.05 && headDelta > 0.05
+
+        // a single joint turns by min(angle, limit) * weight; a target behind is clamped at the limit
+        let headRot0 = rest.joints[skel.index(of: "head") ?? 0].rotation
+        func headDeltaFor(_ t: V3, weight: Float, limit: Float) -> Float {
+            var p = rest
+            p.aim(joint: "head", at: t, weight: weight, limit: limit, skeleton: skel)
+            return quatAngle(headRot0, p.joints[skel.index(of: "head") ?? 0].rotation)
+        }
+        let full = headDeltaFor(target, weight: 1, limit: 10)
+        let limited = headDeltaFor(target, weight: 1, limit: 0.3)
+        let halfW = headDeltaFor(target, weight: 0.5, limit: 10)
+        let behind = headDeltaFor(headPos - before * 2, weight: 1, limit: 0.5)
+        let singleOK = abs(full - beforeAngle) < 0.02 && abs(limited - min(beforeAngle, 0.3)) < 0.02
+            && abs(halfW - beforeAngle * 0.5) < 0.02 && abs(behind - 0.5) < 0.02
+
+        // no-ops: weight 0, limit 0, NaN weight, NaN limit, NaN target, unknown joint, target at the joint
+        var same = true
+        var badCase = -1
+        let cases: [(Float, Float, V3, String)] = [(0, 1, target, "head"), (1, 0, target, "head"), (.nan, 1, target, "head"),
+                                                   (1, .nan, target, "head"), (1, 1, V3(.nan, 0, 0), "head"),
+                                                   (1, 1, target, "no.such"), (1, 1, headPos, "head")]
+        for (idx, c) in cases.enumerated() {
+            var p = rest
+            p.aim(joint: c.3, at: c.2, weight: c.0, limit: c.1, skeleton: skel)
+            if !poseEqual(p, rest, tol: 1e-6) { same = false; badCase = idx }
+        }
+        expect(turned && limitsOK && singleOK && same, "model aim",
+               "rest head at (\(String(format: "%.2f", headPos.x)), \(String(format: "%.2f", headPos.y)), \(String(format: "%.2f", headPos.z))): angle to target \(String(format: "%.3f", beforeAngle)) rad -> \(String(format: "%.3f", afterAngle)) rad with aimHead(1, 0.7) = \(turned) (must drop over 0.35); neck turned \(String(format: "%.3f", neckDelta)) rad (limit 0.385), head \(String(format: "%.3f", headDelta)) rad (limit 0.7) = \(limitsOK); single joint full \(String(format: "%.3f", full)) rad, limit 0.3 -> \(String(format: "%.3f", limited)), weight 0.5 -> \(String(format: "%.3f", halfW)), behind clamped -> \(String(format: "%.3f", behind)) = \(singleOK); bad inputs leave the pose unchanged = \(same) (first bad case \(badCase))")
+    }
+
+    // MARK: TestDog in a scene: state, cross-fade clock, containment, movement, look
+
+    do {
+        let scene = WildScene(place: testPlace, grid: smallGrid, seed: 1234, options: dogOnlyOptions(count: 1, spread: 0))
+        guard let dog = scene.troupe("testdog")?.animals.first as? ModelCreature else {
+            expect(false, "model testdog scene state", "no testdog in the scene")
+            return
+        }
+        let startPos = dog.pos
+        let clipMetaOK = clipsWalk.loop && abs(clipsWalk.speed - 0.8) < 1e-6 && clipsIdle.loop && !clipsSit.loop
+        let initOK = dog.currentClip == "idle" && dog.previousClip == "" && dog.fade == 1 && dog.clipTime == 0
+            && dog.asset.key == "testdog" && abs(dog.modelScale - 1.0) < 0.01
+            && abs(dog.walkSpeed - 0.8) < 0.01 && dog.mood == "idle" && clipMetaOK
+            && abs(dog.compiled.bodyLength - 1.0) < 0.01 && dog.activity == .idle
+        var stateOK = true
+        var moved: Float = 0
+        for k in 0..<600 {
+            scene.advance(1.0 / 60.0)
+            if k % 30 == 0 {
+                if !finite3(dog.pos) || !finite3(dog.facing) || !(dog.clipTime.isFinite && dog.clipTime >= 0)
+                    || !(dog.fade >= 0 && dog.fade <= 1) || !(dog.lookWeight >= 0 && dog.lookWeight <= 1)
+                    || dog.currentClip.isEmpty {
+                    stateOK = false
+                }
+                let c = scene.room.contain(dog.pos, radius: dog.radius)
+                if simd_distance(c, dog.pos) > 0.01 { stateOK = false }
+                if dog.asset.clips[dog.currentClip] == nil { stateOK = false }
+            }
+            if k == 300 { moved = simd_distance(dog.pos, startPos) }
+        }
+        // cross-fade by hand: switch to idle at once, then play sit over 0.5 s and watch fade rise smoothly
+        dog.play("idle", fade: 0)
+        dog.play("sit", fade: 0.5)
+        let playOK = dog.currentClip == "sit" && dog.previousClip == "idle" && dog.fade == 0 && dog.clipTime == 0
+        var lastFade = dog.fade
+        var maxJump: Float = 0
+        var monotonic = true
+        var prevAdvancing = true
+        var lastPrev = dog.previousTime
+        for _ in 0..<30 {
+            dog.advanceClips(1.0 / 60.0)
+            if dog.fade < lastFade - 1e-6 { monotonic = false }
+            maxJump = max(maxJump, abs(dog.fade - lastFade))
+            lastFade = dog.fade
+            if dog.fade < 1 && !(dog.previousTime >= lastPrev) { prevAdvancing = false }
+            lastPrev = dog.previousTime
+        }
+        monotonic = monotonic && prevAdvancing
+        let fadeOK = playOK && monotonic && maxJump < 0.05 && dog.fade == 1 && dog.previousClip == ""
+            && abs(dog.clipTime - 0.5) < 0.02
+        // the pose drawn is finite and the aim state is sane
+        let pose = dog.posedForDraw()
+        let poseOK = pose.joints.count == skel.jointCount && pose.joints.allSatisfy {
+            finite3($0.translation) && finite3($0.scale) && finiteQ($0.rotation)
+        }
+        expect(initOK && stateOK && moved > 0.05 && fadeOK && poseOK, "model testdog scene state",
+               "init idle clip, no previous, fade 1, scale \(String(format: "%.3f", dog.modelScale)) walkSpeed \(String(format: "%.2f", dog.walkSpeed)) = \(initOK); 600 steps (10 s): state finite, in room, clip in asset = \(stateOK), moved \(String(format: "%.2f", moved)) m in 5 s (must be over 0.05); play sit over 0.5 s: fade 0 -> 1 monotonic \(monotonic), biggest step \(String(format: "%.3f", maxJump)) (under 0.05), previous cleared and clip time \(String(format: "%.3f", dog.clipTime)) = \(fadeOK); drawn pose finite = \(poseOK)")
+    }
+
+    // MARK: TestDog cell rules through a real cell buffer
+
+    do {
+        let scene = WildScene(place: testPlace, grid: smallGrid, seed: 5, options: dogOnlyOptions(count: 1))
+        guard let dog = scene.troupe("testdog")?.animals.first as? ModelCreature else {
+            expect(false, "model testdog cell rules", "no testdog in the scene")
+            return
+        }
+        let look = ModelLook()
+        let cols = 9, rows = 7
+        let buf = CellBuffer(cols: cols, rows: rows)
+        let ids = Pen.Ids(100..<109)
+        var cursor = Patch.Cursor(buf)
+        func paint(_ c: Int, _ r: Int, uv: SIMD2<Float>, lum: Float, oid: UInt16 = 100, parZ: Float = 0) {
+            let i = r * cols + c
+            buf.mat[i] = Mat.creature
+            buf.oid[i] = oid
+            buf.depth[i] = 5
+            buf.lum[i] = lum
+            buf.par[i] = V3(uv.x, uv.y, parZ)
+        }
+        func cellAt(_ c: Int, _ r: Int) -> (glyph: UInt8, color: V3) {
+            cursor.cell(dog, c, r, r * cols + c, ids: ids)
+        }
+        let bc = asset.baseColor!
+        let mask = asset.mask!
+        func baseAt(_ uv: SIMD2<Float>) -> V3 {
+            let c = bc.sample(uv: uv)
+            return V3(clamp01(c.x), clamp01(c.y), clamp01(c.z))
+        }
+        let plainUV = SIMD2<Float>(0.05, 0.10)
+        let bellyUV = SIMD2<Float>(0.30, 0.95)
+        let headFront = { (x: Float, z: Float) in
+            SIMD2<Float>(0.10 + 0.30 * (x + 0.11) / 0.22, 1 - (0.62 + 0.30 * (z - 0.50) / 0.28))
+        }
+        let eyeUV = headFront(0.075, 0.70)
+
+        // plain fill away from any mask mark: interior of a block of painted cells
+        for r in 1...5 { for c in 1...7 { paint(c, r, uv: plainUV, lum: 0.7) } }
+        let plain = cellAt(4, 3)
+        let plainExp = look.cell(lum: 0.7, base: baseAt(plainUV), mask: V3(clamp01(mask.sample(uv: plainUV).x), clamp01(mask.sample(uv: plainUV).y), 0), rim: nil)
+        let plainOK = plain.glyph == look.fill.glyph(0.7) && plain.glyph == plainExp.glyph
+            && simd_distance(plain.color, plainExp.color) < 1e-5
+
+        // blue in the mask (an eye) is not a dot from cell(): the cell is normal fill
+        let blueAtEye = mask.sample(uv: eyeUV).z
+        paint(4, 3, uv: eyeUV, lum: 0.7)
+        let eyeCellAsFill = cellAt(4, 3)
+        let blueIgnored = blueAtEye > 0.9 && eyeCellAsFill.glyph != look.eyeGlyph && eyeCellAsFill.glyph == look.fill.glyph(0.7)
+
+        // a feature dot projected by draw: par.z 1 eye, 2 nose, 3 mouth
+        paint(4, 3, uv: eyeUV, lum: 0.7, parZ: 1)
+        let eyeDot = cellAt(4, 3)
+        let noseUV = headFront(0.0, 0.56)
+        paint(4, 3, uv: noseUV, lum: 0.7, parZ: 2)
+        let noseDot = cellAt(4, 3)
+        paint(4, 3, uv: noseUV, lum: 0.7, parZ: 3)
+        let mouthDot = cellAt(4, 3)
+        func clamp3(_ v: V3) -> V3 { V3(clamp01(v.x), clamp01(v.y), clamp01(v.z)) }
+        let dotOK = eyeDot.glyph == look.eyeGlyph && simd_distance(eyeDot.color, look.eyeColor) < 1e-5
+            && noseDot.glyph == look.noseGlyph && simd_distance(noseDot.color, clamp3(baseAt(noseUV) * look.noseGain)) < 1e-5
+            && mouthDot.glyph == look.mouthGlyph && simd_distance(mouthDot.color, clamp3(baseAt(noseUV) * look.mouthGain)) < 1e-5
+
+        // a stripe cell: red at the centre, more red to the left than the right -> vertical stroke `|`
+        let stripeMid = SIMD2<Float>(0.21, 0.65)
+        let stripeLeft = SIMD2<Float>(0.185, 0.65)
+        let stripeRight = SIMD2<Float>(0.25, 0.65)
+        let redMid = mask.sample(uv: stripeMid).x
+        let redLeft = mask.sample(uv: stripeLeft).x
+        let redRight = mask.sample(uv: stripeRight).x
+        for r in 2...4 { for c in 2...4 { paint(c, r, uv: stripeMid, lum: 0.6) } }
+        paint(1, 3, uv: stripeLeft, lum: 0.6)
+        paint(5, 3, uv: stripeRight, lum: 0.6)
+        let stripe = cellAt(3, 3)
+        // same mask, flat red around: no gradient -> the look's fallback glyph
+        for r in 2...4 { for c in 2...4 { paint(c, r, uv: stripeMid, lum: 0.6) } }
+        let flat = cellAt(3, 3)
+        let stripeExp = look.cell(lum: 0.6, base: baseAt(stripeMid), mask: V3(clamp01(redMid), 0, 0), rim: nil, stroke: ch("|"))
+        let stripeOK = redMid > 0.9 && redLeft > 0.9 && redRight < 0.1 && stripe.glyph == ch("|")
+            && simd_distance(stripe.color, stripeExp.color) < 1e-5 && flat.glyph == look.stripeFallback
+
+        // pale belly: green mask, white base kept white by the pale floor
+        for r in 1...5 { for c in 1...7 { paint(c, r, uv: bellyUV, lum: 0.7) } }
+        let belly = cellAt(4, 3)
+        let g = mask.sample(uv: bellyUV)
+        let bellyExp = look.cell(lum: 0.7, base: baseAt(bellyUV), mask: V3(clamp01(g.x), clamp01(g.y), 0), rim: nil)
+        let bellyOK = g.y > 0.9 && g.x < 0.1 && belly.glyph == look.fill.glyph(0.7)
+            && simd_distance(belly.color, bellyExp.color) < 1e-5
+            && simd_distance(belly.color, clamp3(Shade.color(baseAt(bellyUV), lum: 0.7))) > 0.01
+
+        // rim: an isolated cell in the dark is outlined; the same cell with a red stripe is a mark instead
+        let b2 = CellBuffer(cols: cols, rows: rows)
+        let b2ids = Pen.Ids(100..<109)
+        var c2 = Patch.Cursor(b2)
+        func paint2(_ c: Int, _ r: Int, uv: SIMD2<Float>, lum: Float, oid: UInt16 = 100) {
+            let i = r * cols + c
+            b2.mat[i] = Mat.creature
+            b2.oid[i] = oid
+            b2.depth[i] = 5
+            b2.lum[i] = lum
+            b2.par[i] = V3(uv.x, uv.y, 0)
+        }
+        paint2(1, 3, uv: plainUV, lum: 0.2)
+        let rimCell = c2.cell(dog, 1, 3, 3 * cols + 1, ids: b2ids)
+        let e = b2.rim(1, 3)
+        let rimExpGlyph = rimGlyph(e.gx, e.gy, round: true)
+        let rimExpColor = clamp3(Shade.color(baseAt(plainUV), lum: 0.2, floor: look.rimFloor, k: look.rimK))
+        let rimOK = e.edge && rimCell.glyph == rimExpGlyph && simd_distance(rimCell.color, rimExpColor) < 1e-5
+        let b3 = CellBuffer(cols: cols, rows: rows)
+        var c3 = Patch.Cursor(b3)
+        let i3 = 3 * cols + 1
+        b3.mat[i3] = Mat.creature
+        b3.oid[i3] = 100
+        b3.depth[i3] = 5
+        b3.lum[i3] = 0.2
+        b3.par[i3] = V3(stripeMid.x, stripeMid.y, 0)
+        let markOverRim = c3.cell(dog, 1, 3, i3, ids: b2ids)
+        let markOverRimOK = markOverRim.glyph == look.stripeFallback
+
+        // per-species look override: the fill ramp and the stripe gain follow dog.look
+        let savedLook = dog.look
+        dog.look.fill = Ramp("[]")
+        dog.look.stripeGain = 0.6
+        dog.look.stripeCap = V3(1, 1, 1)
+        for r in 1...5 { for c in 1...7 { paint(c, r, uv: plainUV, lum: 0.7) } }
+        let customFill = cellAt(4, 3)
+        for r in 2...4 { for c in 2...4 { paint(c, r, uv: stripeMid, lum: 0.6) } }
+        let customStripe = cellAt(3, 3)
+        dog.look = savedLook
+        let overrideOK = customFill.glyph == Ramp("[]").glyph(0.7)
+            && customStripe.glyph == ch("|")
+            && abs(customStripe.color.x - clamp01(baseAt(stripeMid).x * 0.6)) < 1e-4
+
+        expect(plainOK && blueIgnored && dotOK && stripeOK && bellyOK && rimOK && markOverRimOK && overrideOK,
+               "model testdog cell rules",
+               "plain fill at uv (0.05, 0.10) = \(plain.glyph == look.fill.glyph(0.7)) and look colour = \(plainOK); blue eye in mask (blue \(String(format: "%.2f", blueAtEye))) at par.z 0 renders fill \(eyeCellAsFill.glyph), not 'o' = \(blueIgnored); projected feature dots eye/nose/mouth = \(dotOK); stripe red centre \(String(format: "%.2f", redMid)) left \(String(format: "%.2f", redLeft)) right \(String(format: "%.2f", redRight)) -> glyph \(String(stripe.glyph == ch("|") ? "|" : "?")), dark colour = \(stripeOK) (flat fallback glyph \(flat.glyph == look.stripeFallback)); pale belly white keeps its floor = \(bellyOK); rim glyph + rim colour = \(rimOK); mark over rim = \(markOverRimOK); look overrides = \(overrideOK)")
+    }
+
+    // MARK: single feature dots in a real render: two eyes, one nose, never a block
+
+    do {
+        let scene = WildScene(place: testPlace, grid: testGrid, seed: 77, options: dogOnlyOptions(count: 1))
+        guard let dog = scene.troupe("testdog")?.animals.first as? ModelCreature else {
+            expect(false, "model feature dots", "no testdog in the test place")
+            return
+        }
+        let room = scene.room
+        let start = room.landmarks(.start(.ground)).first?.at ?? V3(0, 0, 0.9)
+        let gy = room.ground(start.x, start.z)
+        dog.pos = V3(start.x, gy + dog.radius, start.z)
+        dog.facing = norm(V3(room.eye.x - start.x, 0, room.eye.z - start.z), V3(0, 0, 1))
+        dog.play("idle", fade: 0)
+        dog.clipTime = 0
+        dog.lookTarget = nil
+        dog.lookWeight = 0
+        scene.render()
+        let who = scene.cellSpecies()
+        let look = dog.look
+        var eyeCells = 0, noseCells = 0, drawn = 0
+        for i in 0..<(scene.cols * scene.rows) where who[i] == "testdog" && scene.glyphs[i] != 0 {
+            drawn += 1
+            if scene.glyphs[i] == look.eyeGlyph && simd_distance(scene.colors[i], look.eyeColor) < 0.02 { eyeCells += 1 }
+            if scene.glyphs[i] == look.noseGlyph { noseCells += 1 }
+        }
+        expect(drawn > 10 && eyeCells >= 1 && eyeCells <= 2 && noseCells >= 1 && noseCells <= 1, "model feature dots",
+               "testdog facing the eye in the test place, 160x50: \(drawn) cells, eye dots \(eyeCells) (2 eyes, at most 2), nose dots \(noseCells) (1 nose, at most 1) - one mark per blue region, never a block")
+    }
+
+    // MARK: pass frames: one dot per blue region cell cluster
+
+    do {
+        let dir = modelRoot().appendingPathComponent("Tests/Fixtures/passes")
+        var passOK = false
+        var detail = "not run"
+        do {
+            let infos = try PassFrame.frames(in: dir)
+            if let info = try? PassFrame.select(frame: 1, in: infos) {
+                let frame = try PassFrame.load(info)
+                let cols = 60, rows = 40
+                let buf = CellBuffer(cols: cols, rows: rows)
+                let look = ModelLook()
+                frame.fill(buf, look: look, light: .shade)
+                var eyeCells: [Int] = [], noseCells: [Int] = [], mouthCells: [Int] = []
+                for i in 0..<(cols * rows) {
+                    let g = buf.glyph[i]
+                    if g == look.eyeGlyph { eyeCells.append(i) }
+                    else if g == look.noseGlyph { noseCells.append(i) }
+                    else if g == look.mouthGlyph { mouthCells.append(i) }
+                }
+                func anyAdjacent(_ cells: [Int]) -> Bool {
+                    let set = Set(cells)
+                    for i in cells {
+                        let c = i % cols, r = i / cols
+                        if c + 1 < cols && set.contains(i + 1) { return true }
+                        if r + 1 < rows && set.contains(i + cols) { return true }
+                    }
+                    return false
+                }
+                let adjacency = anyAdjacent(eyeCells) || anyAdjacent(noseCells) || anyAdjacent(mouthCells)
+                passOK = !eyeCells.isEmpty || !noseCells.isEmpty || !mouthCells.isEmpty
+                passOK = passOK && !adjacency
+                detail = "frame 1 at 60x40: \(eyeCells.count) eye, \(noseCells.count) nose, \(mouthCells.count) mouth cells, adjacent pairs \(adjacency)"
+            }
+        } catch {
+            detail = "threw \(error)"
+        }
+        expect(passOK, "model pass frame dots", "Tests/Fixtures/passes: \(detail)")
+
+        // ModelLook dotsFromMask off vs on on the same pass frame: off never gives a dot glyph
+        if let infos = try? PassFrame.frames(in: dir), let info = try? PassFrame.select(frame: 1, in: infos),
+           let frame = try? PassFrame.load(info) {
+            let buf = CellBuffer(cols: 60, rows: 40)
+            var look = ModelLook()
+            look.dotsFromMask = false
+            frame.fill(buf, look: look, light: .shade)
+            // PassFrame selects one centre cell per region itself, so dots still appear; what changes is that only
+            // cells of the look's dot rules count. Check the raw rules on a synthetic cell instead:
+            let raw = look.cell(lum: 0.5, base: V3(0.5, 0.5, 0.5), mask: V3(0, 0, 0.95), rim: nil)
+            expect(raw.glyph == look.fill.glyph(0.5), "model look dots switch",
+                   "ModelLook with dotsFromMask false renders blue 0.95 as fill '\(String(UnicodeScalar(raw.glyph)))' (glyph \(raw.glyph))")
+        }
+    }
+
+    // MARK: determinism, keeping apart
+
+    do {
+        let opts = dogOnlyOptions(count: 2, spread: 0.2)
+        let a = WildScene(place: testPlace, grid: smallGrid, seed: 4242, options: opts)
+        let b = WildScene(place: testPlace, grid: smallGrid, seed: 4242, options: opts)
+        for _ in 0..<240 {
+            a.advance(1.0 / 60.0)
+            b.advance(1.0 / 60.0)
+        }
+        a.render()
+        b.render()
+        let same = a.glyphs == b.glyphs && a.colors == b.colors && a.ink == b.ink
+        expect(same && a.stepCount == 240, "model determinism",
+               "two scenes, 2 testdogs, seed 4242, 240 steps: identical glyphs, colours and ink = \(same), steps \(a.stepCount)/\(b.stepCount)")
+    }
+
+    do {
+        let scene = WildScene(place: testPlace, grid: testGrid, seed: 8, options: dogOnlyOptions(count: 3, spread: 0.3))
+        guard let dogs = scene.troupe("testdog")?.animals, dogs.count == 3 else {
+            expect(false, "model keeping apart", "no 3 testdogs")
+            return
+        }
+        let room = scene.room
+        let at = V3(0, 0, 0.8)
+        let gy = room.ground(at.x, at.z)
+        for a in dogs { a.pos = V3(at.x, gy + a.radius, at.z) }
+        for _ in 0..<300 { scene.advance(1.0 / 60.0) }
+        func makeBody(_ a: Creature, _ id: Int) -> Body {
+            Body(species: "testdog", id: id, pos: a.pos, vel: a.vel, facing: a.facing, size: a.size, radius: a.radius,
+                 reach: a.reach, heft: 1.5, onGround: true, alarm: 0, mood: "")
+        }
+        let bodies = dogs.enumerated().map { makeBody($0.element, $0.offset) }
+        var worst: Float = -Float.greatestFiniteMagnitude
+        var allFinite = true
+        for b in bodies where !finite3(b.pos) { allFinite = false }
+        for i in bodies.indices {
+            for j in (i + 1)..<bodies.count { worst = max(worst, -bodies[i].gap(to: bodies[j])) }
+        }
+        expect(allFinite && worst <= 0.02, "model keeping apart",
+               "3 testdogs from one point after 300 steps: worst overlap \(String(format: "%.4f", worst)) (must be <= 0.02), finite = \(allFinite)")
+    }
+
+    // MARK: missing asset falls back to the placeholder and logs once
+
+    do {
+        let before = ModelCreature.missingAssetLogs
+        let key = "no-such-animal-key"
+        let missingURL = ModelCreature.findAssetURL(forKey: key)
+        let badKeyURL = ModelCreature.findAssetURL(forKey: "../testdog")
+        let first = ModelCreature.compiledModel(key)
+        let afterFirst = ModelCreature.missingAssetLogs
+        let second = ModelCreature.compiledModel(key)
+        let afterSecond = ModelCreature.missingAssetLogs
+        let mesh = first.asset.meshes.first
+        let trisOK = first.isPlaceholder && first.asset.key == key && first.asset.parts == ["body"]
+            && first.asset.meshes.count == 1 && (mesh?.indices.count ?? 0) >= 36 && (mesh?.indices.count ?? 1) % 3 == 0
+            && (mesh?.positions.count ?? 0) > 0
+            && (mesh?.positions.allSatisfy { finite3($0) } ?? false)
+            && (mesh?.normals.allSatisfy { finite3($0) && abs(simd_length($0) - 1) < 1e-3 } ?? false)
+            && first.asset.clips.isEmpty && first.asset.skeleton == nil
+            && first.bodyLength > 0.1 && first.bodyLength < 5
+            && first.features.isEmpty
+        let logOK = missingURL == nil && badKeyURL == nil && afterFirst == before + 1 && afterSecond == afterFirst
+            && !second.isPlaceholder == false
+        // the placeholder mesh is copied through by skinning and has a rest pose
+        var sp: [V3] = [], sn: [V3] = []
+        if let m = mesh {
+            Skinning.apply(m, matrices: [], positions: &sp, normals: &sn)
+        }
+        let copyOK = sp.count == (mesh?.positions.count ?? -1) && sn.count == sp.count
+            && zip(sp, mesh?.positions ?? []).allSatisfy { simd_distance($0, $1) < 1e-6 }
+        expect(trisOK && logOK && copyOK, "model missing asset",
+               "missing key '\(key)': placeholder \(first.isPlaceholder), parts \(first.asset.parts), \(mesh?.indices.count ?? 0) indices, \(mesh?.positions.count ?? 0) vertices, bodyLength \(String(format: "%.2f", first.bodyLength)), finite normals, no clips or skeleton = \(trisOK); logged \(afterFirst - before) time(s) first, \(afterSecond - afterFirst) second (must be 1 then 0), bad key '../testdog' finds nothing = \(logOK); unskinned passthrough = \(copyOK)")
+    }
+
+    // MARK: cost per testdog at 230x75
+
+    do {
+        let big = Grid(cols: 230, rows: 75, cellAspect: 2)
+        let on = WildScene(place: testPlace, grid: big, seed: 0x5EED_0001, options: dogOnlyOptions(count: 3, spread: 0.2))
+        let off = WildScene(place: testPlace, grid: big, seed: 0x5EED_0001, options: dogOnlyOptions(on: false))
+        for _ in 0..<20 {
+            on.advance(1.0 / 60.0)
+            on.render()
+        }
+        for _ in 0..<8 { off.render() }
+        func cpuNanos() -> UInt64 {
+            var ts = timespec()
+            clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts)
+            return UInt64(ts.tv_sec) * 1_000_000_000 + UInt64(ts.tv_nsec)
+        }
+        var diffs: [Double] = []
+        var onTimes: [Double] = []
+        var offTimes: [Double] = []
+        let pairs = 80
+        for k in 0..<pairs {
+            if k % 2 == 0 {
+                on.advance(1.0 / 60.0)
+                let t0 = cpuNanos(); on.render(); let t1 = cpuNanos()
+                let t2 = cpuNanos(); off.render(); let t3 = cpuNanos()
+                let a = Double(t1 - t0) / 1e6, b = Double(t3 - t2) / 1e6
+                onTimes.append(a); offTimes.append(b); diffs.append(a - b)
+            } else {
+                let t2 = cpuNanos(); off.render(); let t3 = cpuNanos()
+                on.advance(1.0 / 60.0)
+                let t0 = cpuNanos(); on.render(); let t1 = cpuNanos()
+                let a = Double(t1 - t0) / 1e6, b = Double(t3 - t2) / 1e6
+                onTimes.append(a); offTimes.append(b); diffs.append(a - b)
+            }
+        }
+        let meanDiff = diffs.reduce(0, +) / Double(max(diffs.count, 1))
+        let perDog = meanDiff / 3
+        let medOn = onTimes.sorted()[max(onTimes.count / 2, 0)]
+        let medOff = offTimes.sorted()[max(offTimes.count / 2, 0)]
+        let cells = on.drawnCells(of: "testdog")
+        expect(perDog < 0.5, "model testdog cost",
+               "TestPlace 230x75, 3 testdogs (\(cells) cells): render median \(String(format: "%.3f", medOn)) ms with vs \(String(format: "%.3f", medOff)) ms without, paired mean difference \(String(format: "%.3f", meanDiff)) ms over \(pairs) renders -> \(String(format: "%.3f", perDog)) ms per testdog; must be under 0.5 ms = \(perDog < 0.5)")
+    }
+}
