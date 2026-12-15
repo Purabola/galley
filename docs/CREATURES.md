@@ -57,6 +57,24 @@ In this order:
 
 Colour is `base × (floor + k × lum)`. Keep one or two strong hues per animal.
 
+### Rules for a still that reads
+
+What made the first tiger read as a noisy slab, and what ASCII Reef's fish does right:
+
+- **Use `Shade` for light and glyphs** (`Engine/Shade.swift`). Its light term makes the side that faces the eye
+  brightest and rounds the form. The scene smooths light within each part before `cell` sees it, so a ramp gives
+  long even runs of one glyph. Never add per-cell noise to light.
+- **Few ramp steps show at once.** A fill should mostly read as two or three glyphs across a body, not a new glyph
+  in every cell.
+- **Markings are big and few.** At the default Detail a mark is at least 2 to 3 cells wide where the body faces the
+  eye. A tiger shows about 8 to 10 stripes on its visible flank, not 30. Each mark has a dark edge or a contrasting
+  colour, like the clownfish's bars.
+- **Outlines go where the form turns away from the light** (`Shade.rim`), and always between parts.
+- **The hero comes close.** Every main hero has a moment where it faces the eye in three-quarter view and fills
+  about half of the frame height. Stills of that moment are what we judge first.
+- **Judge the head first.** Check it at the hero's normal distance in the scene. If it does not read at a glance,
+  make it bigger: ASCII art rewards slight caricature.
+
 ## Sizes
 
 One world unit is one metre. Use the real animal's size: tiger 1.9 (body, without tail), black bear 1.5, langur
