@@ -69,9 +69,8 @@ final class Jungle: Habitat {
 
         // The eye: low on the bed, looking across the pool. The tiger walking the middle of the bed is about two
         // fifths of the picture across.
-        // A text cell is taller than it is wide. Some hosts hand over width / height instead (WildPlate passes the
-        // canvas's own ratio through as it is): read either way the same.
-        let cellA = grid.cellAspect < 1 ? 1 / grid.cellAspect : grid.cellAspect
+        // A text cell is taller than it is wide: the grid's cellAspect is cell height / cell width.
+        let cellA = grid.cellAspect
         let aspect = Float(grid.cols) / (Float(grid.rows) * cellA)
         picAspect = aspect
         let mid: Float = 7.6
