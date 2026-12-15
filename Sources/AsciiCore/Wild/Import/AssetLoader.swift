@@ -113,7 +113,7 @@ public enum AssetLoader {
 
         var terrain: ModelMesh? = nil
         var terrainPrims: [ModelMesh] = []
-        var scenery: [(material: UInt8, mesh: ModelMesh)] = []
+        var scenery: [(material: UInt8, variant: String, mesh: ModelMesh)] = []
         var landmarks: [LayoutLandmark] = []
         var camera: (position: V3, rotation: simd_quatf, yfov: Float)? = nil
         var sun: V3? = nil
@@ -129,7 +129,8 @@ public enum AssetLoader {
                 if meshName == "terrain" {
                     terrainPrims.append(contentsOf: built)
                 } else if let mat = placeMaterial(meshName) {
-                    for m in built { scenery.append((material: mat, mesh: m)) }
+                    let variant = placeVariant(meshName)
+                    for m in built { scenery.append((material: mat, variant: variant, mesh: m)) }
                 } else {
                     let base = meshName.split(separator: ".", maxSplits: 1).first.map(String.init) ?? meshName
                     throw AssetError.format("place mesh '\(meshName)' names unknown scenery material '\(base)' (expected ground, rock, water, trunk, foliage, grass or prop)")
@@ -201,6 +202,14 @@ public enum AssetLoader {
         case "prop": return Mat.prop
         default: return nil
         }
+    }
+
+    /// The variant of a scenery mesh name: `<material>.<variant>.<n>` has the variant as its second token, while
+    /// `<material>.<n>` has none (""). It is read from the mesh name, never from the glTF material name.
+    private static func placeVariant(_ meshName: String) -> String {
+        let tokens = meshName.split(separator: ".", omittingEmptySubsequences: false)
+        guard tokens.count >= 3 else { return "" }
+        return String(tokens[1])
     }
 
     private static func mergeMeshes(_ parts: [ModelMesh], name: String) throws -> ModelMesh {
@@ -1223,14 +1232,23 @@ private struct GLTF {
             }
             var loop = false
             var speed: Float = 0
+            var fadeIn = ModelClip.defaultFade
+            var fadeOut = ModelClip.defaultFade
             if let extras = anim["extras"] as? [String: Any],
                let galley = extras["galley"] as? [String: Any] {
                 if let lv = asBool(galley["loop"]) { loop = lv }
                 if let sd = asDouble(galley["speed"]), sd.isFinite, sd >= 0, Float(sd).isFinite {
                     speed = Float(sd)
                 }
+                if let fd = asDouble(galley["fadeIn"]), fd.isFinite, fd >= 0, Float(fd).isFinite {
+                    fadeIn = Float(fd)
+                }
+                if let fd = asDouble(galley["fadeOut"]), fd.isFinite, fd >= 0, Float(fd).isFinite {
+                    fadeOut = Float(fd)
+                }
             }
-            out[name] = ModelClip(name: name, duration: duration, loop: loop, speed: speed, channels: channels)
+            out[name] = ModelClip(name: name, duration: duration, loop: loop, speed: speed, fadeIn: fadeIn,
+                                  fadeOut: fadeOut, channels: channels)
         }
         return out
     }
@@ -1445,7 +1463,16 @@ private struct GLTF {
                 b = V3(w.columns.3.x, w.columns.3.y, w.columns.3.z)
             }
         }
-        return LayoutLandmark(kind: kind, index: index, at: at, b: b, halfExtent: halfExtent)
+        // extras.galley.radius gives the radius in metres of a trunk or a perch; anything that is not a positive
+        // number is taken as absent.
+        var radius: Float? = nil
+        if let extras = nodes[ni]["extras"] as? [String: Any],
+           let galley = extras["galley"] as? [String: Any],
+           let rd = asDouble(galley["radius"]), rd.isFinite, rd > 0 {
+            let r = Float(rd)
+            if r.isFinite { radius = r }
+        }
+        return LayoutLandmark(kind: kind, index: index, at: at, b: b, halfExtent: halfExtent, radius: radius)
     }
 
     private func findDescendant(named target: String, from root: Int, children: [[Int]]) -> Int? {

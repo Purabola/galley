@@ -176,6 +176,10 @@ open class ModelPlace: Habitat {
     private let picAspect: Float
     /// the object ids whose cells were drawn from loose edges (threads, not triangles)
     private var lineOids: Set<UInt16> = []
+    /// the variant of each scenery mesh, in the order of `layout.scenery`; "" where the mesh has none
+    public let sceneryVariants: [String]
+    /// the main hero's close spot, `lm.lookout.0`, also given to creatures as `room.lookoutHero`
+    public let lookoutHero: Landmark?
     /// the object id of the terrain mesh; scenery starts after it
     public static let terrainOid: UInt16 = 1
     public static let sceneryOidBase = 10
@@ -208,8 +212,9 @@ open class ModelPlace: Habitat {
         return nil
     }
 
-    /// Reads the layout, or the placeholder layout when the file is missing or cannot be read.
-    public static func loadLayout(key: String, file: String? = nil) -> PlaceLayout {
+    /// Reads the layout, or the placeholder layout when the file is missing or cannot be read. Open so a place
+    /// whose layout is not a file can bring its own.
+    open class func loadLayout(key: String, file: String? = nil) -> PlaceLayout {
         if let url = assetURL(key: key, file: file), let parsed = try? AssetLoader.place(url) {
             return parsed
         }
@@ -317,9 +322,11 @@ open class ModelPlace: Habitat {
             return y.isFinite ? y : c.pos.y
         }
 
-        let marks = ModelPlace.convertedLandmarks(layout.landmarks, groundY: groundY, field: field,
-                                                  cam: c, forwardZ: forwardZ, range: range,
-                                                  halfWidthAt: halfWidthAt, ceilingAt: ceilingAt)
+        let converted = ModelPlace.convertedLandmarks(layout.landmarks, groundY: groundY, field: field,
+                                                      cam: c, forwardZ: forwardZ, range: range,
+                                                      halfWidthAt: halfWidthAt, ceilingAt: ceilingAt)
+        let marks = converted.marks
+        self.lookoutHero = converted.hero
 
         // how far the flight may take the eye down without it going into the ground in front
         var ahead = -Float.greatestFiniteMagnitude
@@ -345,8 +352,10 @@ open class ModelPlace: Habitat {
                          ground: groundY,
                          halfWidthAt: halfWidthAt,
                          ceilingAt: ceilingAt,
-                         landmarks: marks)
+                         landmarks: marks,
+                         lookoutHero: converted.hero)
 
+        self.sceneryVariants = layout.scenery.map { $0.variant }
         var lines = Set<UInt16>()
         if let t = layout.terrain, t.isLines { lines.insert(ModelPlace.terrainOid) }
         for (k, entry) in layout.scenery.enumerated() where entry.mesh.isLines {
@@ -364,8 +373,9 @@ open class ModelPlace: Habitat {
                                            field: PlaceHeights?, cam: Camera, forwardZ: Float,
                                            range: ClosedRange<Float>,
                                            halfWidthAt: (Float) -> Float,
-                                           ceilingAt: (Float) -> Float) -> [Landmark] {
+                                           ceilingAt: (Float) -> Float) -> (marks: [Landmark], hero: Landmark?) {
         var marks: [Landmark] = []
+        var hero: Landmark? = nil
         marks.reserveCapacity(layout.count + 3)
         let ok = { (v: V3) -> Bool in v.x.isFinite && v.y.isFinite && v.z.isFinite }
         for lm in layout {
@@ -385,15 +395,28 @@ open class ModelPlace: Habitat {
                 guard segLen > 1e-3, segLen.isFinite else { continue }
                 let fallbackR: Float = lm.kind == .trunk ? 0.12 : 0.04
                 let scaled = lm.halfExtent.x
-                let r: Float = scaled.isFinite && scaled > 0.004 && scaled < 0.6 ? scaled : fallbackR
+                // extras.galley.radius gives the radius in metres; the empty's scale is the older fallback
+                let fromExtras = lm.radius ?? .nan
+                let r: Float
+                if fromExtras.isFinite && fromExtras > 0.004 && fromExtras < 2.0 {
+                    r = fromExtras
+                } else if scaled.isFinite && scaled > 0.004 && scaled < 0.6 {
+                    r = scaled
+                } else {
+                    r = fallbackR
+                }
                 marks.append(Landmark(lm.kind, at: (a + b) / 2, across: SIMD2(r, r),
                                       high: lm.kind == .trunk ? segLen : 0, a: a, b: b, radius: r))
             case .dig, .cache, .scratch, .lookout:
                 let ex = lm.halfExtent.x.isFinite && lm.halfExtent.x > 0 ? min(lm.halfExtent.x, 4) : 0.5
                 let ez = lm.halfExtent.z.isFinite && lm.halfExtent.z > 0 ? min(lm.halfExtent.z, 4) : 0.5
-                let h = lm.halfExtent.y.isFinite && lm.halfExtent.y > 0 ? min(lm.halfExtent.y, 10) : 0
+                let hy = lm.halfExtent.y.isFinite && lm.halfExtent.y > 0 ? min(lm.halfExtent.y, 10) : 0
+                // lm.scratch's scale is radius, half height, radius: high is the full height it stands
+                let h = lm.kind == .scratch ? hy * 2 : hy
                 let at = ok(lm.at) ? lm.at : .zero
-                marks.append(Landmark(lm.kind, at: at, across: SIMD2(ex, ez), high: h))
+                let mark = Landmark(lm.kind, at: at, across: SIMD2(ex, ez), high: h)
+                marks.append(mark)
+                if lm.kind == .lookout && lm.index == 0 { hero = mark }
             }
         }
         // A place must give every realm a place to start. Where the layout has none, stand in for it sensibly.
@@ -431,7 +454,7 @@ open class ModelPlace: Habitat {
             let y = min(max(lo + 0.6, lo), hi)
             marks.append(Landmark(.start(.air), at: V3(0, y, z)))
         }
-        return marks
+        return (marks, hero)
     }
 
     // MARK: the day: light, backdrop
@@ -502,19 +525,24 @@ open class ModelPlace: Habitat {
             drawMesh(buf, terrain, mat: Mat.ground, oid: ModelPlace.terrainOid)
         }
         for (k, entry) in layout.scenery.enumerated() {
-            drawMesh(buf, entry.mesh, mat: entry.material, oid: UInt16(truncatingIfNeeded: ModelPlace.sceneryOidBase + k))
+            drawMesh(buf, entry.mesh, mat: entry.material,
+                     oid: UInt16(truncatingIfNeeded: ModelPlace.sceneryOidBase + k),
+                     noFog: entry.variant == "far")
         }
         cast(buf, cam)
     }
 
     /// One mesh: triangles as shaded surfaces, or loose edges as threads carrying their screen direction in `par`.
-    public func drawMesh(_ buf: CellBuffer, _ mesh: ModelMesh, mat: UInt8, oid: UInt16) {
+    /// With `noFog` the light is taken with the haze fully off, as a `far` skyline mesh needs.
+    public func drawMesh(_ buf: CellBuffer, _ mesh: ModelMesh, mat: UInt8, oid: UInt16, noFog: Bool = false) {
         let pos = mesh.positions
         let idx = mesh.indices
         guard pos.count >= 3, idx.count >= 3 else { return }
         let normals = mesh.normals
         let lightDir = light
         let cam = self.cam
+        var shadeCam = cam
+        if noFog { shadeCam.hazeFrom = -1e9 }
         let colsF = Float(buf.cols), rowsF = Float(buf.rows)
         let pad: Float = 1
         @inline(__always) func finitePoint(_ p: V3) -> Bool {
@@ -536,8 +564,8 @@ open class ModelPlace: Habitat {
                     || max(sa.y, sb.y) < -pad || min(sa.y, sb.y) > rowsF + pad { continue }
                 let na = ia < normals.count ? norm(normals[ia], V3(0, 1, 0)) : V3(0, 1, 0)
                 let nb = ib < normals.count ? norm(normals[ib], V3(0, 1, 0)) : V3(0, 1, 0)
-                let la = Shade.lum(normal: na, at: pa, cam: cam, light: lightDir)
-                let lb = Shade.lum(normal: nb, at: pb, cam: cam, light: lightDir)
+                let la = Shade.lum(normal: na, at: pa, cam: shadeCam, light: lightDir)
+                let lb = Shade.lum(normal: nb, at: pb, cam: shadeCam, light: lightDir)
                 buf.thread(sa, sb, mat: mat, oid: oid, lumA: la, lumB: lb, par: V3(sb.x - sa.x, sb.y - sa.y, 0))
             }
             return
@@ -561,9 +589,9 @@ open class ModelPlace: Habitat {
             let n0 = i0 < normals.count ? norm(normals[i0], faceN) : faceN
             let n1 = i1 < normals.count ? norm(normals[i1], faceN) : faceN
             let n2 = i2 < normals.count ? norm(normals[i2], faceN) : faceN
-            let l0 = Shade.lum(normal: n0, at: p0, cam: cam, light: lightDir)
-            let l1 = Shade.lum(normal: n1, at: p1, cam: cam, light: lightDir)
-            let l2 = Shade.lum(normal: n2, at: p2, cam: cam, light: lightDir)
+            let l0 = Shade.lum(normal: n0, at: p0, cam: shadeCam, light: lightDir)
+            let l1 = Shade.lum(normal: n1, at: p1, cam: shadeCam, light: lightDir)
+            let l2 = Shade.lum(normal: n2, at: p2, cam: shadeCam, light: lightDir)
             buf.tri(Vtx(s: s0, lum: l0, p: p0), Vtx(s: s1, lum: l1, p: p1), Vtx(s: s2, lum: l2, p: p2),
                     mat: mat, oid: oid)
         }
@@ -640,13 +668,36 @@ open class ModelPlace: Habitat {
 
     // MARK: resolving cells
 
+    /// The variant of the scenery mesh a cell was drawn from: the string between the material and the number in
+    /// its mesh name (`trunk.aspen.3` gives `aspen`). "" for the terrain and for a mesh with no variant.
+    @inline(__always) public func variant(ofOid oid: UInt16) -> String {
+        let k = Int(oid) - ModelPlace.sceneryOidBase
+        return k >= 0 && k < sceneryVariants.count ? sceneryVariants[k] : ""
+    }
+
     open func resolve(_ buf: CellBuffer, _ c: Int, _ r: Int, t: Float, lit: ShadowMap) -> Bool {
+        let i = r * buf.cols + c
+        if buf.mat[i] == Mat.empty {
+            buf.glyph[i] = 0
+            buf.color[i] = .zero
+            return false
+        }
+        return resolve(variant: variant(ofOid: buf.oid[i]), buf, c, r, t: t, lit: lit)
+    }
+
+    /// Resolves one scenery cell, told the variant of the mesh it was drawn from. A subclass overrides this to draw
+    /// a variant its own way (`trunk.aspen` white bark, `trunk.scar` a scar, ...). The variant `far` is distant
+    /// skyline: the default draws it as a dim flat silhouette with an outline, untouched by fog.
+    open func resolve(variant: String, _ buf: CellBuffer, _ c: Int, _ r: Int, t: Float, lit: ShadowMap) -> Bool {
         let i = r * buf.cols + c
         let m = buf.mat[i]
         if m == Mat.empty {
             buf.glyph[i] = 0
             buf.color[i] = .zero
             return false
+        }
+        if variant == "far" {
+            return resolveFar(buf, c, r, t: t, lit: lit)
         }
         if lineOids.contains(buf.oid[i]) {
             return resolveThread(buf, c, r, t: t, lit: lit)
@@ -656,6 +707,38 @@ open class ModelPlace: Habitat {
         case Mat.water: return resolveWater(buf, c, r, t: t, lit: lit)
         default: return resolveSurface(buf, c, r, t: t, lit: lit)
         }
+    }
+
+    /// How dim a `far` skyline silhouette is: the share of the material's base colour it keeps. Flat, and the same
+    /// at every distance, because fog does not hide the far skyline.
+    open var farDim: Float { 0.3 }
+
+    /// A `far` skyline mesh: a dim flat silhouette, with an outline of rim glyphs and no fog or haze. Its light
+    /// (and so the fog in it) is not read, so its cells are the same near or far.
+    open func resolveFar(_ buf: CellBuffer, _ c: Int, _ r: Int, t: Float, lit: ShadowMap) -> Bool {
+        let i = r * buf.cols + c
+        let m = buf.mat[i]
+        let base = baseColor(for: m)
+        let day = daylight(for: clock)
+        let dim = clamp01(farDim) * day
+        if lineOids.contains(buf.oid[i]) {
+            let dir = buf.par[i]
+            let g: UInt8 = (dir.x == 0 && dir.y == 0) ? ch("|") : strokeGlyph(dir.x, dir.y)
+            buf.glyph[i] = g
+            buf.color[i] = clampedColor(base * dim)
+            return g != 0
+        }
+        let e = buf.rim(c, r)
+        if e.edge {
+            let g = rimGlyph(e.gx, e.gy, round: rimRound(for: m))
+            buf.glyph[i] = g
+            buf.color[i] = clampedColor(base * clamp01(dim * 1.5))
+            return g != 0
+        }
+        let g = ramp(for: m).glyph(1)
+        buf.glyph[i] = g
+        buf.color[i] = clampedColor(base * dim)
+        return g != 0
     }
 
     /// Ground: sparse grain in every other column of the first frame's layout, carried with the world as the eye

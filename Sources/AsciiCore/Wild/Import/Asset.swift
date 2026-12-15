@@ -139,14 +139,24 @@ public struct ModelClip {
     public var loop: Bool
     /// metres a second for a looping gait, 0 when the clip does not walk
     public var speed: Float
+    /// seconds of cross-fade into this clip, from `extras.galley.fadeIn` (default 0.25)
+    public var fadeIn: Float
+    /// seconds of cross-fade out of this clip, from `extras.galley.fadeOut` (default 0.25)
+    public var fadeOut: Float
     public var channels: [Channel]
 
+    /// The default cross-fade, in seconds, for a clip whose extras do not give one.
+    public static let defaultFade: Float = 0.25
+
     public init(name: String, duration: Float = 0, loop: Bool = false, speed: Float = 0,
+                fadeIn: Float = ModelClip.defaultFade, fadeOut: Float = ModelClip.defaultFade,
                 channels: [Channel] = []) {
         self.name = name
         self.duration = duration
         self.loop = loop
         self.speed = speed
+        self.fadeIn = fadeIn
+        self.fadeOut = fadeOut
         self.channels = channels
     }
 }
@@ -198,13 +208,17 @@ public struct LayoutLandmark {
     public var b: V3?
     /// half the width and depth of a pool, or the reach of anything else, from the empty's scale
     public var halfExtent: V3
+    /// the radius in metres of a trunk or a perch, from `extras.galley.radius`; nil where the empty does not give one
+    public var radius: Float?
 
-    public init(kind: Landmark.Kind, index: Int = 0, at: V3 = .zero, b: V3? = nil, halfExtent: V3 = .zero) {
+    public init(kind: Landmark.Kind, index: Int = 0, at: V3 = .zero, b: V3? = nil, halfExtent: V3 = .zero,
+                radius: Float? = nil) {
         self.kind = kind
         self.index = index
         self.at = at
         self.b = b
         self.halfExtent = halfExtent
+        self.radius = radius
     }
 }
 
@@ -215,15 +229,16 @@ public struct PlaceLayout {
     /// the ground mesh
     public var terrain: ModelMesh?
     /// scenery meshes, each with its material (`Mat.ground`, `Mat.rock`, `Mat.water`, `Mat.trunk`, `Mat.foliage`,
-    /// `Mat.grass`, `Mat.prop`)
-    public var scenery: [(material: UInt8, mesh: ModelMesh)]
+    /// `Mat.grass`, `Mat.prop`) and its variant read from the mesh name `<material>.<variant>.<n>` ("" when the name
+    /// has no variant). The variant `far` is distant skyline.
+    public var scenery: [(material: UInt8, variant: String, mesh: ModelMesh)]
     public var landmarks: [LayoutLandmark]
     /// the camera the scene is framed from: position, rotation, vertical field of view in radians
     public var camera: (position: V3, rotation: simd_quatf, yfov: Float)?
     /// the direction towards the sun at midday
     public var sun: V3?
 
-    public init(key: String, terrain: ModelMesh? = nil, scenery: [(material: UInt8, mesh: ModelMesh)] = [],
+    public init(key: String, terrain: ModelMesh? = nil, scenery: [(material: UInt8, variant: String, mesh: ModelMesh)] = [],
                 landmarks: [LayoutLandmark] = [],
                 camera: (position: V3, rotation: simd_quatf, yfov: Float)? = nil, sun: V3? = nil) {
         self.key = key
