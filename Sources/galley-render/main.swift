@@ -38,6 +38,13 @@ func usage() -> Never {
       --turnaround <species>  one animal alone on the stage, simulated to T (default 6) then frozen and
                         rendered from six eyes around it, in characters and as mesh, on a 2-row sheet:
                         [--time T] [--seed N] [--hour H] [--detail PT] --out file.png
+
+    Pre-rendered Blender pass frames (tools/split_passes.py output):
+      --passes <dir>    convert the pass frames in this folder into ASCII
+      --frame <n>       with --passes: the frame number to render (default the first)
+      --frames-out <dir>  with --passes: render every frame into this folder as frame-NNNN.png
+      --pass-light <shade|diffdir>  with --passes: Shade.lum from the pass normal, or DiffDir luminance (default shade)
+                        [--cell PT] [--width PT] [--height PT] [--scale N] --out file.png
     """)
     exit(2)
 }
@@ -71,6 +78,10 @@ var mesh = false
 var depth = false
 var metrics = false
 var turnaround: String? = nil
+var passesDir: String? = nil
+var passFrame: Int? = nil
+var framesOut: String? = nil
+var passLight: PassLight? = nil
 
 var args = Array(CommandLine.arguments.dropFirst())
 var i = 0
@@ -161,9 +172,41 @@ while i < args.count {
         v2Flags.append("--metrics")
     case "--turnaround":
         turnaround = value()
+    case "--passes":
+        passesDir = value()
+    case "--frame":
+        let v = value()
+        guard let n = Int(v), n >= 0 else {
+            failUsage("--frame must be a whole number 0 or more, got '\(v)'")
+        }
+        passFrame = n
+    case "--frames-out":
+        framesOut = value()
+    case "--pass-light":
+        let v = value().lowercased()
+        guard let l = PassLight(rawValue: v) else {
+            failUsage("--pass-light must be shade or diffdir, got '\(v)'")
+        }
+        passLight = l
     default: usage()
     }
     i += 1
+}
+
+// MARK: --passes (pre-rendered Blender pass frames; independent of --scene)
+if let passes = passesDir {
+    if framesOut != nil && passFrame != nil {
+        failUsage("--frame cannot be used with --frames-out")
+    }
+    if framesOut != nil && outGiven {
+        failUsage("--frames-out cannot be used with --out")
+    }
+    let passOut = outGiven ? out : (framesOut == nil ? "passes.png" : out)
+    runPassFrames(directory: passes, frameNumber: passFrame, framesOut: framesOut, out: passOut,
+                  width: width, height: height, scale: scale, cell: cell, light: passLight ?? .shade)
+}
+if passFrame != nil || framesOut != nil || passLight != nil {
+    failUsage("--frame, --frames-out and --pass-light need --passes <dir>")
 }
 
 if shots != nil && frameCount != nil {

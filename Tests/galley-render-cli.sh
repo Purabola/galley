@@ -86,6 +86,29 @@ fi
 
 run "--frames starts at --time" 0 "$TMP/seq-time/frame-002.png" -- --scene test --time 3 --frames 3 --fps 12 --out "$TMP/seq-time"
 
+# --- pre-rendered Blender pass frames (committed fixture in Tests/Fixtures/passes) ---
+
+run "--passes" 0 "$TMP/passes.png" -- --passes Tests/Fixtures/passes --cell 10 --out "$TMP/passes.png"
+run "--passes --frame" 0 "$TMP/passes-frame.png" -- --passes Tests/Fixtures/passes --frame 1 --cell 10 --out "$TMP/passes-frame.png"
+run "--passes --pass-light diffdir" 0 "$TMP/passes-diffdir.png" -- --passes Tests/Fixtures/passes --pass-light diffdir --cell 10 --out "$TMP/passes-diffdir.png"
+
+"$BIN" --passes Tests/Fixtures/passes --frames-out "$TMP/passes-seq" --cell 10 >"$TMP/out.txt" 2>"$TMP/err.txt"
+got=$?
+if [ "$got" -ne 0 ]; then
+    bad "--passes --frames-out: exit $got (want 0)"
+elif [ ! -s "$TMP/passes-seq/frame-0001.png" ]; then
+    bad "--passes --frames-out: missing frame PNGs in $TMP/passes-seq"
+else
+    ok "--passes --frames-out"
+fi
+
+# malformed pass folders for the bad cases
+mkdir -p "$TMP/pass-bad-json" "$TMP/pass-bad-header" "$TMP/pass-bad-size" "$TMP/pass-empty"
+printf '{' > "$TMP/pass-bad-json/0001.json"
+printf '{"width":4,"height":4,"passes":{}}' > "$TMP/pass-bad-header/0001.json"
+cp Tests/Fixtures/passes/* "$TMP/pass-bad-size/"
+: > "$TMP/pass-bad-size/0001.depth.f32"
+
 run "--mesh" 0 "$TMP/mesh.png" -- --scene test --mesh --out "$TMP/mesh.png"
 run "--depth" 0 "$TMP/depth.png" -- --scene test --depth --out "$TMP/depth.png"
 run_text "--metrics fill" "fill " -- --scene test --metrics
@@ -109,6 +132,16 @@ run "bad --set drift=0.2" 2 "" -- --scene test --set drift=0.2
 run "bad --hour 25" 2 "" -- --scene test --hour 25
 run "bad --seed abc" 2 "" -- --scene test --seed abc
 run "bad --turnaround nosuch" 2 "" -- --turnaround nosuch
+run "bad --passes missing dir" 2 "" -- --passes "$TMP/pass-nosuch" --out "$TMP/x.png"
+run "bad --passes bad json" 2 "" -- --passes "$TMP/pass-bad-json" --out "$TMP/x.png"
+run "bad --passes bad header" 2 "" -- --passes "$TMP/pass-bad-header" --out "$TMP/x.png"
+run "bad --passes size mismatch" 2 "" -- --passes "$TMP/pass-bad-size" --out "$TMP/x.png"
+run "bad --passes empty dir" 2 "" -- --passes "$TMP/pass-empty" --out "$TMP/x.png"
+run "bad --passes --frame 99" 2 "" -- --passes Tests/Fixtures/passes --frame 99 --out "$TMP/x.png"
+run "bad --passes --frame abc" 2 "" -- --passes Tests/Fixtures/passes --frame abc --out "$TMP/x.png"
+run "bad --passes --pass-light bogus" 2 "" -- --passes Tests/Fixtures/passes --pass-light bogus --out "$TMP/x.png"
+run "bad --passes --frame with --frames-out" 2 "" -- --passes Tests/Fixtures/passes --frame 1 --frames-out "$TMP/pass-conflict"
+run "bad --frame without --passes" 2 "" -- --frame 1
 
 if [ "$failures" -ne 0 ]; then
     echo "$failures check(s) failed"
