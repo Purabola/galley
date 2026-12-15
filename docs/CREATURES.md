@@ -66,7 +66,7 @@ What made the first tiger read as a noisy slab, and what ASCII Reef's fish does 
   long even runs of one glyph. Never add per-cell noise to light.
 - **Few ramp steps show at once.** A fill should mostly read as two or three glyphs across a body, not a new glyph
   in every cell.
-- **Markings are big and few.** At the default Detail a mark is at least 2 to 3 cells wide where the body faces the
+- **Markings are big and few.** At the default Detail (6 pt) a mark is at least 2 to 3 cells wide where the body faces the
   eye. A tiger shows about 8 to 10 stripes on its visible flank, not 30. Each mark has a dark edge or a contrasting
   colour, like the clownfish's bars.
 - **Outlines go where the form turns away from the light** (`Shade.rim`), and always between parts.
@@ -79,7 +79,7 @@ What made the first tiger read as a noisy slab, and what ASCII Reef's fish does 
 
 One world unit is one metre. Use the real animal's size: tiger 1.9 (body, without tail), black bear 1.5, langur
 0.65, Abert's squirrel 0.28, Steller's jay 0.30, paradise flycatcher 0.20. Tails and ribbons come on top. A place
-frames its scene so that its main hero is 70 to 110 columns long at the default Detail setting. Where a small
+frames its scene so that its main hero is about 115 to 185 columns long at the default Detail (6 pt). Where a small
 animal comes out under about 10 columns, give it a larger `sizes` entry for that scene and say why in a comment.
 
 ## Places

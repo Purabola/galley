@@ -72,7 +72,7 @@ Missing clips are allowed while the asset is in progress. The engine falls back 
   - Blue: features. 255 is an eye, 170 a nose, 85 a mouth or lip line.
 
   The engine turns red into stripe marks with hard contrast, green into the pale fill, and blue into dots. Keep
-  marks bold: at the default Detail a stripe must come out at least 2 to 3 cells wide.
+  marks bold: at the default Detail (6 pt) a stripe must come out at least 2 to 3 cells wide.
 - Thin things (whiskers, ribbon tails, ear tufts) are loose edges, exported as glTF lines, with the part name of
   what they hang from plus `.thread`, for example `head.thread`.
 
