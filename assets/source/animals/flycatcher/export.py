@@ -7,12 +7,19 @@ embedded as a second baseColor image named flycatcher_rufous, listed in the mate
   ribbon material: extras.galley = {variants: {white: {color}, rufous: {color}}}
 
 (image indices into the glTF images array, as for the mask). The default texture on the material is the white morph.
+
+The Blender files are at design scale (0.20 m body); the .glb is scaled here to real size by spec.EXPORT_SCALE:
+vertex positions, node translations, the translation part of the inverse bind matrices and the translation
+channels of the clips (rotations are unchanged). Clip speeds are already in real-size metres (anim.py).
 """
 import bpy, os, sys, ast, shutil
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "../../../.."))
 sys.path.insert(0, os.path.join(ROOT, "assets/source/lib"))
 import glb_tool
+import struct
+sys.path.insert(0, HERE)
+import spec
 WORK = os.path.join(HERE, "work")
 OUT = os.path.join(ROOT, "assets/export/animals")
 KEY = "flycatcher"
@@ -59,6 +66,57 @@ bpy.ops.export_scene.gltf(
     export_frame_step=1, export_optimize_animation_size=True, export_anim_slide_to_zero=True,
     export_cameras=False, export_lights=False, export_extras=False)
 
+
+
+def scale_glb(path, k):
+    """Scale a whole skinned, animated .glb uniformly by k about the origin."""
+    doc, bn = glb_tool.read(path)
+    bn = bytearray(bn)
+    acc, bvs = doc["accessors"], doc["bufferViews"]
+    jobs = {}                                  # accessor -> "vec3" or "mat4"
+
+    def add(i, kind):
+        assert jobs.get(i, kind) == kind, "accessor shared between kinds"
+        jobs[i] = kind
+    for m in doc.get("meshes", []):
+        for p in m["primitives"]:
+            add(p["attributes"]["POSITION"], "vec3")
+    for s in doc.get("skins", []):
+        if "inverseBindMatrices" in s:
+            add(s["inverseBindMatrices"], "mat4")
+    other = set()
+    for a in doc.get("animations", []):
+        for ch in a["channels"]:
+            out = a["samplers"][ch["sampler"]]["output"]
+            if ch["target"]["path"] == "translation":
+                add(out, "vec3")
+            else:
+                other.add(out)
+    assert not (other & set(jobs)), "a translation output is shared with another channel"
+    for i, kind in jobs.items():
+        a = acc[i]; v = bvs[a["bufferView"]]
+        assert a["componentType"] == 5126 and not v.get("byteStride")
+        n = a["count"] * (3 if kind == "vec3" else 16)
+        off = v.get("byteOffset", 0) + a.get("byteOffset", 0)
+        vals = list(struct.unpack_from("<%df" % n, bn, off))
+        if kind == "vec3":
+            vals = [x * k for x in vals]
+        else:
+            for j in range(a["count"]):
+                for c in (12, 13, 14):
+                    vals[16 * j + c] *= k
+        struct.pack_into("<%df" % n, bn, off, *vals)
+        for key in ("min", "max"):
+            if key in a:
+                a[key] = [x * k for x in a[key]] if kind == "vec3" else a[key]
+    for nd in doc.get("nodes", []):
+        if "translation" in nd:
+            nd["translation"] = [x * k for x in nd["translation"]]
+        assert "matrix" not in nd
+    glb_tool.write(path, doc, bytes(bn))
+
+
+scale_glb(path, spec.EXPORT_SCALE)
 # finish: extras, the mask and the rufous plumage
 doc = glb_tool.patch(path, parts=parts, clips=clips)
 mask_png = os.path.join(OUT, KEY + "_mask.png")

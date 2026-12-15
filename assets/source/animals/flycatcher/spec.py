@@ -1,5 +1,9 @@
 """Flycatcher measurements, read off work/prep.blend (refviews.py and vertex dumps of the bill, eye and midline).
 
+DESIGN SCALE: everything in Blender (prep to anim) is built at a 0.20 m body. export.py scales the finished .glb
+by EXPORT_SCALE to the real bird: bill tip to tail base 0.11 m, ribbons 0.27 m beyond the tail feathers. All
+lengths below are design-scale metres.
+
 Blender coordinates: metres, Z up, the bird faces -Y (glTF +Z), its left side is +X. Origin on the perch line (the
 toe soles) under the middle of the 0.20 m body: bill tip y -0.10, tail base y +0.10. The tail feathers reach
 y 0.214; the two ribbons go on to 0.45 m behind the tail base.
@@ -7,7 +11,8 @@ y 0.214; the two ribbons go on to 0.45 m behind the tail base.
 import math
 
 TAIL_BASE_Y = 0.092
-RIBBON_LEN = 0.45                     # from the tail base to the ribbon tips, along the ribbon
+EXPORT_SCALE = 0.11 / 0.20           # design scale to real size (applied by export.py)
+RIBBON_LEN = 0.613                    # from the tail base to the ribbon tips, along the ribbon (0.337 m real)
 RIBBON_BONES = 6                      # tail.2 .. tail.7 carry the free ribbons
 TAIL_TIP = (0.0, 0.214, 0.108)
 

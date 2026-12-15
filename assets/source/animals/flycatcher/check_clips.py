@@ -1,7 +1,10 @@
 """Per clip: how far each leg's IK misses its target, the lowest toe while perched, the lowest point of the body
-parts (the perch line is z 0), and the worst edge stretch (posed minus rest, metres). Run on work/anim.blend:
+parts (the perch line is z 0), and the worst edge stretch (posed minus rest), in real-size millimetres. Run on work/anim.blend:
 blender -b work/anim.blend --python check_clips.py"""
-import bpy, ast, numpy as np
+import bpy, ast, os, sys, numpy as np
+sys.path.insert(0, os.path.dirname(os.path.dirname(bpy.data.filepath)))
+import spec
+K = spec.EXPORT_SCALE          # report in real-size metres, as exported
 sc = bpy.context.scene; rig = bpy.data.objects["flycatcher"]
 clips = ast.literal_eval(rig["galley_clips"])
 meshes = [o for o in sc.objects if o.type == 'MESH' and o.parent is rig and not o.name.endswith(".thread")]
@@ -27,4 +30,4 @@ for n in clips:
             if not o.name.startswith("leg"):
                 lowbody = min(lowbody, co[:, 2].min())
             if r > st: st, worst = r, f"{o.name}@{f}"
-    print(f"CHECK {n:10s} ik-miss {miss:.4f}  lowest-toe {low:.4f}  lowest-body {lowbody:.4f}  edge-growth {st * 1000:.1f}mm ({worst})")
+    print(f"CHECK {n:10s} ik-miss {miss * K * 1000:.1f}mm  lowest-toe {low * K * 1000:.1f}mm  lowest-body {lowbody * K * 1000:.1f}mm  edge-growth {st * K * 1000:.1f}mm ({worst})  (real size)")

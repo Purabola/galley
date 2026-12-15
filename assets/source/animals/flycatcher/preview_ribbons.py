@@ -1,7 +1,7 @@
 """Previews of the exported flycatcher with its ribbons visible (look only, never exported).
 
 Renders skip loose edges, so preview_animal.py shows no ribbons. This pass imports assets/export/animals/flycatcher.glb,
-gives tail.thread a thin skin (0.8 mm tubes) and renders, framed on everything including the ribbons:
+gives tail.thread a thin skin (0.45 mm tubes) and renders, framed on everything including the ribbons:
   assets/previews/flycatcher_ribbons_<front|q3|side>_<colour|grey>.png   perched (idle, first frame)
   assets/previews/flycatcher_ribbons_head_colour.png                    face close-up
   assets/previews/flycatcher_ribbons_rufous_q3_colour.png               the rufous baseColor variant
@@ -26,7 +26,7 @@ import bmesh
 _bm = bmesh.new(); _bm.from_mesh(thread.data)
 _seen = set()
 for v in thread.data.skin_vertices[0].data:
-    v.radius = (0.0008, 0.0008); v.use_root = False
+    v.radius = (0.00045, 0.00045); v.use_root = False
 for v in _bm.verts:                                    # one skin root per strand, or the skin drops strands
     if v.index in _seen:
         continue

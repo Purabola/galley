@@ -31,7 +31,7 @@ The original download is kept in `source/animals/tiger/candidates/a_vavtrudner/`
 - Credit line: This work is based on "Titmouse - Animals" (https://sketchfab.com/3d-models/titmouse-animals-6ce2b75341b94f68b9983182c63651c1)
   by Šimon Ustal (https://sketchfab.com/simonustal) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
 - Changes (scripts in `source/animals/flycatcher/`): reshaped from a great tit into a paradise flycatcher (larger
-  head and bill, slimmer body), scaled, wings decimated, bill cut into two mandibles with closed mouth surfaces, a
+  head and bill, slimmer body), scaled to real size (bill tip to tail base 0.11 m), wings decimated, bill cut into two mandibles with closed mouth surfaces, a
   crest added, new UVs and new hand-painted textures (white and rufous plumage, mask; the source texture is not used),
   new armature and clips, ribbon tail feathers added as lines.
 

@@ -4,14 +4,20 @@ Base model: "Titmouse - Animals" by Šimon Ustal (https://sketchfab.com/3d-model
 CC-BY-4.0, a great tit, kept unchanged in `source_simonustal/`. Only its geometry is used; its texture is not.
 
 Changes to the source (for the credit): reshaped into a paradise flycatcher (head and bill 1.2x larger, body 14 %
-narrower, belly pressed up, legs a little longer), scaled to a 0.20 m body, wings decimated (12,416 to 1,800
+narrower, belly pressed up, legs a little longer), scaled to real size (bill tip to tail base 0.11 m), wings decimated (12,416 to 1,800
 triangles), bill cut into upper and lower mandible with closed mouth caps, leg openings closed, a pointed crest
 added, new UVs, new hand-made colour textures (white and rufous plumage) and mask, a new rig and clips, and the
 two ribbon tail feathers added as loose-edge lines.
 
+Scale: the Blender work files are built at a design scale (0.20 m body, `spec.py` lengths). `export.py` scales the
+finished .glb by `spec.EXPORT_SCALE` (0.55) to real size: bill tip to tail base 0.11 m, ribbons 0.27 m beyond the
+tail feathers (0.34 m from the tail base). It scales vertex positions, node translations, the inverse bind
+matrices' translations and the clips' translation channels. Clip speeds are given in real-size metres in `anim.py`
+(fly 3.3 m/s, hop 0.132 m/s). `check_clips.py` reports in real-size millimetres. The engine draws side heroes at 2x.
+
 Run in order with `/Applications/Blender.app/Contents/MacOS/Blender -b --factory-startup --python <script>`:
 
-1. `prep.py`: import, weld, turn to face -Y (glTF +Z), reshape, scale (bill tip to tail base 0.20 m), origin on the
+1. `prep.py`: import, weld, turn to face -Y (glTF +Z), reshape, scale (design scale: bill tip to tail base 0.20 m), origin on the
    perch line under the middle of the body. `work/prep.blend`
 2. `build_mesh.py`: decimate the wings, cut the jaw and the part borders, close the leg holes, add the crest, new
    UVs (the face on its own island, projected from the middle of the head), paint `paint.py`'s colours and mask
@@ -20,7 +26,7 @@ Run in order with `/Applications/Blender.app/Contents/MacOS/Blender -b --factory
 3. `build_rig.py`: armature from `spec.py`, analytic skin weights, split into the parts, the ribbons
    (`tail.thread`, 2 ribbons x 4 strands). `work/rig.blend`
 4. `anim.py`: the 7 clips. `work/anim.blend`
-5. `export.py`: `assets/export/animals/flycatcher.glb` and `flycatcher_mask.png`
+5. `export.py`: `assets/export/animals/flycatcher.glb` (real size) and `flycatcher_mask.png`
 6. `../preview_animal.py -- flycatcher perch.idle:1 fly:0.1 sally:0.5`: the standard previews (no ribbons: renders
    skip loose edges)
 7. `preview_ribbons.py -- [clip:seconds ...]`: previews with the ribbons skinned as thin tubes (look only, never

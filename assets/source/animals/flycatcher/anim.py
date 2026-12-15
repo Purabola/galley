@@ -441,8 +441,8 @@ def sally(t):
 
 clip("idle", 4.0, idle, loop=True)
 clip("perch.idle", 6.0, perch_idle, loop=True)
-clip("fly", FLY_T, fly, loop=True, speed=6.0)
-clip("hop", HOP_T, hop, loop=True, speed=0.24)
+clip("fly", FLY_T, fly, loop=True, speed=round(6.0 * spec.EXPORT_SCALE, 3))        # speeds in real-size metres
+clip("hop", HOP_T, hop, loop=True, speed=round(0.24 * spec.EXPORT_SCALE, 3))
 clip("sally", SALLY_T, sally, extra={"fadeIn": 0.2, "fadeOut": 0.3})
 clip("turn.L", 0.7, turn(1))
 clip("turn.R", 0.7, turn(-1))
