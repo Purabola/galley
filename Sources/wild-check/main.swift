@@ -1275,6 +1275,10 @@ do {
     }
 }
 
+// MARK: (p) glTF import
+
+runImportChecks()
+
 if failures > 0 {
     print("\(failures) check(s) failed")
     exit(1)
