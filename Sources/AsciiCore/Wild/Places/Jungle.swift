@@ -738,7 +738,7 @@ final class Jungle: Habitat {
     /// How bright the ground stays where a shadow falls on it: 0.25 in full shadow, 1 in full light.
     @inline(__always) private static func shade(_ lit: ShadowMap, _ p: V3) -> Float {
         let shadowed: Float = 0.25
-        return shadowed + (1 - shadowed) * lit.reaches(p)
+        return min(1, shadowed + (1 - shadowed) * lit.reaches(p))
     }
 
     func resolve(_ buf: CellBuffer, _ c: Int, _ r: Int, t: Float, lit: ShadowMap) -> Bool {

@@ -619,7 +619,12 @@ open class ModelPlace: Habitat {
 
     @inline(__always) open func shade(_ lit: ShadowMap, _ p: V3) -> Float {
         let s = clamp01(shadowed)
-        return s + (1 - s) * lit.reaches(p)
+        let r = lit.reaches(p)
+        if r >= 1 { return 1 }
+        // a shadow that reaches a cell always darkens it: step down to 1/256, below the 8-bit output, so that a
+        // very faint shadow cannot round a colour up or leave it unchanged
+        let v = min(1, s + (1 - s) * r)
+        return min((v * 256).rounded(.down) / 256, 255.0 / 256)
     }
 
     /// The step of depth the ground is drawn in, for `Camera.depth`.
