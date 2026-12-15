@@ -19,16 +19,20 @@ public struct Room {
     public let ceilingAt: (Float) -> Float
     /// what there is to go to, hide in, climb on or keep away from
     public let landmarks: [Landmark]
+    /// the main hero's close spot, `lm.lookout.0`: where it fills about half the frame height and looks at the
+    /// viewer. Nil when the place has no such landmark.
+    public let lookoutHero: Landmark?
 
     public init(depth: ClosedRange<Float>, eye: V3, ground: @escaping (Float, Float) -> Float,
                 halfWidthAt: @escaping (Float) -> Float, ceilingAt: @escaping (Float) -> Float,
-                landmarks: [Landmark] = []) {
+                landmarks: [Landmark] = [], lookoutHero: Landmark? = nil) {
         self.depth = depth
         self.eye = eye
         self.ground = ground
         self.halfWidthAt = halfWidthAt
         self.ceilingAt = ceilingAt
         self.landmarks = landmarks
+        self.lookoutHero = lookoutHero
     }
 
     /// The height of the ground here. Goes through the stored closure under another name so that the method and the

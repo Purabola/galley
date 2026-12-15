@@ -53,6 +53,47 @@ private final class MissingLayoutPlace: ModelPlace {
     }
 }
 
+/// A temporary unlisted place on a parsed layout: records the variants it is asked to resolve (the scenery
+/// variant override hook), draws `aspen` cells magenta so the override shows, and records the cells of `far` meshes.
+private final class VariantProbePlace: ModelPlace {
+    static var layoutToUse: PlaceLayout? = nil
+    static var seenVariants: [String: Int] = [:]
+    static var farCells: [Int] = []
+    override class var place: Place {
+        Place(key: "model_variant_probe", title: "Variant probe",
+              about: "A synthetic layout for the variant checks.", listed: false)
+    }
+    override class func loadLayout(key: String, file: String? = nil) -> PlaceLayout {
+        layoutToUse ?? super.loadLayout(key: key, file: file)
+    }
+    override func resolve(variant: String, _ buf: CellBuffer, _ c: Int, _ r: Int, t: Float, lit: ShadowMap) -> Bool {
+        VariantProbePlace.seenVariants[variant, default: 0] += 1
+        if variant == "aspen" {
+            let i = r * buf.cols + c
+            buf.glyph[i] = ch("A")
+            buf.color[i] = V3(1, 0, 1)
+            return true
+        }
+        return super.resolve(variant: variant, buf, c, r, t: t, lit: lit)
+    }
+    override func resolveFar(_ buf: CellBuffer, _ c: Int, _ r: Int, t: Float, lit: ShadowMap) -> Bool {
+        VariantProbePlace.farCells.append(r * buf.cols + c)
+        return super.resolveFar(buf, c, r, t: t, lit: lit)
+    }
+}
+
+/// A temporary unlisted place that draws a parsed layout with the default ModelPlace resolve (no overrides).
+private final class ParsedLayoutPlace: ModelPlace {
+    static var layoutToUse: PlaceLayout? = nil
+    override class var place: Place {
+        Place(key: "model_layout_probe", title: "Layout probe",
+              about: "A parsed layout, for the real place checks.", listed: false)
+    }
+    override class func loadLayout(key: String, file: String? = nil) -> PlaceLayout {
+        layoutToUse ?? super.loadLayout(key: key, file: file)
+    }
+}
+
 func runPlaceChecks() {
     guard let layoutType = Places.all.first(where: { $0.place.key == "testlayout" }) else {
         expect(false, "model place setup", "no place with key testlayout in Places.all")
@@ -74,10 +115,11 @@ func runPlaceChecks() {
         let fixtureOK = fixture.map { FileManager.default.fileExists(atPath: $0.path) && $0.lastPathComponent == "testplace.glb" } ?? false
         let terr = layout.terrain
         let terrTris = terr.map { $0.indices.count / 3 } ?? 0
+        let variantsOK = place.sceneryVariants == layout.scenery.map { _ in "" }
         let ok = pl.key == "testlayout" && !pl.listed && layout.key == "testplace" && terr != nil
-            && terrTris == 200 && layout.scenery.count == 5 && fixtureOK
+            && terrTris == 200 && layout.scenery.count == 5 && fixtureOK && variantsOK
         expect(ok, "model place setup",
-               "key '\(pl.key)', listed \(pl.listed), layout '\(layout.key)', terrain \(terr?.name ?? "none") \(terrTris) tris, scenery \(layout.scenery.map { $0.mesh.name }), fixture found via #filePath = \(fixtureOK)")
+               "key '\(pl.key)', listed \(pl.listed), layout '\(layout.key)', terrain \(terr?.name ?? "none") \(terrTris) tris, scenery \(layout.scenery.map { $0.mesh.name }), variants \(place.sceneryVariants) = \(variantsOK), fixture found via #filePath = \(fixtureOK)")
     }
 
     // MARK: room ground matches the terrain mesh at 10 points within 2 cm
@@ -132,7 +174,9 @@ func runPlaceChecks() {
             simd_distance($0.a, V3(-1, 1.8, -1)) < 0.01 && simd_distance($0.b, V3(0, 2.1, -1.2)) < 0.01 && $0.radius > 0
         } ?? false
         let lookoutOK = lookouts.count == 1 && simd_distance(lookouts[0].at, V3(5, 3.1, -4)) < 0.01
-        let ok = starts.allSatisfy { $0 > 0 } && waterOK && trunkOK && perchOK && lookoutOK
+        // the testplace fixture has only lookout.1, so there is no lm.lookout.0 close spot
+        let heroOK = room.lookoutHero == nil && place.lookoutHero == nil
+        let ok = starts.allSatisfy { $0 > 0 } && waterOK && trunkOK && perchOK && lookoutOK && heroOK
         expect(ok, "model place landmarks",
                "starts ground/trees/air = \(starts), water \(waters.count) at \(waters.first.map { "\($0.at)" } ?? "none") across \(waters.first?.across ?? .zero) = \(waterOK), trunk \(trunks.count) \(trunk.map { "\($0.a) -> \($0.b) r \(String(format: "%.2f", $0.radius))" } ?? "none") = \(trunkOK), perch \(perches.count) = \(perchOK), lookout \(lookouts.count) = \(lookoutOK)")
     }
@@ -467,5 +511,207 @@ func runPlaceChecks() {
         expect(ok, "model place cost",
                String(format: "230x75, 6 s: render median %.3f ms, mean %.3f ms, max %.3f ms over 80 frames of CPU time (must be under 4 ms) = %@",
                       median, mean, times.last ?? 0, ok ? "true" : "false"))
+    }
+
+    // MARK: synthetic layout: variants per cell, the resolve(variant:) hook, far skyline ignores fog, landmarks
+
+    do {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("galley-place-checks-\(getpid())", isDirectory: true)
+        try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let url = tempDir.appendingPathComponent("variantlayout.glb")
+        try? makeVariantLayoutGLB().write(to: url)
+        guard let parsed = try? AssetLoader.place(url) else {
+            expect(false, "model place variants", "the synthetic layout did not load")
+            return
+        }
+
+        // The default place (no variant override) and the probe (overrides `aspen`, records variants)
+        let small = Grid(cols: 160, rows: 52, cellAspect: 2)
+        let morning = Clock(hour: 12, day: 172)
+        VariantProbePlace.layoutToUse = parsed
+        ParsedLayoutPlace.layoutToUse = parsed
+        VariantProbePlace.seenVariants = [:]
+        VariantProbePlace.farCells = []
+        let probe = WildScene(place: VariantProbePlace.self, grid: small, seed: 7)
+        probe.clock = morning
+        probe.render()
+        let plain = WildScene(place: ParsedLayoutPlace.self, grid: small, seed: 7)
+        plain.clock = morning
+        plain.render()
+        guard let mp = probe.place as? VariantProbePlace else {
+            expect(false, "model place variants", "not a VariantProbePlace")
+            return
+        }
+
+        let wantVariants = ["", "aspen", "far"]
+        let variantsOK = mp.sceneryVariants == wantVariants
+            && mp.variant(ofOid: ModelPlace.terrainOid) == ""
+            && mp.variant(ofOid: UInt16(ModelPlace.sceneryOidBase)) == ""
+            && mp.variant(ofOid: UInt16(ModelPlace.sceneryOidBase + 1)) == "aspen"
+            && mp.variant(ofOid: UInt16(ModelPlace.sceneryOidBase + 2)) == "far"
+            && mp.variant(ofOid: 0) == "" && mp.variant(ofOid: 60000) == ""
+        let seen = VariantProbePlace.seenVariants
+        let seenOK = (seen[""] ?? 0) > 0 && (seen["aspen"] ?? 0) > 0 && (seen["far"] ?? 0) > 0
+        // the probe's `aspen` override draws magenta A where the plain default draws the ordinary trunk
+        var aspenCells = 0, aspenDiffers = 0
+        for i in 0..<(small.cols * small.rows) where probe.glyphs[i] == ch("A") && probe.colors[i] == V3(1, 0, 1) {
+            aspenCells += 1
+            if plain.glyphs[i] != ch("A") || plain.colors[i] != V3(1, 0, 1) { aspenDiffers += 1 }
+        }
+        let aspenOK = aspenCells > 0 && aspenDiffers == aspenCells
+        expect(variantsOK && seenOK && aspenOK, "model place variants",
+               "scenery variants \(mp.sceneryVariants) (want \(wantVariants)) = \(variantsOK), oid -> variant: terrain '\(mp.variant(ofOid: ModelPlace.terrainOid))', +0 '\(mp.variant(ofOid: UInt16(ModelPlace.sceneryOidBase)))', +1 '\(mp.variant(ofOid: UInt16(ModelPlace.sceneryOidBase + 1)))', +2 '\(mp.variant(ofOid: UInt16(ModelPlace.sceneryOidBase + 2)))', stray oids '' = \(variantsOK); variants seen by the resolve(variant:) override: empty \(seen[""] ?? 0), aspen \(seen["aspen"] ?? 0), far \(seen["far"] ?? 0) cells = \(seenOK); override drew \(aspenCells) magenta A cells, \(aspenDiffers) differ from the default = \(aspenOK)")
+
+        // landmarks through the Room: lookoutHero, scratch from scale, trunk radius from extras, cache vs dig
+        let room = probe.room
+        let hero = room.lookoutHero
+        let heroOK = hero != nil && hero?.kind == .lookout && simd_distance(hero?.at ?? .zero, V3(0, 1.4, -3)) < 1e-3
+            && mp.lookoutHero?.at == hero?.at
+        let lookouts = room.landmarks(.lookout)
+        let lookoutsOK = lookouts.count == 2 && lookouts.contains { simd_distance($0.at, V3(0, 1.4, -3)) < 1e-3 }
+        let scratch = room.landmarks(.scratch).first
+        let scratchOK = scratch.map {
+            abs($0.across.x - 0.25) < 1e-4 && abs($0.across.y - 0.25) < 1e-4 && abs($0.high - 1.2) < 1e-4
+        } ?? false
+        let trunk = room.landmarks(.trunk).first
+        let trunkOK = trunk.map {
+            abs($0.radius - 0.37) < 1e-4 && simd_distance($0.a, V3(-2, 0, -2)) < 1e-3
+                && simd_distance($0.b, V3(-2, 2.5, -2)) < 1e-3
+        } ?? false
+        let caches = room.landmarks(.cache)
+        let digs = room.landmarks(.dig)
+        let cacheDigOK = caches.count == 1 && simd_distance(caches[0].at, V3(1, 2.5, -1)) < 1e-3
+            && digs.count == 1 && simd_distance(digs[0].at, V3(-1, 0.1, -1)) < 1e-3
+            && !digs.contains { simd_distance($0.at, caches[0].at) < 1e-3 }
+        let perch = room.landmarks(.perch).first
+        let perchOK = perch.map { abs($0.radius - 0.04) < 1e-4 } ?? false
+        expect(heroOK && lookoutsOK && scratchOK && trunkOK && cacheDigOK && perchOK, "model place variant landmarks",
+               "room.lookoutHero at \(String(describing: hero?.at)) = \(heroOK), \(lookouts.count) lookouts = \(lookoutsOK); scratch across (\(String(format: "%.2f", scratch?.across.x ?? 0)), \(String(format: "%.2f", scratch?.across.y ?? 0))) high \(String(format: "%.2f", scratch?.high ?? 0)) (scale 0.25, half height 0.6 -> high 1.2) = \(scratchOK); trunk radius \(String(format: "%.3f", trunk?.radius ?? 0)) (extras 0.37) a \(String(describing: trunk?.a)) b \(String(describing: trunk?.b)) = \(trunkOK); cache \(caches.count) at \(String(describing: caches.first?.at)), dig \(digs.count) at \(String(describing: digs.first?.at)), cache only as cache = \(cacheDigOK); perch with radius -0.5 in extras falls back to default 0.04 = \(perchOK)")
+
+        // far skyline: its cells are the same with fog heavy and fog off at a large distance
+        func renderHaze(_ haze: Float) -> (glyphs: [UInt8], colors: [V3], far: [Int]) {
+            VariantProbePlace.layoutToUse = parsed
+            VariantProbePlace.farCells = []
+            let s = WildScene(place: VariantProbePlace.self, grid: small, seed: 7)
+            s.clock = morning
+            (s.place as? VariantProbePlace)?.cam.hazeFrom = haze
+            s.render()
+            return (s.glyphs, s.colors, VariantProbePlace.farCells)
+        }
+        let clear = renderHaze(500)
+        let foggy = renderHaze(8)
+        let farSet = Set(clear.far)
+        var farSame = 0, farDrawn = 0, farOutline = 0, farFill = 0
+        var farColorOK = true
+        let base = mp.baseColor(for: Mat.rock)
+        let day = mp.daylight(for: morning)
+        let fillCol = V3(clamp01(base.x * (mp.farDim * day)), clamp01(base.y * (mp.farDim * day)), clamp01(base.z * (mp.farDim * day)))
+        let outlineCol = V3(clamp01(base.x * clamp01(mp.farDim * day * 1.5)), clamp01(base.y * clamp01(mp.farDim * day * 1.5)), clamp01(base.z * clamp01(mp.farDim * day * 1.5)))
+        let rimSet = Set("()-_/\\|".utf8)
+        for i in farSet {
+            guard i >= 0, i < clear.glyphs.count, i < foggy.glyphs.count else { continue }
+            if clear.glyphs[i] == foggy.glyphs[i] && clear.colors[i] == foggy.colors[i] { farSame += 1 }
+            let g = clear.glyphs[i]
+            if g != 0 {
+                farDrawn += 1
+                if rimSet.contains(g) {
+                    farOutline += 1
+                    if simd_distance(clear.colors[i], outlineCol) > 1e-3 { farColorOK = false }
+                } else if g == ch("#") {
+                    farFill += 1
+                    if simd_distance(clear.colors[i], fillCol) > 1e-3 { farColorOK = false }
+                } else {
+                    farColorOK = false
+                }
+            }
+        }
+        // the fog change is real: cells of the nearer meshes do change colour between the two scenes
+        var nearChanged = 0
+        for i in 0..<clear.colors.count where !farSet.contains(i) {
+            if clear.colors[i] != foggy.colors[i] { nearChanged += 1 }
+        }
+        let farOK = farSet.count > 0 && farSame == farSet.count && farDrawn == farSet.count
+            && farOutline > 0 && farFill > 0 && farColorOK && nearChanged > 0
+        expect(farOK, "model place far skyline",
+               "\(farSet.count) far cells recorded; \(farSame) identical glyph and colour with hazeFrom 500 (fog 1) vs 8 (fog 0.3) at z = -80 m = \(farSame == farSet.count); \(farDrawn) drawn: \(farOutline) outline rim glyphs, \(farFill) flat fill '#', colours equal base × farDim \(String(format: "%.2f", mp.farDim)) = \(farColorOK); \(nearChanged) nearer cells changed colour with the fog = \(nearChanged > 0)")
+    }
+
+    // MARK: the real place layouts in the repo: counts, landmarks, variants, load time, frame cost at cell 6
+
+    do {
+        let big = Grid(cols: 230, rows: 75, cellAspect: 2)
+        var lines: [String] = []
+        var allOK = true
+        for key in ["jungle", "philmont"] {
+            guard let url = ModelPlace.assetURL(key: key) else {
+                lines.append("\(key): no layout file")
+                allOK = false
+                continue
+            }
+            var times: [Double] = []
+            var parsed: PlaceLayout? = nil
+            for _ in 0..<5 {
+                let t0 = DispatchTime.now().uptimeNanoseconds
+                parsed = try? AssetLoader.place(url)
+                let t1 = DispatchTime.now().uptimeNanoseconds
+                times.append(Double(t1 - t0) / 1_000_000.0)
+            }
+            times.sort()
+            let loadMs = times[times.count / 2]
+            guard let layout = parsed else {
+                lines.append("\(key): could not load")
+                allOK = false
+                continue
+            }
+            var tris = layout.terrain.map { $0.isLines ? 0 : $0.indices.count / 3 } ?? 0
+            var lineSegs = layout.terrain.map { $0.isLines ? $0.indices.count / 2 : 0 } ?? 0
+            for e in layout.scenery {
+                if e.mesh.isLines { lineSegs += e.mesh.indices.count / 2 } else { tris += e.mesh.indices.count / 3 }
+            }
+            var kinds: [String: Int] = [:]
+            for lm in layout.landmarks {
+                let name: String
+                switch lm.kind {
+                case .start(let realm): name = "start.\(realm)"
+                case .trunk: name = "trunk"
+                case .perch: name = "perch"
+                case .water: name = "water"
+                case .dig: name = "dig"
+                case .cache: name = "cache"
+                case .scratch: name = "scratch"
+                case .lookout: name = "lookout"
+                }
+                kinds[name, default: 0] += 1
+            }
+            let kindSummary = kinds.keys.sorted().map { "\($0) \(kinds[$0] ?? 0)" }.joined(separator: ", ")
+            let variants = Array(Set(layout.scenery.map { $0.variant }.filter { !$0.isEmpty })).sorted()
+            let variantSummary = variants.isEmpty ? "none" : variants.joined(separator: ", ")
+            let rawVariantNames = layout.scenery.filter { !$0.variant.isEmpty }.map { $0.mesh.name }
+
+            ParsedLayoutPlace.layoutToUse = layout
+            let sc = WildScene(place: ParsedLayoutPlace.self, grid: big, seed: 0x5EED_0001)
+            for _ in 0..<30 { sc.advance(1.0 / 60.0) }
+            for _ in 0..<5 { sc.render() }
+            var frameTimes: [Double] = []
+            frameTimes.reserveCapacity(20)
+            for _ in 0..<20 {
+                let t0 = placeCpuNanos()
+                sc.render()
+                let t1 = placeCpuNanos()
+                frameTimes.append(Double(t1 - t0) / 1_000_000.0)
+            }
+            frameTimes.sort()
+            let med = frameTimes[frameTimes.count / 2]
+            let mean = frameTimes.reduce(0, +) / Double(frameTimes.count)
+            let fill = sc.fill().filled
+            let hero = sc.room.lookoutHero
+            let okHere = tris > 0 && tris <= 60_000 && med.isFinite && med > 0 && fill >= 0.05
+                && [Realm.ground, .trees, .air].allSatisfy { !sc.room.landmarks(.start($0)).isEmpty }
+            if !okHere { allOK = false }
+            lines.append("\(key): \(tris) tris, \(lineSegs) lines, \(layout.scenery.count) scenery meshes; load median \(String(format: "%.1f", loadMs)) ms; \(kindSummary); hero lookout \(hero != nil ? "yes" : "no"); variants found: \(variantSummary)\(rawVariantNames.isEmpty ? "" : " (" + rawVariantNames.joined(separator: ", ") + ")"); 230x75 (cell 6) render median \(String(format: "%.3f", med)) ms, mean \(String(format: "%.3f", mean)) ms, fill \(String(format: "%.1f", fill * 100))% = \(okHere)")
+        }
+        expect(allOK, "real place layouts", lines.joined(separator: " | "))
     }
 }

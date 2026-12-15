@@ -265,7 +265,7 @@ func runImportChecks() {
         let hi = terrain.positions.reduce(V3(repeating: -.greatestFiniteMagnitude)) { simd_max($0, $1) }
         let extentOK = abs((hi.x - lo.x) - 20) < 1e-3 && abs((hi.z - lo.z) - 20) < 1e-3
 
-        var byName: [String: (material: UInt8, mesh: ModelMesh)] = [:]
+        var byName: [String: (material: UInt8, variant: String, mesh: ModelMesh)] = [:]
         for entry in layout.scenery { byName[entry.mesh.name] = entry }
         let matOK = byName["rock.1"]?.material == Mat.rock && byName["rock.2"]?.material == Mat.rock
             && byName["trunk.1"]?.material == Mat.trunk && byName["water.1"]?.material == Mat.water
@@ -579,7 +579,21 @@ func runImportChecks() {
                     ["sampler": 1, "target": ["node": 1, "path": "rotation"]],
                     ["sampler": 2, "target": ["node": 1, "path": "scale"]],
                 ],
-                "extras": ["galley": ["loop": true, "speed": 1.5]],
+                "extras": ["galley": ["loop": true, "speed": 1.5, "fadeIn": 0.2, "fadeOut": 0.3]],
+            ], [
+                "name": "plain",
+                "samplers": [["input": 4, "output": 5, "interpolation": "LINEAR"]],
+                "channels": [["sampler": 0, "target": ["node": 1, "path": "translation"]]],
+            ], [
+                "name": "badfade",
+                "samplers": [["input": 4, "output": 5, "interpolation": "LINEAR"]],
+                "channels": [["sampler": 0, "target": ["node": 1, "path": "translation"]]],
+                "extras": ["galley": ["loop": false, "fadeIn": -1.0, "fadeOut": "x"]],
+            ], [
+                "name": "zerofade",
+                "samplers": [["input": 4, "output": 5, "interpolation": "LINEAR"]],
+                "channels": [["sampler": 0, "target": ["node": 1, "path": "translation"]]],
+                "extras": ["galley": ["loop": false, "fadeIn": 0.0, "fadeOut": 0.0]],
             ]],
         ]
         let tempDir = FileManager.default.temporaryDirectory
@@ -608,6 +622,13 @@ func runImportChecks() {
             }
             let clipMetaOK = clip.loop && abs(clip.speed - 1.5) < 1e-6 && abs(clip.duration - 2) < 1e-5
                 && clip.channels.count == 3
+            let fadeOK = abs(clip.fadeIn - 0.2) < 1e-6 && abs(clip.fadeOut - 0.3) < 1e-6
+                && abs((m.clips["plain"]?.fadeIn ?? -1) - 0.25) < 1e-6
+                && abs((m.clips["plain"]?.fadeOut ?? -1) - 0.25) < 1e-6
+                && abs((m.clips["badfade"]?.fadeIn ?? -1) - 0.25) < 1e-6
+                && abs((m.clips["badfade"]?.fadeOut ?? -1) - 0.25) < 1e-6
+                && (m.clips["zerofade"]?.fadeIn ?? -1) == 0 && (m.clips["zerofade"]?.fadeOut ?? -1) == 0
+                && ModelClip(name: "d").fadeIn == 0.25 && ModelClip(name: "d").fadeOut == 0.25
             func channel(_ path: ModelClip.Path) -> ModelClip.Channel? {
                 clip.channels.first { $0.path == path }
             }
@@ -622,9 +643,9 @@ func runImportChecks() {
             let cubicOK = sc?.interpolation == .linear && sc?.values == [SIMD4<Float>(1, 2, 3, 0),
                                                                          SIMD4<Float>(4, 5, 6, 0),
                                                                          SIMD4<Float>(7, 8, 9, 0)]
-            expect(posOK && weightOK && jointOK && partsOK && skelOK && clipMetaOK && linearOK && stepOK && cubicOK,
+            expect(posOK && weightOK && jointOK && partsOK && skelOK && clipMetaOK && fadeOK && linearOK && stepOK && cubicOK,
                    "glTF synthetic animation and accessors",
-                   "byteStride 16 positions \(posOK), normalized ubyte weights \(weightOK), ubyte joints and uint indices \(jointOK), parts \(partsOK), skin \(skelOK); clip test loop \(clip.loop) speed \(clip.speed) duration \(clip.duration) channels \(clip.channels.count); LINEAR \(linearOK), STEP \(stepOK), CUBICSPLINE middle values \(cubicOK)")
+                   "byteStride 16 positions \(posOK), normalized ubyte weights \(weightOK), ubyte joints and uint indices \(jointOK), parts \(partsOK), skin \(skelOK); clip test loop \(clip.loop) speed \(clip.speed) duration \(clip.duration) channels \(clip.channels.count); fadeIn/fadeOut from extras 0.2/0.3 \(String(format: "%.2f", clip.fadeIn))/\(String(format: "%.2f", clip.fadeOut)), absent -> 0.25/0.25, negative or non-number -> 0.25/0.25, zero stays 0, ModelClip default 0.25 = \(fadeOK); LINEAR \(linearOK), STEP \(stepOK), CUBICSPLINE middle values \(cubicOK)")
         } catch {
             expect(false, "glTF synthetic animation and accessors", "threw \(error)")
         }
@@ -716,6 +737,72 @@ func runImportChecks() {
 
         expect(matrixOK && nanResult.ok && indexResult.ok && modeResult.ok, "glTF synthetic place and bad data",
                "matrix node world transform baked: \(matrixOK) (\(matrixDetail)); NaN position throws = \(nanResult.ok) '\(nanResult.message.prefix(60))'; index out of range throws = \(indexResult.ok) '\(indexResult.message.prefix(60))'; mode 6 names TRIANGLE_FAN = \(modeResult.ok) '\(modeResult.message.prefix(60))'")
+    }
+
+    // MARK: synthetic layout: mesh-name variants, landmark radius, scratch scale, cache vs dig
+
+    do {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("galley-import-checks-\(getpid())", isDirectory: true)
+        try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let url = tempDir.appendingPathComponent("variantlayout.glb")
+        try? makeVariantLayoutGLB().write(to: url)
+        do {
+            let v = try AssetLoader.place(url)
+            var byName: [String: (material: UInt8, variant: String, mesh: ModelMesh)] = [:]
+            for entry in v.scenery { byName[entry.mesh.name] = entry }
+            // The glTF materials are named after other materials: only the mesh name may decide.
+            let rawMats: [String] = {
+                guard let raw = try? GLB.load(url), let arr = raw.json["materials"] as? [[String: Any]] else { return [] }
+                return arr.map { ($0["name"] as? String) ?? "" }
+            }()
+            let meshNamesOK = v.scenery.count == 3 && byName.count == 3
+                && byName["trunk.1"]?.variant == "" && byName["trunk.aspen.1"]?.variant == "aspen"
+                && byName["rock.far.1"]?.variant == "far"
+            let matsOK = byName["trunk.1"]?.material == Mat.trunk && byName["trunk.aspen.1"]?.material == Mat.trunk
+                && byName["rock.far.1"]?.material == Mat.rock
+                && byName["trunk.aspen.1"]?.mesh.material == 0 && byName["rock.far.1"]?.mesh.material == 1
+                && rawMats.first == "rock" && rawMats.count > 1 && rawMats[1] == "trunk"
+            let terrainOK = v.terrain != nil && v.camera != nil
+
+            var trunk: LayoutLandmark? = nil, perch: LayoutLandmark? = nil, scratch: LayoutLandmark? = nil
+            var cache: LayoutLandmark? = nil, dig: LayoutLandmark? = nil
+            var lookouts: [Int: LayoutLandmark] = [:]
+            var starts = 0
+            for lm in v.landmarks {
+                switch lm.kind {
+                case .trunk: trunk = lm
+                case .perch: perch = lm
+                case .scratch: scratch = lm
+                case .cache: cache = lm
+                case .dig: dig = lm
+                case .lookout: lookouts[lm.index] = lm
+                case .water: break
+                case .start: starts += 1
+                }
+            }
+            func near(_ a: V3, _ b: V3, _ tol: Float = 1e-3) -> Bool { simd_distance(a, b) <= tol }
+            let trunkOK = trunk.map {
+                $0.index == 1 && near($0.at, V3(-2, 0, -2)) && ($0.b.map { near($0, V3(-2, 2.5, -2)) } ?? false)
+                    && ($0.radius.map { abs($0 - 0.37) < 1e-4 } ?? false)
+            } ?? false
+            let perchOK = perch.map { $0.index == 2 && $0.radius == nil } ?? false
+            let scratchOK = scratch.map {
+                $0.index == 1 && near($0.at, V3(2, 0.5, -2)) && near($0.halfExtent, V3(0.25, 0.6, 0.25)) && $0.radius == nil
+            } ?? false
+            let lookOK = lookouts.count == 2 && lookouts[0].map {
+                near($0.at, V3(0, 1.4, -3)) && near($0.halfExtent, V3(0.45, 0.4, 0.35))
+            } ?? false
+            let cacheDigOK = cache.map { $0.index == 1 && near($0.at, V3(1, 2.5, -1)) } ?? false
+                && dig.map { $0.index == 1 && near($0.at, V3(-1, 0.1, -1)) && near($0.halfExtent, V3(0.5, 0.2, 0.4)) } ?? false
+            let countOK = v.landmarks.count == 10 && starts == 3 && v.key == "variantlayout"
+            expect(meshNamesOK && matsOK && terrainOK && trunkOK && perchOK && scratchOK && lookOK && cacheDigOK && countOK,
+                   "glTF layout variants and landmarks",
+                   "scenery \(v.scenery.map { "\($0.mesh.name):mat \($0.material) variant '\($0.variant)'" }) = \(meshNamesOK); glTF materials \(rawMats) ignored, trunk.aspen.1 material index \(byName["trunk.aspen.1"]?.mesh.material ?? -1), rock.far.1 \(byName["rock.far.1"]?.mesh.material ?? -1) = \(matsOK); terrain and camera = \(terrainOK); lm.trunk.1 \(String(describing: trunk?.at)) -> b \(String(describing: trunk?.b)) radius \(String(describing: trunk?.radius)) = \(trunkOK); lm.perch.2 with radius -0.5 ignored = \(perchOK); lm.scratch.1 at \(String(describing: scratch?.at)) scale \(String(describing: scratch?.halfExtent)) = \(scratchOK); lm.lookout.0 at \(String(describing: lookouts[0]?.at)) = \(lookOK); cache \(cacheDigOK), dig \(cacheDigOK) = \(cacheDigOK); \(v.landmarks.count) landmarks (10), \(starts) starts (3), key '\(v.key)' = \(countOK)")
+        } catch {
+            expect(false, "glTF layout variants and landmarks", "threw \(error)")
+        }
     }
 
     // MARK: embedded mask image named <key>_mask, and the material extra mask
@@ -823,17 +910,17 @@ private func appendU32(_ data: inout Data, _ value: UInt32) {
     withUnsafeBytes(of: &v) { data.append(contentsOf: $0) }
 }
 
-private func makeGLB(json: [String: Any], bin: [UInt8]) -> Data {
+func makeGLB(json: [String: Any], bin: [UInt8]) -> Data {
     let jsonData = (try? JSONSerialization.data(withJSONObject: json, options: [])) ?? Data()
     return makeGLB(jsonData: jsonData, bin: bin)
 }
 
-private func makeGLB(jsonArray: [Any], bin: [UInt8]) -> Data {
+func makeGLB(jsonArray: [Any], bin: [UInt8]) -> Data {
     let jsonData = (try? JSONSerialization.data(withJSONObject: jsonArray, options: [])) ?? Data()
     return makeGLB(jsonData: jsonData, bin: bin)
 }
 
-private func makeGLB(jsonData input: Data, bin: [UInt8]) -> Data {
+func makeGLB(jsonData input: Data, bin: [UInt8]) -> Data {
     var jsonData = input
     while jsonData.count % 4 != 0 { jsonData.append(0x20) }
     var binData = Data(bin)
@@ -855,7 +942,7 @@ private func makeGLB(jsonData input: Data, bin: [UInt8]) -> Data {
     return out
 }
 
-private struct BinBuilder {
+struct BinBuilder {
     var bytes: [UInt8] = []
     private var views: [[String: Any]] = []
     private var current: (index: Int, offset: Int, stride: Int?)?
@@ -887,4 +974,76 @@ private struct BinBuilder {
         views.append(view)
         current = nil
     }
+}
+
+
+// MARK: - synthetic layout with variants
+
+/// A synthetic place layout following docs/ASSETS.md: a flat 20 x 20 m terrain, a plain `trunk.1`, a variant
+/// `trunk.aspen.1`, a distant skyline `rock.far.1`, a trunk landmark with `extras.galley.radius`, a scratch whose
+/// scale gives radius and half height, `lm.lookout.0`, a cache and a dig. The glTF materials are named after other
+/// materials on purpose: the engine must read the material and the variant from the mesh name.
+func makeVariantLayoutGLB() -> Data {
+    var bin = BinBuilder()
+    var accessors: [[String: Any]] = []
+    var meshes: [[String: Any]] = []
+
+    func addMesh(_ name: String, _ positions: [(Float, Float, Float)], _ indices: [UInt16], material: Int) -> Int {
+        let posView = bin.begin()
+        for p in positions { bin.f32(p.0); bin.f32(p.1); bin.f32(p.2) }
+        bin.endView(posView)
+        let idxView = bin.begin()
+        for i in indices { bin.u16(i) }
+        bin.endView(idxView)
+        let posAcc = accessors.count
+        accessors.append(["bufferView": posView, "componentType": 5126, "count": positions.count, "type": "VEC3"])
+        accessors.append(["bufferView": idxView, "componentType": 5123, "count": indices.count, "type": "SCALAR"])
+        let mesh = meshes.count
+        meshes.append(["name": name, "primitives": [["attributes": ["POSITION": posAcc], "indices": posAcc + 1,
+                                                       "mode": 4, "material": material]]])
+        return mesh
+    }
+
+    func quad(_ x0: Float, _ x1: Float, _ y0: Float, _ y1: Float, _ z: Float) -> [(Float, Float, Float)] {
+        [(x0, y0, z), (x1, y0, z), (x1, y1, z), (x0, y1, z)]
+    }
+    let quadIdx: [UInt16] = [0, 1, 2, 0, 2, 3]
+
+    let terrain = addMesh("terrain", [(-10, 0, -10), (10, 0, -10), (10, 0, 10), (-10, 0, 10)], quadIdx, material: 2)
+    let trunk = addMesh("trunk.1", quad(-2.4, -1.6, 0, 3, -2), quadIdx, material: 2)
+    let aspen = addMesh("trunk.aspen.1", quad(1.6, 2.4, 0, 3, -2), quadIdx, material: 0)
+    let far = addMesh("rock.far.1", quad(-15, 15, 2, 10, -80), quadIdx, material: 1)
+
+    let sceneNodes = [0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    let nodes: [[String: Any]] = [
+        ["name": "camera.hero", "camera": 0, "translation": [0, 1.2, 8]],
+        ["name": "terrain", "mesh": terrain],
+        ["name": "trunk.1", "mesh": trunk],
+        ["name": "trunk.aspen.1", "mesh": aspen],
+        ["name": "rock.far.1", "mesh": far],
+        ["name": "lm.trunk.1", "translation": [-2, 0, -2], "extras": ["galley": ["radius": 0.37]], "children": [6]],
+        ["name": "b", "translation": [0, 2.5, 0]],
+        ["name": "lm.perch.2", "translation": [-1, 1.8, -1], "extras": ["galley": ["radius": -0.5]]],
+        ["name": "lm.scratch.1", "translation": [2, 0.5, -2], "scale": [0.25, 0.6, 0.25]],
+        ["name": "lm.lookout.0", "translation": [0, 1.4, -3], "scale": [0.45, 0.4, 0.35]],
+        ["name": "lm.lookout.1", "translation": [4, 3, -4]],
+        ["name": "lm.cache.1", "translation": [1, 2.5, -1], "scale": [0.17, 0.25, 0.17]],
+        ["name": "lm.dig.1", "translation": [-1, 0.1, -1], "scale": [0.5, 0.2, 0.4]],
+        ["name": "lm.start.ground", "translation": [0, 0, 0]],
+        ["name": "lm.start.trees", "translation": [0, 1.8, -1]],
+        ["name": "lm.start.air", "translation": [0, 2.2, -1]],
+    ]
+    let json: [String: Any] = [
+        "asset": ["version": "2.0"],
+        "scene": 0,
+        "scenes": [["nodes": sceneNodes]],
+        "nodes": nodes,
+        "meshes": meshes,
+        "materials": [["name": "rock"], ["name": "trunk"], ["name": "ground"]],
+        "cameras": [["type": "perspective", "perspective": ["yfov": 0.69395518, "znear": 0.1, "zfar": 500]]],
+        "accessors": accessors,
+        "bufferViews": bin.bufferViews,
+        "buffers": [["byteLength": bin.bytes.count]],
+    ]
+    return makeGLB(json: json, bin: bin.bytes)
 }
