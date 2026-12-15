@@ -65,6 +65,12 @@ public struct Pen {
         }
 
         @inline(__always) public func part(_ oid: UInt16) -> Int { Int(oid) - first }
+
+        /// Whether this object id is one of the animal's parts: its parts are one run.
+        @inline(__always) public func owns(_ oid: UInt16) -> Bool {
+            let k = Int(oid) - first
+            return k >= 0 && k <= last
+        }
     }
 }
 
@@ -94,6 +100,20 @@ public struct Patch {
 
     /// Whether the cell is on the visible rim of its part, and which way the rim runs: (gx, gy) points into the part.
     @inline(__always) public func rim() -> (edge: Bool, gx: Float, gy: Float) { buf.rim(col, row) }
+
+    /// Whether a cell beside this one is another part of the same animal (not the background and not another
+    /// animal): the rim between two parts always shows, in the light as in the dark.
+    @inline(__always) public func rimMeetsPart() -> Bool {
+        let id = buf.oid[i]
+        @inline(__always) func otherPart(_ dc: Int, _ dr: Int) -> Bool {
+            let cc = col + dc, rr = row + dr
+            guard cc >= 0, rr >= 0, cc < buf.cols, rr < buf.rows else { return false }
+            let j = rr * buf.cols + cc
+            let o = buf.oid[j]
+            return buf.mat[j] == Mat.creature && o != id && ids.owns(o)
+        }
+        return otherPart(-1, 0) || otherPart(1, 0) || otherPart(0, -1) || otherPart(0, 1)
+    }
 
     /// `par` of the cell this many columns and rows away where that is of this part too, else of this cell.
     @inline(__always) public func near(_ dc: Int, _ dr: Int) -> V3 {
