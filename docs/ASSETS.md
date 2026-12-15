@@ -65,7 +65,8 @@ Missing clips are allowed while the asset is in progress. The engine falls back 
 ### Textures
 
 - `baseColor`: the animal's real colours, sRGB, 1024 or 2048 pixels.
-- A mask texture, named `<key>_mask.png`, in the same UV layout, read as data (not sRGB):
+- A mask texture, named `<key>_mask.png`, in the same UV layout, read as data (not sRGB). Embed it in the .glb as
+  an image named `<key>_mask`, or put the PNG next to the .glb; the engine looks in that order.
   - Red: dark markings (tiger stripes, ear backs, the jay's head and crest bars).
   - Green: pale areas (white belly, cheeks, muzzle, the squirrel's belly).
   - Blue: features. 255 is an eye, 170 a nose, 85 a mouth or lip line.
