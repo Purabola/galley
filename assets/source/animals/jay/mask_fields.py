@@ -2,8 +2,8 @@
 `param` UV (see build_mesh.py), all numpy arrays. Evaluated per texel of the final mesh, so edges are crisp and each
 mark sits only on its own part.
 
-Red (dark marks): the black hood (head, crest, bill, throat, upper breast and mantle), black bars across the wings
-and the tail. Green (pale): the blue-white forehead streaks and a short pale brow over each eye. Blue: the two eyes
+Red (dark marks): only the black bars across the wings and the tail (the black hood is dark-slate base colour,
+not a mark). Green (pale): the blue-white forehead streaks and a short pale brow over each eye. Blue: the two eyes
 255, the nostril bristles on the bill base 170, the gape at the bill tip 85.
 """
 import numpy as np
@@ -73,8 +73,7 @@ def regions(P, N, part, cap, prm):
 
     # ---- red: the hood, the crest, the bill; bars on wings and tail
     red = np.zeros(n, bool)
-    red |= head | is_["crest"] | is_["jaw"]
-    red |= is_["body"] & (hood_side(P) > 0)
+    # (the hood is not a mark: it stays dark-slate base colour; red holds only the bars)
     for yc in WING_BARS:
         ycc = yc - 0.008 * (h - 0.5)                     # the bars lean forward toward the top edge
         red |= wing & ~w_in & (np.abs(Y - ycc) < WING_BAR_HW) & (s > 0.15) & (s < 0.92)

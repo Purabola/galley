@@ -40,6 +40,6 @@ Checks, run on `work/anim.blend` with `blender -b work/anim.blend --python <scri
   speed 0.3 m/s), `scold` (loop, 1.5 s: crest up, three calls with the bill open, body bob, tail and wing flicks,
   then a look round), `turn.L`, `turn.R` (one-shot hop-turns, 0.53 s, fades 0.1/0.15), `dig` (loop, 2.4 s: leaning
   down, three pecks into the ground, a look up).
-- Mask: red is the black hood (head, crest, bill, throat, upper breast, mantle) and three bars across each folded
-  wing and three across the tail; green is the pale forehead V and a pale brow over each eye; blue is the two eyes
+- Mask: red is only the three bars across each folded wing and the three across the tail (the black hood is base
+  colour, dark slate, not a mark); green is the pale forehead V and a pale brow over each eye; blue is the two eyes
   (255), the nostril bristles on top of the bill base (170) and the gape at the bill tip (85).
