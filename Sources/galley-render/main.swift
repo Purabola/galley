@@ -35,6 +35,9 @@ func usage() -> Never {
       --mesh            view the frame through the mesh debug view
       --depth           view the frame through the depth debug view
       --metrics         print fill, material counts, chars and per-species step/render cost, then exit
+      --turnaround <species>  one animal alone on the stage, simulated to T (default 6) then frozen and
+                        rendered from six eyes around it, in characters and as mesh, on a 2-row sheet:
+                        [--time T] [--seed N] [--hour H] [--detail PT] --out file.png
     """)
     exit(2)
 }
@@ -67,6 +70,7 @@ var fps: Double? = nil
 var mesh = false
 var depth = false
 var metrics = false
+var turnaround: String? = nil
 
 var args = Array(CommandLine.arguments.dropFirst())
 var i = 0
@@ -155,6 +159,8 @@ while i < args.count {
     case "--metrics":
         metrics = true
         v2Flags.append("--metrics")
+    case "--turnaround":
+        turnaround = value()
     default: usage()
     }
     i += 1
@@ -171,6 +177,18 @@ if fps != nil && frameCount == nil {
 }
 if shots != nil && !outGiven { out = "shots.png" }
 if frameCount != nil && !outGiven { out = "frames" }
+if turnaround != nil && !outGiven { out = "turnaround.png" }
+if turnaround != nil && (shots != nil || frameCount != nil) {
+    failUsage("--turnaround cannot be used with --shots or --frames")
+}
+
+// MARK: --turnaround (works on the stage place, whatever --scene says)
+if let species = turnaround {
+    let t = timeGiven ? time : 6
+    let status = runTurnaround(species: species, time: t, seed: seed, hour: hour, cell: cell, scale: scale,
+                               options: options, out: out)
+    exit(status)
+}
 
 guard let sceneType = PlateCatalog.named(sceneID) else {
     FileHandle.standardError.write("unknown scene: \(sceneID)\n".data(using: .utf8)!)

@@ -6,6 +6,7 @@ import CoreGraphics
 import CoreText
 import ImageIO
 import UniformTypeIdentifiers
+import simd
 import AsciiCore
 
 // Helpers for the V2 artist tools in galley-render: option parsing, driving a WildPlate over time,
@@ -236,6 +237,191 @@ func debugCanvas(_ scene: WildScene, view: DebugView, cols: Int, rows: Int, cell
         }
     }
     return canvas
+}
+
+// MARK: - turnaround sheet
+
+/// A canvas holding the last render of a scene: its glyphs, colours and ink, as the saver draws them.
+func sceneCanvas(_ scene: WildScene, cols: Int, rows: Int, cellAspect: Double, ramp: GlyphRamp = .ascii) -> GlyphCanvas {
+    var canvas = GlyphCanvas(cols: cols, rows: rows, cellAspect: cellAspect, ramp: ramp.characters)
+    let sc = min(cols, scene.cols), sr = min(rows, scene.rows)
+    for y in 0..<sr {
+        for x in 0..<sc {
+            let i = y * scene.cols + x
+            guard i < scene.glyphs.count else { continue }
+            let g = scene.glyphs[i]
+            guard g >= 32 && g <= 126 else { continue }
+            let c = scene.colors[i]
+            canvas.put(x: x, y: y, glyph: g - 31, ink: Ink(r: c.x, g: c.y, b: c.z),
+                       density: i < scene.ink.count ? scene.ink[i] : 1)
+        }
+    }
+    return canvas
+}
+
+/// One eye `4 × radius` from the centre, from `dir`, looking at it, `fill` of the picture's height across the
+/// bounding ball (its diameter `2 × radius` next to `rows × d / focal`), no haze.
+func turnaroundEye(_ dir: V3, at centre: V3, radius: Float, cols: Int, rows: Int, aspect: Float, fill: Float) -> Camera {
+    var c = Camera()
+    let r = max(radius, 0.01)
+    let d = 4 * r
+    let dirN = norm(dir, V3(1, 0, 0))
+    c.pos = centre + dirN * d
+    c.fwd = -dirN
+    c.right = norm(simd_cross(c.fwd, V3(0, 1, 0)), V3(1, 0, 0))
+    c.up = simd_cross(c.right, c.fwd)
+    c.aspect = aspect
+    c.focal = fill * Float(rows) * d / (2 * r)
+    c.cx = Float(cols) / 2
+    c.cy = Float(rows) / 2
+    c.hazeFrom = 1e9
+    return c
+}
+
+/// `--turnaround <species>`: the species alone on the stage, simulated to `time` and frozen, then watched from six
+/// eyes around it: the top row in characters as the saver draws them, the bottom row the same views through
+/// `debugCells(.mesh)`. Returns the exit status.
+func runTurnaround(species key: String, time rawTime: Double, seed: UInt64, hour: Float?, cell: Double, scale: Double,
+                   options base: SceneOptions, out: String) -> Int32 {
+    guard let type = Creatures.all.first(where: { $0.species.key == key }) else {
+        failUsage("unknown species '\(key)' (species: \(speciesKeys()))")
+    }
+    let ramp = GlyphRamp.ascii
+    let atlas = GlyphAtlas(ramp: ramp, pointSize: cell, scale: scale)
+    let renderer = StillRenderer(atlas: atlas, ramp: ramp)
+    let tileW = max(1, Int((504.0 * scale).rounded()))
+    let tileH = max(1, Int((328.0 * scale).rounded()))
+    let layout = renderer.layout(width: tileW, height: tileH)
+    let cellAspect = Double(atlas.cellW) / Double(atlas.cellH)
+
+    var opts = base
+    for kind in Creatures.all {
+        let k = kind.species.key
+        var so = opts.species[k] ?? SpeciesOptions()
+        so.on = (k == key)
+        if k == key { so.count = 1 }
+        opts.species[k] = so
+    }
+
+    guard let stageInfo = PlateCatalog.named("stage"), var plate = stageInfo.make(seed) as? WildPlateProtocol else {
+        failUsage("the stage place is missing")
+    }
+    plate.clockOverride = hour.map { Clock(hour: $0, day: 172) } ?? Clock()
+    plate.apply(options: opts)
+
+    let t = rawTime.isFinite ? max(rawTime, 0) : 0
+    var scratch = GlyphCanvas(cols: layout.cols, rows: layout.rows, cellAspect: cellAspect, ramp: ramp.characters)
+    plate.draw(time: t, canvas: &scratch)
+    let scene = plate.scene
+
+    // The bounding ball is measured once and the scene is frozen from there: all six eyes see the same instant.
+    guard let ball = scene.bounds(of: key) else {
+        failUsage("species '\(key)' is not on the stage")
+    }
+    let f = norm(V3(ball.facing.x, 0, ball.facing.z), V3(1, 0, 0))
+    let left = norm(simd_cross(V3(0, 1, 0), f), V3(0, 0, -1))
+    let elev: Float = 30 * .pi / 180
+    let flat = norm(f + left, f)
+    let fromAbove = norm(flat * cos(elev) + V3(0, 1, 0) * sin(elev), flat)
+    let views: [(name: String, dir: V3)] = [
+        ("front", f),
+        ("front-left three-quarter", norm(f + left, f)),
+        ("left side", left),
+        ("back-left three-quarter", norm(-f + left, left)),
+        ("back", -f),
+        ("front three-quarter from above (30°)", fromAbove),
+    ]
+
+    var tiles: [(image: CGImage, label: String)] = []
+    var meshTiles: [(image: CGImage, label: String)] = []
+    for v in views {
+        let cam = turnaroundEye(v.dir, at: ball.centre, radius: ball.radius, cols: layout.cols, rows: layout.rows,
+                                aspect: scene.grid.cellAspect, fill: 0.8)
+        scene.render(eye: cam)
+        let chars = sceneCanvas(scene, cols: layout.cols, rows: layout.rows, cellAspect: cellAspect)
+        let frozenChars = FrozenPlate(plate: plate, canvas: chars)
+        guard let image = renderer.image(plate: frozenChars, width: tileW, height: tileH, time: 0) else {
+            FileHandle.standardError.write("render failed: turnaround view \(v.name)\n".data(using: .utf8)!)
+            return 1
+        }
+        tiles.append((image, v.name))
+
+        let meshCanvas = debugCanvas(scene, view: .mesh, cols: layout.cols, rows: layout.rows, cellAspect: cellAspect)
+        let frozenMesh = FrozenPlate(plate: plate, canvas: meshCanvas)
+        guard let meshImage = renderer.image(plate: frozenMesh, width: tileW, height: tileH, time: 0) else {
+            FileHandle.standardError.write("render failed: turnaround mesh view \(v.name)\n".data(using: .utf8)!)
+            return 1
+        }
+        meshTiles.append((meshImage, v.name))
+    }
+
+    let title = "\(type.species.title) (\(key)) · time \(grFormat(Float(t))) s · seed \(seed)"
+    guard let sheet = makeTurnaroundSheet(title: title, tiles: tiles + meshTiles, columns: views.count) else {
+        FileHandle.standardError.write("turnaround sheet failed\n".data(using: .utf8)!)
+        return 1
+    }
+    let url = URL(fileURLWithPath: out)
+    do {
+        try ensureParentDirectory(url)
+        try writePNGImage(sheet, to: url)
+    } catch {
+        FileHandle.standardError.write("render failed: \(error)\n".data(using: .utf8)!)
+        return 1
+    }
+    print("\(key) · turnaround · \(views.count) views × 2 rows · \(layout.cols)×\(layout.rows) cells each · tile \(tileW)×\(tileH) px · sheet \(sheet.width)×\(sheet.height) px")
+    print(url.path)
+    return 0
+}
+
+/// The turnaround sheet: a title across the top, then rows of tiles with the view name under each.
+func makeTurnaroundSheet(title: String, tiles: [(image: CGImage, label: String)], columns: Int = 6) -> CGImage? {
+    guard !tiles.isEmpty, columns > 0 else { return nil }
+    let tileW = tiles.map { $0.image.width }.max() ?? 1
+    let tileH = tiles.map { $0.image.height }.max() ?? 1
+    let pad = max(8, tileH / 41)
+    let titleSize = max(CGFloat(14), CGFloat(tileH) / 18)
+    let labelSize = max(CGFloat(11), CGFloat(tileH) / 26)
+    let titleFont = NSFont.monospacedSystemFont(ofSize: titleSize, weight: .semibold)
+    let labelFont = NSFont.monospacedSystemFont(ofSize: labelSize, weight: .regular)
+    let titleH = Int((titleSize * 2.0).rounded())
+    let labelH = Int((labelSize * 1.9).rounded())
+    let rows = (tiles.count + columns - 1) / columns
+    let totalW = pad + columns * (tileW + pad)
+    let totalH = pad + titleH + rows * (tileH + labelH + pad)
+    guard let ctx = CGContext(
+        data: nil, width: totalW, height: totalH, bitsPerComponent: 8, bytesPerRow: totalW * 4,
+        space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    ) else { return nil }
+    ctx.setFillColor(red: 0.05, green: 0.05, blue: 0.06, alpha: 1)
+    ctx.fill(CGRect(x: 0, y: 0, width: totalW, height: totalH))
+    ctx.interpolationQuality = .none
+    ctx.textMatrix = .identity
+
+    func text(_ string: String, font: NSFont, color: NSColor, centerX: CGFloat, bottom: CGFloat, height: CGFloat) {
+        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: string, attributes: attrs))
+        let width = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+        let baseline = bottom + (height - (font.ascender - font.descender)) / 2 - font.descender
+        var x = centerX - width / 2
+        if x < CGFloat(pad) / 2 { x = CGFloat(pad) / 2 }
+        ctx.textPosition = CGPoint(x: x, y: baseline)
+        CTLineDraw(line, ctx)
+    }
+
+    let titleBottom = CGFloat(totalH - pad - titleH)
+    text(title, font: titleFont, color: NSColor(white: 0.95, alpha: 1), centerX: CGFloat(totalW) / 2,
+         bottom: titleBottom, height: CGFloat(titleH))
+    for (i, tile) in tiles.enumerated() {
+        let col = i % columns
+        let row = i / columns
+        let x = pad + col * (tileW + pad)
+        let top = totalH - pad - titleH - row * (tileH + labelH + pad)
+        ctx.draw(tile.image, in: CGRect(x: x, y: top - tileH, width: tileW, height: tileH))
+        text(tile.label, font: labelFont, color: NSColor(white: 0.82, alpha: 1),
+             centerX: CGFloat(x) + CGFloat(tileW) / 2, bottom: CGFloat(top - tileH - labelH), height: CGFloat(labelH))
+    }
+    return ctx.makeImage()
 }
 
 // MARK: - output
