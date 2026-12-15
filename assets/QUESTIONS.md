@@ -5,7 +5,14 @@ owner decides.
 
 ## Open
 
-None.
+24. **A mark on a black area.** The jay's whole hood (head, crest, throat) is red in the mask, as the contract lists
+    "the jay's head and crest". With the default ModelLook a mark draws as base x 0.28, so a black hood becomes
+    near-black marks on the black canvas. The hood base colour was lifted to (34, 36, 46). Should red hold only the
+    wing and tail bars, with the hood left as dark base colour, or will the jay get its own mark colour?
+25. **Bill dots.** The jay's nose dot is at the nostril bristles on top of the bill base, the mouth dot at the gape
+    near the bill tip. Fine?
+26. **Loops for birds.** The jay's `scold` and `dig` are loops, and `hop` loops with speed 0.3 m/s. One-shots for any
+    of these instead?
 
 ## Done
 

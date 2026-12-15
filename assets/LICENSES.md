@@ -48,6 +48,18 @@ The original download is kept in `source/animals/tiger/candidates/a_vavtrudner/`
   parts; colour baked from the source texture and recoloured from black to cinnamon with a tan muzzle and darker paws;
   normal, roughness and specular maps dropped; new armature, weights and 16 clips; new mask texture.
 
+## Steller's jay (`export/animals/jay.glb`, `export/animals/jay_mask.png`)
+
+- Source: "Blue- Jay" by hendrikReyneke, https://sketchfab.com/3d-models/blue-jay-6233ad12a9be46e496e27233b9b3b7de
+- Author: hendrikReyneke (https://sketchfab.com/hendrikReyneke)
+- License: CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
+- Credit line: This work is based on "Blue- Jay" (https://sketchfab.com/3d-models/blue-jay-6233ad12a9be46e496e27233b9b3b7de)
+  by hendrikReyneke (https://sketchfab.com/hendrikReyneke) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
+- Changes (scripts in `source/animals/jay/`): head turned straight and the model made symmetric, head and bill
+  enlarged 16%, torso narrowed; wing flaps, tail plate and mouth lining removed; body remeshed and decimated; a tall
+  crest, folding wings, a tail and a lower mandible with closed mouth surfaces added; scaled to 0.30 m; new armature
+  and clips; texture fully replaced by new flat colours (Steller's blue, charcoal hood, bars, pale forehead streaks).
+
 ## Hanuman langur, Abert's squirrel, Jungle and Philmont layouts
 
 `export/animals/langur.glb`, `export/animals/squirrel.glb`, `export/places/jungle.glb` and
