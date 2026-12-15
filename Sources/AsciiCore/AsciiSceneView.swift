@@ -49,12 +49,19 @@ public final class AsciiSceneView: MTKView, MTKViewDelegate {
         autoResizeDrawable = true
         wantsLayer = true
         layer?.isOpaque = true
+        applyOptions()
         rebuildRenderer()
     }
 
+    /// Hands the plate its per-scene options from the latest settings. Called
+    /// whenever the plate is made or the settings reload; the plate is never
+    /// rebuilt for an options change.
+    private func applyOptions() {
+        let id = type(of: plate).id
+        plate.apply(options: settings.wild[id] ?? SceneOptions())
+    }
+
     public func apply(settings: LiveSettings) {
-        let needsRebuild = settings.rampName != builtRamp
-            || settings.cellPoints != builtCellPoints
         if settings.sceneID != self.settings.sceneID {
             if let info = PlateCatalog.named(settings.sceneID) {
                 plate = info.make(0x5EED_0001)
@@ -62,6 +69,10 @@ public final class AsciiSceneView: MTKView, MTKViewDelegate {
             }
         }
         self.settings = settings
+        applyOptions()
+        let ramp = plate.glyphRamp
+        let needsRebuild = ramp.name != builtRamp
+            || settings.cellPoints != builtCellPoints
         if needsRebuild {
             rebuildRenderer()
         }
@@ -73,10 +84,10 @@ public final class AsciiSceneView: MTKView, MTKViewDelegate {
 
     private func rebuildRenderer() {
         guard let windowDevice = MTLCreateSystemDefaultDevice() else { return }
-        let ramp = GlyphRamp.named(settings.rampName) ?? .engraving
+        let ramp = plate.glyphRamp
         let scale = currentScale
         if renderer != nil,
-           builtRamp == settings.rampName,
+           builtRamp == ramp.name,
            abs(builtCellPoints - settings.cellPoints) < 0.001,
            abs(builtScale - scale) < 0.001 {
             return
@@ -89,7 +100,7 @@ public final class AsciiSceneView: MTKView, MTKViewDelegate {
         )
         builtScale = scale
         builtCellPoints = settings.cellPoints
-        builtRamp = settings.rampName
+        builtRamp = ramp.name
     }
 
     public override func viewDidMoveToWindow() {
@@ -138,7 +149,7 @@ public final class AsciiSceneView: MTKView, MTKViewDelegate {
 
     /// Render a still of the current scene at a given pixel size.
     public func snapshot(width: Int, height: Int, time: TimeInterval? = nil) -> CGImage? {
-        let ramp = GlyphRamp.named(settings.rampName) ?? .engraving
+        let ramp = plate.glyphRamp
         let scale = currentScale
         let still = StillRenderer(
             atlas: GlyphAtlas(ramp: ramp, pointSize: settings.cellPoints, scale: scale),

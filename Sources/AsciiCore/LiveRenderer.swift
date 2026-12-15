@@ -6,6 +6,8 @@ import AppKit
 
 public struct LiveSettings: Codable, Equatable {
     public var sceneID: String
+    /// Kept in the settings file for compatibility, but ignored: every plate
+    /// supplies its own `glyphRamp` (V1 plates use the engraving ramp).
     public var rampName: String
     public var cellPoints: Double
     public var glow: Double
@@ -71,8 +73,6 @@ public struct LiveSettings: Codable, Equatable {
             var s = try? JSONDecoder().decode(LiveSettings.self, from: data)
         else { return LiveSettings() }
         s.cellPoints = min(max(s.cellPoints, cellRange.lowerBound), cellRange.upperBound)
-        // The scenes are drawn for the Engraving set; other sets drop glyphs.
-        s.rampName = GlyphRamp.engraving.name
         return s
     }
 
