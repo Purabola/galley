@@ -70,6 +70,7 @@ run "--set <species>.size" 0 "$TMP/set-size.png" -- --scene test --set probe.siz
 run "--set <species>.spread" 0 "$TMP/set-spread.png" -- --scene test --set probe.spread=0.25 --out "$TMP/set-spread.png"
 run "--set <species>.<knob>" 0 "$TMP/set-knob.png" -- --scene test --set probe.speed=0.5 --out "$TMP/set-knob.png"
 run "--only" 0 "$TMP/only.png" -- --scene test --only probe --out "$TMP/only.png"
+run "--turnaround" 0 "$TMP/turnaround.png" -- --turnaround probe --time 2 --out "$TMP/turnaround.png"
 
 run "--shots" 0 "$TMP/shots.png" -- --scene test --shots 1,2,4 --out "$TMP/shots.png"
 
@@ -107,6 +108,7 @@ run "bad --set probe.bogus=1" 2 "" -- --scene test --set probe.bogus=1
 run "bad --set drift=0.2" 2 "" -- --scene test --set drift=0.2
 run "bad --hour 25" 2 "" -- --scene test --hour 25
 run "bad --seed abc" 2 "" -- --scene test --seed abc
+run "bad --turnaround nosuch" 2 "" -- --turnaround nosuch
 
 if [ "$failures" -ne 0 ]; then
     echo "$failures check(s) failed"

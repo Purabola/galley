@@ -361,11 +361,15 @@ public final class WildScene {
 
     // MARK: drawing
 
-    /// Draws the place and every active animal, resolves each cell and packs the frame.
-    public func render() {
+    /// Draws the place and every active animal, resolves each cell and packs the frame. `eye`: this frame as that eye
+    /// sees it, in place of the place's own, as a turnaround looks around one animal; the place keeps its own eye.
+    public func render(eye: Camera? = nil) {
         cast()
         place.setClock(clock)
         place.look(time)
+        let own = place.cam
+        if let eye = eye { place.cam = eye }
+        defer { place.cam = own }
         let seen = guests.isEmpty ? nil : makeWorld()
         buf.clear()
         place.draw(buf, t: time, cast: { into, cam in
@@ -651,6 +655,58 @@ public final class WildScene {
             }
         }
         return out
+    }
+
+    /// The middle of all the first active animal of a species draws now, the radius of a ball that holds all of it,
+    /// and the way it faces: the animal draws once more from far off with a pen that logs its marks, and each mark's
+    /// points are taken back to where they are in the world. Nil when the species has no active animal.
+    public func bounds(of key: String) -> (centre: V3, radius: Float, facing: V3)? {
+        cast()
+        guard let troupe = troupes.first(where: { $0.species.key == key }),
+              let animal = troupe.active.first,
+              !troupe.oids.isEmpty else { return nil }
+        let ids = Pen.Ids(troupe.oids[0])
+        let world = makeWorld()
+        let size = animal.size.isFinite && animal.size > 0 ? animal.size : 0.01
+        let guess = 5 * size
+        let d = 4 * guess
+        var cam = Camera()
+        cam.pos = animal.pos + V3(1, 0, 0) * d
+        cam.fwd = V3(-1, 0, 0)
+        cam.right = norm(simd_cross(cam.fwd, V3(0, 1, 0)), V3(1, 0, 0))
+        cam.up = simd_cross(cam.right, cam.fwd)
+        cam.aspect = 1
+        cam.focal = 500 * d / (1.12 * guess)
+        cam.cx = 500
+        cam.cy = 500
+        cam.hazeFrom = 1e9
+        let log = Pen.Log()
+        animal.draw(Pen(CellBuffer(depths: 1, rows: 1), cam, ids: ids, log: log), world: world)
+        var points: [V3] = []
+        func back(_ s: V3) {
+            guard s.x.isFinite, s.y.isFinite, s.z.isFinite, s.z > 0.06 else { return }
+            let k = cam.focal / s.z
+            points.append(cam.pos + cam.fwd * s.z + cam.right * ((s.x - cam.cx) / k) + cam.up * ((cam.cy - s.y) / k))
+        }
+        for m in log.marks {
+            switch m {
+            case let .surface(a, b, c, _):
+                back(a.s); back(b.s); back(c.s)
+            case let .thread(a, b, _, _, _, _):
+                back(a); back(b)
+            case let .dot(p, _, _, _):
+                back(p)
+            }
+        }
+        guard var lo = points.first else { return (animal.pos, guess, animal.facing) }
+        var hi = lo
+        for p in points {
+            lo = V3(min(lo.x, p.x), min(lo.y, p.y), min(lo.z, p.z))
+            hi = V3(max(hi.x, p.x), max(hi.y, p.y), max(hi.z, p.z))
+        }
+        let centre = (lo + hi) * 0.5
+        let radius = max(points.map { simd_length($0 - centre) }.max() ?? 0, 0.01)
+        return (centre, radius, animal.facing)
     }
 
     private static let greyRamp: [UInt8] = Array(".:-=+*#%@".utf8)
