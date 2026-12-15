@@ -76,6 +76,18 @@ defaults 0.25 each). Missing clips are allowed while the asset is in progress. T
   marks bold: at the default Detail (6 pt) a stripe must come out at least 2 to 3 cells wide.
 - Thin things (whiskers, ribbon tails, ear tufts) are loose edges, exported as glTF lines, with the part name of
   what they hang from plus `.thread`, for example `head.thread`. A flat material colour is fine for them.
+- Threads may be skinned (JOINTS/WEIGHTS on line primitives); the engine skins them like triangles.
+- Colour variants (a plumage or coat knob): the material's extras carry `galley.variant` (the default name) and
+  `galley.variants` = `{"<name>": {"baseColor": <image index>}}`; a thread material may carry
+  `galley.variants.<name>.color`. The engine offers the names as the species' choice knob. No
+  `KHR_materials_variants`.
+- Props an animal holds (the squirrel's pine cone) are meshes named `prop.<name>`, skinned to the bone that holds
+  them. The engine hides them unless the behaviour shows them; small debris such as falling scales is drawn by the
+  engine.
+- Clips on a trunk (`climb`) are made in the body's own frame with the trunk as the ground plane; the engine pitches
+  the animal onto the trunk.
+- A one-shot clip may carry `speed` for the ground speed while it plays (a leap). A one-shot that ends in a held pose
+  is fine: the engine holds the last frame until it plays the next clip.
 - Scale: model at real size in metres. The engine uses the file's metres as they are and scales only when the user
   changes the size option.
 
