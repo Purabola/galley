@@ -1,0 +1,15 @@
+CHECK idle       ik-miss   0.0mm FR@10    lowest-toe    3.0mm  lowest-skin    0.0mm leg.BR@0   edge-growth   2.1mm (body@28)  first-last   0.0mm  {'loop': True}
+CHECK walk       ik-miss   3.5mm FL@0     lowest-toe   -2.9mm  lowest-skin   -4.0mm leg.BL@8   edge-growth  10.2mm (body@2)  first-last   0.0mm  {'loop': True, 'speed': 0.7}
+CHECK turn.L     ik-miss   7.0mm FL@12    lowest-toe    3.0mm  lowest-skin   -0.2mm leg.BR@8   edge-growth   9.1mm (tail@12)  first-last   0.0mm  {'loop': False}
+CHECK turn.R     ik-miss   6.7mm FL@12    lowest-toe    3.0mm  lowest-skin   -0.3mm leg.BL@12  edge-growth   9.1mm (tail@12)  first-last   0.0mm  {'loop': False}
+CHECK sit        ik-miss   0.0mm FL@18    lowest-toe    3.0mm  lowest-skin   -0.2mm tail@18    edge-growth   8.6mm (leg.FR@18)  first-last 216.4mm  {'loop': False}
+CHECK sit.idle   ik-miss   3.5mm FR@22    lowest-toe    9.7mm  lowest-skin   -0.2mm tail@6     edge-growth   9.2mm (leg.FR@12)  first-last   0.0mm  {'loop': True}
+CHECK stand      ik-miss   0.0mm FL@0     lowest-toe    3.0mm  lowest-skin   -0.2mm tail@0     edge-growth   8.6mm (leg.FR@0)  first-last 216.4mm  {'loop': False}
+CHECK lie        ik-miss   0.0mm BR@12    lowest-toe    3.0mm  lowest-skin   -8.3mm leg.FL@27  edge-growth  11.1mm (tail@27)  first-last 294.2mm  {'loop': False}
+CHECK lie.idle   ik-miss   0.0mm BR@0     lowest-toe    3.0mm  lowest-skin   -9.8mm leg.FL@40  edge-growth  11.2mm (tail@66)  first-last   0.0mm  {'loop': True}
+CHECK rise       ik-miss   0.0mm BR@10    lowest-toe    3.0mm  lowest-skin   -8.3mm leg.FL@0   edge-growth  11.1mm (tail@0)  first-last 294.2mm  {'loop': False}
+CHECK climb      ik-miss   0.0mm BR@8     lowest-toe   -0.9mm  lowest-skin   -6.5mm leg.FR@2   edge-growth  11.8mm (tail@2)  first-last   0.0mm  {'loop': True, 'speed': 0.6}
+CHECK perch.idle ik-miss   0.0mm FR@160   lowest-toe    4.0mm  lowest-skin   -2.5mm leg.BL@0   edge-growth   3.4mm (tail@138)  first-last   0.0mm  {'loop': True}
+CHECK leap       ik-miss   1.7mm FL@10    lowest-toe    3.0mm  lowest-skin   -4.4mm leg.FR@6   edge-growth  11.1mm (tail@10)  first-last   0.0mm  {'loop': False, 'speed': 1.8}
+CHECK groom      ik-miss   0.0mm FL@82    lowest-toe    3.0mm  lowest-skin   -0.2mm tail@48    edge-growth  11.0mm (body@74)  first-last   4.2mm  {'loop': False}
+CHECK alarm      ik-miss   3.6mm FR@6     lowest-toe    3.0mm  lowest-skin    0.0mm leg.BR@0   edge-growth   4.2mm (tail@74)  first-last  45.7mm  {'loop': False}
