@@ -6,23 +6,23 @@ import simd
 
 /// Where an animal may be on land, asked for a body of a given radius, whatever the place is: the ground, the
 /// branches and the air above them.
-struct Room {
+public struct Room {
     /// the depths (z) the eye can see walkers at; the eye looks towards lower z
-    let depth: ClosedRange<Float>
+    public let depth: ClosedRange<Float>
     /// where the eye is, at rest
-    let eye: V3
+    public let eye: V3
     /// the height of the ground here
-    let ground: (Float, Float) -> Float
+    public let ground: (Float, Float) -> Float
     /// how far to either side the room goes at this depth
-    let halfWidthAt: (Float) -> Float
+    public let halfWidthAt: (Float) -> Float
     /// the highest a point may be at this depth
-    let ceilingAt: (Float) -> Float
+    public let ceilingAt: (Float) -> Float
     /// what there is to go to, hide in, climb on or keep away from
-    let landmarks: [Landmark]
+    public let landmarks: [Landmark]
 
-    init(depth: ClosedRange<Float>, eye: V3, ground: @escaping (Float, Float) -> Float,
-         halfWidthAt: @escaping (Float) -> Float, ceilingAt: @escaping (Float) -> Float,
-         landmarks: [Landmark] = []) {
+    public init(depth: ClosedRange<Float>, eye: V3, ground: @escaping (Float, Float) -> Float,
+                halfWidthAt: @escaping (Float) -> Float, ceilingAt: @escaping (Float) -> Float,
+                landmarks: [Landmark] = []) {
         self.depth = depth
         self.eye = eye
         self.ground = ground
@@ -39,19 +39,19 @@ struct Room {
     }
 
     /// The height of the ground here.
-    func ground(_ x: Float, _ z: Float) -> Float { groundHere(x, z) }
+    public func ground(_ x: Float, _ z: Float) -> Float { groundHere(x, z) }
 
     /// How far to either side the room goes at this depth.
-    func halfWidth(_ z: Float) -> Float { halfWidthAt(z) }
+    public func halfWidth(_ z: Float) -> Float { halfWidthAt(z) }
 
     /// The highest a point may be at this depth.
-    func ceiling(_ z: Float) -> Float { ceilingAt(z) }
+    public func ceiling(_ z: Float) -> Float { ceilingAt(z) }
 
     /// The landmarks of a kind.
-    func landmarks(_ kind: Landmark.Kind) -> [Landmark] { self.landmarks.filter { $0.kind == kind } }
+    public func landmarks(_ kind: Landmark.Kind) -> [Landmark] { self.landmarks.filter { $0.kind == kind } }
 
     /// The nearest point to `p` where a ball of this radius is wholly in view and on or above the ground.
-    func fit(_ p: V3, radius: Float) -> V3 {
+    public func fit(_ p: V3, radius: Float) -> V3 {
         let radius = Room.measure(radius)
         let zLo = depth.lowerBound + radius, zHi = depth.upperBound - radius
         let z = zLo <= zHi ? clampf(p.z, zLo, zHi) : (depth.lowerBound + depth.upperBound) / 2
@@ -63,14 +63,14 @@ struct Room {
     }
 
     /// How far inside each edge of the room, as `fit` has it, something is: up to its radius, below 0 past that edge.
-    struct Leash {
-        var floor: Float, ceiling: Float, side: Float, back: Float, front: Float
+    public struct Leash {
+        public var floor: Float, ceiling: Float, side: Float, back: Float, front: Float
         /// how far its lowest end is under its middle: the ground's edge holds that end
-        var drop: Float = 0
+        public var drop: Float = 0
     }
 
     /// How far inside each edge a ball of this radius at `p` is, its lowest end `drop` under it.
-    func leash(_ p: V3, radius: Float, drop: Float = 0) -> Leash {
+    public func leash(_ p: V3, radius: Float, drop: Float = 0) -> Leash {
         let radius = Room.measure(radius), drop = Room.measure(drop)
         return Leash(floor: min(p.y - drop - groundHere(p.x, p.z), radius), ceiling: min(ceiling(p.z) - p.y, radius),
                      side: min(halfWidth(p.z) - abs(p.x), radius), back: min(p.z - depth.lowerBound, radius),
@@ -78,7 +78,7 @@ struct Room {
     }
 
     /// The nearest point to `p` that is no nearer to any edge, or further past it, than the leash lets it be.
-    func keep(_ p: V3, _ l: Leash) -> V3 {
+    public func keep(_ p: V3, _ l: Leash) -> V3 {
         guard p.x.isFinite, p.y.isFinite, p.z.isFinite else { return p }
         let zLo = depth.lowerBound + l.back, zHi = depth.upperBound - l.front
         let z = zLo <= zHi ? clampf(p.z, zLo, zHi) : p.z
@@ -91,7 +91,7 @@ struct Room {
     /// The nearest point to `p` where a ball of this radius is within what nothing may pass: not in the ground, and
     /// only `leeway` past the sides, the top and the far end of the room. Unlike `fit` it leaves an animal its own way
     /// of keeping in view.
-    func contain(_ p: V3, radius: Float) -> V3 {
+    public func contain(_ p: V3, radius: Float) -> V3 {
         let radius = Room.measure(radius)
         guard p.x.isFinite, p.y.isFinite, p.z.isFinite else { return fit(p, radius: radius) }
         var q = p
@@ -105,10 +105,10 @@ struct Room {
     }
 
     /// how far past the edge of the picture `contain` lets anyone go
-    static let leeway: Float = 1.5
+    public static let leeway: Float = 1.5
 
     /// The point on the ground nearest to `p` where a body of this radius is still in view.
-    func stand(_ p: V3, radius: Float = 0) -> V3 {
+    public func stand(_ p: V3, radius: Float = 0) -> V3 {
         let r = Room.measure(radius)
         let z = clampf(p.z, depth.lowerBound, depth.upperBound)
         let w = max(halfWidth(z) - r, 0)
@@ -120,7 +120,7 @@ struct Room {
     private static func measure(_ r: Float) -> Float { r >= 0 && r < 100 ? r : 0 }
 
     /// Anywhere a ball of this radius may be, in the air.
-    func somewhere(radius: Float, _ dice: inout RNG) -> V3 {
+    public func somewhere(radius: Float, _ dice: inout RNG) -> V3 {
         let z = dice.range(depth.lowerBound, depth.upperBound)
         let x = dice.range(-1, 1) * halfWidth(z)
         let low = groundHere(x, z)
@@ -129,15 +129,15 @@ struct Room {
     }
 
     /// Anywhere on the ground a walker of any size may stand.
-    func somewhereOnGround(_ dice: inout RNG) -> V3 {
+    public func somewhereOnGround(_ dice: inout RNG) -> V3 {
         let z = dice.range(depth.lowerBound, depth.upperBound)
         return stand(V3(dice.range(-1, 1) * halfWidth(z), 0, z))
     }
 }
 
 /// Something in a place an animal may go to, hide in, climb on or keep away from.
-struct Landmark {
-    enum Kind: Equatable {
+public struct Landmark {
+    public enum Kind: Equatable {
         /// where the first of a realm begins when the scene is not scattered
         case start(Realm)
         /// a tree trunk: the segment `a` (base) to `b` (top), this thick: climbable
@@ -156,23 +156,23 @@ struct Landmark {
         case lookout
     }
 
-    let kind: Kind
+    public let kind: Kind
     /// the middle of it: for a segment, its middle
-    let at: V3
+    public let at: V3
     /// half its width across and in depth
-    let across: SIMD2<Float>
+    public let across: SIMD2<Float>
     /// how high it stands over the ground
-    let high: Float
+    public let high: Float
     /// how much an animal likes it, 0...1
-    let liking: Float
+    public let liking: Float
     /// the ends of its segment, for a trunk or a perch; equal to `at` otherwise
-    let a: V3
-    let b: V3
+    public let a: V3
+    public let b: V3
     /// how thick the trunk or the perch is about its segment
-    let radius: Float
+    public let radius: Float
 
-    init(_ kind: Kind, at: V3, across: SIMD2<Float> = .zero, high: Float = 0, liking: Float = 1,
-         a: V3? = nil, b: V3? = nil, radius: Float = 0) {
+    public init(_ kind: Kind, at: V3, across: SIMD2<Float> = .zero, high: Float = 0, liking: Float = 1,
+                a: V3? = nil, b: V3? = nil, radius: Float = 0) {
         self.kind = kind
         self.at = at
         self.across = across
@@ -184,7 +184,7 @@ struct Landmark {
     }
 
     /// How far a place is from its middle, as a share of its size: under 1 is inside, far for one of no size.
-    func spread(_ x: Float, _ z: Float) -> Float {
+    public func spread(_ x: Float, _ z: Float) -> Float {
         guard across.x > 0, across.y > 0 else { return .greatestFiniteMagnitude }
         let ex = (x - at.x) / across.x, ez = (z - at.z) / across.y
         return (ex * ex + ez * ez).squareRoot()

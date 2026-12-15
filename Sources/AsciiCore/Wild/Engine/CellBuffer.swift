@@ -4,28 +4,34 @@ import Foundation
 import simd
 #endif
 
-enum Mat {
-    static let empty: UInt8 = 0
-    static let direct: UInt8 = 1  // glyph and colour already final
-    static let ground: UInt8 = 6  // the ground, shaded later from where on it the cell is
-    static let rock: UInt8 = 7    // a rock, a bank, a stone
-    static let water: UInt8 = 8   // a pool of water
-    static let trunk: UInt8 = 9   // the trunk of a tree or a bamboo culm
-    static let foliage: UInt8 = 10  // leaves and needles
-    static let grass: UInt8 = 11  // a blade of grass
-    static let sky: UInt8 = 12    // the sky behind everything
-    static let prop: UInt8 = 13   // a bear cable, a bag hung up, a log
-    static let creature: UInt8 = 15  // an animal of a species in Creatures: it says itself what each of its cells is
+public enum Mat {
+    public static let empty: UInt8 = 0
+    public static let direct: UInt8 = 1  // glyph and colour already final
+    public static let ground: UInt8 = 6  // the ground, shaded later from where on it the cell is
+    public static let rock: UInt8 = 7    // a rock, a bank, a stone
+    public static let water: UInt8 = 8   // a pool of water
+    public static let trunk: UInt8 = 9   // the trunk of a tree or a bamboo culm
+    public static let foliage: UInt8 = 10  // leaves and needles
+    public static let grass: UInt8 = 11  // a blade of grass
+    public static let sky: UInt8 = 12    // the sky behind everything
+    public static let prop: UInt8 = 13   // a bear cable, a bag hung up, a log
+    public static let creature: UInt8 = 15  // an animal of a species in Creatures: it says itself what each of its cells is
 }
 
-struct Vtx {
-    var s: V3      // column, row, depth
-    var lum: Float
-    var p: V3      // material parameters, interpolated across the triangle
+public struct Vtx {
+    public var s: V3      // column, row, depth
+    public var lum: Float
+    public var p: V3      // material parameters, interpolated across the triangle
+
+    public init(s: V3, lum: Float, p: V3) {
+        self.s = s
+        self.lum = lum
+        self.p = p
+    }
 }
 
 /// Which character continues a stroke running in the given grid direction.
-@inline(__always) func strokeGlyph(_ dx: Float, _ dy: Float) -> UInt8 {
+@inline(__always) public func strokeGlyph(_ dx: Float, _ dy: Float) -> UInt8 {
     let ax = abs(dx), ay = abs(dy)
     if ay < 0.42 * ax { return ch("-") }
     if ax < 0.42 * ay { return ch("|") }
@@ -34,25 +40,25 @@ struct Vtx {
 
 /// The character grid everything is drawn into: a tiny depth-buffered
 /// rasterizer whose pixels are text cells.
-final class CellBuffer {
-    let cols: Int
-    let rows: Int
-    let count: Int
+public final class CellBuffer {
+    public let cols: Int
+    public let rows: Int
+    public let count: Int
 
-    var depth: [Float]
-    var mat: [UInt8]
-    var oid: [UInt16]
-    var lum: [Float]
-    var par: [V3]
-    var glyph: [UInt8]
-    var color: [V3]
+    public var depth: [Float]
+    public var mat: [UInt8]
+    public var oid: [UInt16]
+    public var lum: [Float]
+    public var par: [V3]
+    public var glyph: [UInt8]
+    public var color: [V3]
     /// For a map of what a light reaches: keeps the depth alone, and of the farthest surface, the underside of what
     /// is between the light and the floor, as the negative of it so that the nearest still wins
-    var undersides = false
+    public var undersides = false
     /// For a map of what stands between a light and the floor: keeps the depth alone, of the nearest surface
-    var depthOnly = false
+    public var depthOnly = false
 
-    init(cols: Int, rows: Int) {
+    public init(cols: Int, rows: Int) {
         self.cols = cols
         self.rows = rows
         count = cols * rows
@@ -66,7 +72,7 @@ final class CellBuffer {
     }
 
     /// A map of depths alone, for `depthOnly`: nothing else is kept, so it is never cleared or resolved.
-    init(depths cols: Int, rows: Int) {
+    public init(depths cols: Int, rows: Int) {
         self.cols = cols
         self.rows = rows
         count = cols * rows
@@ -80,7 +86,7 @@ final class CellBuffer {
         depthOnly = true
     }
 
-    func clear() {
+    public func clear() {
         for i in 0..<count {
             depth[i] = .greatestFiniteMagnitude
             mat[i] = 0
@@ -91,7 +97,7 @@ final class CellBuffer {
     }
 
     /// One finished character at a projected point.
-    @inline(__always) func plot(_ s: V3, _ g: UInt8, _ c: V3) {
+    @inline(__always) public func plot(_ s: V3, _ g: UInt8, _ c: V3) {
         guard s.x >= 0, s.y >= 0, s.x < Float(cols), s.y < Float(rows) else { return }
         let i = Int(s.y) * cols + Int(s.x)
         let z = undersides ? -s.z : s.z
@@ -106,7 +112,7 @@ final class CellBuffer {
 
     /// A stroke between two projected points, drawn with the character that
     /// follows its direction.
-    func stroke(_ a: V3, _ b: V3, _ c: V3, glyph g: UInt8 = 0) {
+    public func stroke(_ a: V3, _ b: V3, _ c: V3, glyph g: UInt8 = 0) {
         let dx = b.x - a.x, dy = b.y - a.y
         if !(dx.isFinite && dy.isFinite) { return }
         let span = max(abs(dx), abs(dy))
@@ -121,7 +127,7 @@ final class CellBuffer {
 
     /// A thin line that belongs to a shaded object (keeps whiskers and tail ribbons that are
     /// narrower than one cell from breaking up).
-    func thread(_ a: V3, _ b: V3, mat m: UInt8, oid id: UInt16, lumA: Float, lumB: Float, par p: V3) {
+    public func thread(_ a: V3, _ b: V3, mat m: UInt8, oid id: UInt16, lumA: Float, lumB: Float, par p: V3) {
         let dx = b.x - a.x, dy = b.y - a.y
         if !(dx.isFinite && dy.isFinite) { return }
         let span = max(abs(dx), abs(dy))
@@ -146,12 +152,12 @@ final class CellBuffer {
     }
 
     /// how much nearer than it is a dot is kept, as a share of its depth: about 0.012 in the middle of the picture
-    static let lift: Float = 0.0022
+    public static let lift: Float = 0.0022
 
     /// One cell of a shaded object, for a feature smaller than a cell. In the picture it is kept `lift` of its depth
     /// nearer than it is, so that it shows on the surface it sits on, which is sampled at the middle of the cell; in a
     /// map of the light it is where it is.
-    @inline(__always) func dot(_ s: V3, mat m: UInt8, oid id: UInt16, lum l: Float, par p: V3) {
+    @inline(__always) public func dot(_ s: V3, mat m: UInt8, oid id: UInt16, lum l: Float, par p: V3) {
         guard s.x >= 0, s.y >= 0, s.x < Float(cols), s.y < Float(rows) else { return }
         let i = Int(s.y) * cols + Int(s.x)
         let near = undersides || depthOnly ? s.z : s.z * (1 - CellBuffer.lift)
@@ -167,7 +173,7 @@ final class CellBuffer {
     }
 
     /// A filled triangle, sampled at cell centres.
-    func tri(_ a: Vtx, _ b: Vtx, _ c: Vtx, mat m: UInt8, oid id: UInt16) {
+    public func tri(_ a: Vtx, _ b: Vtx, _ c: Vtx, mat m: UInt8, oid id: UInt16) {
         let x0 = a.s.x, y0 = a.s.y, x1 = b.s.x, y1 = b.s.y, x2 = c.s.x, y2 = c.s.y
         let area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)
         if !(abs(area) > 1e-5) || !area.isFinite { return }
@@ -206,7 +212,7 @@ final class CellBuffer {
 
     /// Is this cell on the visible rim of its object, and which way does the
     /// rim run? The gradient points into the object.
-    @inline(__always) func rim(_ c: Int, _ r: Int) -> (edge: Bool, gx: Float, gy: Float) {
+    @inline(__always) public func rim(_ c: Int, _ r: Int) -> (edge: Bool, gx: Float, gy: Float) {
         let i = r * cols + c
         let id = oid[i]
         let z = depth[i]
@@ -239,10 +245,10 @@ final class CellBuffer {
 }
 
 /// A filling from light to heavy for a hard surface: a rock, a trunk, a blade of grass drawn like them.
-let shellRamp: [UInt8] = Array(":=+x#%@".utf8)
+public let shellRamp: [UInt8] = Array(":=+x#%@".utf8)
 
 /// Character for a rim cell given the inward gradient.
-@inline(__always) func rimGlyph(_ gx: Float, _ gy: Float, round: Bool) -> UInt8 {
+@inline(__always) public func rimGlyph(_ gx: Float, _ gy: Float, round: Bool) -> UInt8 {
     let tx = -gy, ty = gx
     let ax = abs(tx), ay = abs(ty)
     if ay < 0.42 * ax { return gy > 0 ? ch("-") : ch("_") }
