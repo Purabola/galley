@@ -21,7 +21,14 @@ public struct GlyphRamp {
     public static let raster = GlyphRamp(name: "Raster", string: " .:-=+*#%@")
     public static let blocks = GlyphRamp(name: "Blocks", string: " \u{2591}\u{2592}\u{2593}\u{2588}")
 
-    public static let all: [GlyphRamp] = [.engraving, .raster, .blocks]
+    /// The 95 printable ASCII characters, space (32) to `~` (126) in code order. The V2 wild
+    /// engine's ramp: glyph index (1-based) = code − 31.
+    public static let ascii = GlyphRamp(
+        name: "ASCII",
+        string: String((32...126).map { Character(UnicodeScalar(UInt8($0))) })
+    )
+
+    public static let all: [GlyphRamp] = [.engraving, .raster, .blocks, .ascii]
 
     public static func named(_ name: String) -> GlyphRamp? {
         all.first { $0.name.lowercased() == name.lowercased() }
