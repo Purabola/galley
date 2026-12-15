@@ -304,7 +304,7 @@ def sal(x, z, r, tall=16.0, limbs=(), scratch=False, lean=(0.0, 0.0)):
         t1 = t0 + Vector((math.cos(a + 0.9), 0.6, math.sin(a + 0.9))).normalized() * 0.35
         tube(bm, [t0, t1], [rb * 0.35, rb * 0.15], 6)
         PERCHES.append((root + d * (r + 0.05), root + d * (r + ln * 0.85), rb * 0.8, "sal"))
-    name = f"trunk.{TRUNK_N[0]}"
+    name = f"trunk.sal.{TRUNK_N[0]}"
     TRUNK_N[0] += 1
     put(name, bm, M_SAL, smooth_faces=True)
     TRUNKS.append((name, Vector((x, gy, z)), Vector((x + lean[0] * 7, gy + 7.0, z + lean[1] * 7)), r, scratch))
@@ -350,7 +350,7 @@ def spray(cx, cy, cz, size, lobes=4, droop=(0.0, 0.0), subdiv=2):
         sub.free()
         bm.from_mesh(me)
         bpy.data.meshes.remove(me)
-    name = f"foliage.{FOL_N[0]}"
+    name = f"foliage.sal.{FOL_N[0]}"
     FOL_N[0] += 1
     return put(name, bm, M_SLEAF, smooth_faces=True)
 
@@ -432,10 +432,9 @@ def bamboo(cx, cz, n, spec, twig_for_bird=False):
         bird = (a + d * 0.05, best + d * 0.48)
     k = CULM_N[0]
     CULM_N[0] += 1
-    lines(f"trunk.{TRUNK_N[0]}", culms, M_BAMBOO)
-    TRUNK_N[0] += 1
-    lines(f"foliage.{FOL_N[0]}", leaves, M_BLEAF)
-    FOL_N[0] += 1
+    # the variant is in the mesh name (docs/ASSETS.md): the engine never reads glTF material names
+    lines(f"trunk.bamboo.{k}", culms, M_BAMBOO)
+    lines(f"foliage.bamboo.{k}", leaves, M_BLEAF)
     return bird
 
 

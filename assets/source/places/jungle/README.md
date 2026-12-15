@@ -31,15 +31,18 @@ with +Y up turns them back, so the numbers in the .glb are the same as in the sc
 
 ## What is in the file
 
+Mesh names follow `<material>.<variant>.<n>` (docs/ASSETS.md, Places). The engine reads the variant from the mesh
+name, never from the glTF material name. The materials only carry real base colours for the previews.
+
 | Name | What |
 | --- | --- |
 | `terrain` | The ground heightfield, 24 m x 39.5 m, step 0.3 m across and 0.25 to 1 m in depth: the sand bed, the pool scoop, a 0.6 m cut bank, then the forest floor that rises slowly |
 | `water.0` | The pool surface at y = -0.1. Its edge goes a little under the bank, and the terrain hides that part |
 | `rock.<n>` | Broken rock as convex hulls with flat facets: round the pool, along the foot and face of the bank, one big flat slab, and a few stones on the forest floor |
-| `trunk.0` to `trunk.11` | Straight sal trunks with a flared foot. Three of them have a low limb for the langur |
-| `trunk.12` to `trunk.14` | Bamboo culms and branchlets as loose edges (glTF lines). There are three clumps: the main clump on the bank, a clump off the left edge whose culms arch in over the frame, and a far clump at the back right. The flycatcher twig is in `trunk.12` |
-| `foliage.0` to `foliage.4` | Small sal leaf sprays at the limb tips, and two high sprays at the top edge of the frame |
-| `foliage.5` to `foliage.7` | Bamboo leaves as loose edges, one mesh for each clump |
+| `trunk.sal.0` to `trunk.sal.11` | Straight sal trunks with a flared foot. Three of them have a low limb for the langur |
+| `trunk.bamboo.0` to `trunk.bamboo.2` | Bamboo culms and branchlets (twigs) as loose edges (glTF lines), one mesh for each clump: `.0` is the main clump on the bank, `.1` a clump off the left edge whose culms arch in over the frame, `.2` a far clump at the back right. The flycatcher twig is in `trunk.bamboo.0` |
+| `foliage.sal.0` to `foliage.sal.4` | Small sal leaf sprays at the limb tips (`.0` to `.2`), and two high sprays at the top edge of the frame |
+| `foliage.bamboo.0` to `foliage.bamboo.2` | Bamboo leaves as loose edges, one mesh for each clump, numbered as the culms |
 | `grass.0`, `grass.1` | Dry grass tufts as loose edges: by the pool and on the near sand, and along the top of the bank |
 | `lm.*` | Landmarks (see below) |
 | `camera.hero` | Perspective camera, yfov 21.28 deg, aspect 1.6, at (0, 0.933, 7.4), tilted down 1.72 deg |
@@ -52,7 +55,9 @@ with +Y up turns them back, so the numbers in the .glb are the same as in the sc
   has `extras.galley.radius`. The trunk segments run from the ground to 7 m up.
 - `lm.scratch.0` and `lm.scratch.1` are on the axes of the two bed trunks, 0.6 m up. The scale is
   (trunk radius, 0.6, trunk radius), so the marked part goes from the ground to 1.2 m.
-- `lm.lookout.0` is the tiger's close "looks at you" spot on the near sand, to the right of the pool.
+- `lm.lookout.0` is the tiger's close "looks at you" spot on the near sand, to the right of the pool. It is placed by
+  framing, not by distance: at 6.4 m from the eye the real `tiger.glb` (1.23 m to the ear tips) fills about 55% of
+  the frame height. At 5.5 m it filled 65%.
   `lm.lookout.1` is on the big slab at the foot of the bank.
 - `lm.perch.0` to `lm.perch.2` are for the langur, on the sal limbs. `lm.perch.3` is the flycatcher's bamboo twig,
   about 2 m over the bed. `lm.start.trees` is the middle of `lm.perch.0`.
@@ -63,3 +68,6 @@ with +Y up turns them back, so the numbers in the .glb are the same as in the sc
   tan(yfov / 2) = 1.9 / 0.40 / 2 / 7.9 / 1.6.
 - The camera tilts down by atan(0.16 x tan(yfov / 2)), so the horizon is 42% down from the top of the frame.
   (glTF cameras have no lens shift.)
+
+The forest floor is not marked apart from the bed. `terrain` stays one full heightfield. A floor mark would be a
+separate `ground.floor.<n>` mesh, not a material.
