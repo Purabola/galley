@@ -113,18 +113,93 @@ final class GalleyModel: ObservableObject {
     @Published var settings: LiveSettings {
         didSet {
             guard settings != oldValue else { return }
-            settings.save()
-            DistributedNotificationCenter.default().postNotificationName(
-                LiveSettings.changedNotification, object: nil, userInfo: nil, deliverImmediately: true
-            )
+            scheduleSave()
         }
     }
     @Published var hoveredScene: String?
 
     let scenes = PlateCatalog.all
 
+    private enum WildKindCache {
+        case v1
+        case v2(SceneKind)
+    }
+    private var kindCache: [String: WildKindCache] = [:]
+    private var saveTimer: Timer?
+    private var lastSaveAt: TimeInterval = 0
+    private var dirty = false
+    private var terminateObserver: NSObjectProtocol?
+    /// Sliders change settings many times a second; saves go out at most four times a second.
+    private let saveInterval: TimeInterval = 0.25
+
     init() {
         settings = LiveSettings.load()
+        terminateObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.flushSave()
+        }
+    }
+
+    deinit {
+        if let terminateObserver {
+            NotificationCenter.default.removeObserver(terminateObserver)
+        }
+    }
+
+    /// The scene kind of a V2 plate, or nil when the plate is a V1 scene.
+    func wildKind(for sceneID: String) -> SceneKind? {
+        if let cached = kindCache[sceneID] {
+            switch cached {
+            case .v1: return nil
+            case .v2(let kind): return kind
+            }
+        }
+        let entry: WildKindCache
+        if let info = PlateCatalog.named(sceneID),
+           let wild = info.make(0) as? WildPlateProtocol {
+            entry = .v2(wild.scene.kind)
+        } else {
+            entry = .v1
+        }
+        kindCache[sceneID] = entry
+        switch entry {
+        case .v1: return nil
+        case .v2(let kind): return kind
+        }
+    }
+
+    /// Writes settings at once when the last save is old enough, otherwise once more
+    /// when the interval has passed, so dragging a slider saves at most four times a second.
+    private func scheduleSave() {
+        dirty = true
+        let elapsed = ProcessInfo.processInfo.systemUptime - lastSaveAt
+        if elapsed >= saveInterval {
+            commitSave()
+        } else if saveTimer == nil {
+            let timer = Timer(timeInterval: saveInterval - elapsed, repeats: false) { [weak self] _ in
+                self?.saveTimer = nil
+                self?.commitSave()
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            saveTimer = timer
+        }
+    }
+
+    private func commitSave() {
+        guard dirty else { return }
+        dirty = false
+        lastSaveAt = ProcessInfo.processInfo.systemUptime
+        settings.save()
+        DistributedNotificationCenter.default().postNotificationName(
+            LiveSettings.changedNotification, object: nil, userInfo: nil, deliverImmediately: true
+        )
+    }
+
+    private func flushSave() {
+        saveTimer?.invalidate()
+        saveTimer = nil
+        commitSave()
     }
 
     var currentSceneTitle: String {
@@ -327,6 +402,11 @@ struct Inspector: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
+                if let info = PlateCatalog.named(model.settings.sceneID),
+                   let kind = model.wildKind(for: info.id) {
+                    WildOptionsView(model: model, sceneID: info.id, kind: kind)
+                }
+
                 SectionHead("TYPE")
                 FieldRow("Detail", value: "\(Int(model.settings.cellPoints)) pt glyphs") {
                     // Right = finer: smaller glyph cells, so more of them fit.
