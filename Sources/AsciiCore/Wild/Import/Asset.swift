@@ -256,20 +256,3 @@ public enum AssetError: Error, LocalizedError, CustomStringConvertible {
     public var description: String { message }
 }
 
-/// Reads a glTF 2.0 binary file into its JSON chunk and its binary buffer. Filled in by the loader task.
-public enum GLB {
-    public static func load(_ url: URL) throws -> (json: [String: Any], bin: Data) {
-        throw AssetError.unsupported("GLB.load is not written yet")
-    }
-}
-
-/// Reads an animal or a place layout from a `.glb` file. Filled in by the loader task.
-public enum AssetLoader {
-    public static func animal(_ url: URL) throws -> ModelAsset {
-        throw AssetError.unsupported("AssetLoader.animal is not written yet")
-    }
-
-    public static func place(_ url: URL) throws -> PlaceLayout {
-        throw AssetError.unsupported("AssetLoader.place is not written yet")
-    }
-}
