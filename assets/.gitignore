@@ -11,3 +11,5 @@ source/animals/*/candidates/look/
 source/animals/*/candidates/*.blend
 # a candidate model that was not used
 source/animals/tiger/candidates/b_psk98077/
+source/animals/*/work/sheets/
+source/animals/*/work/*.txt
