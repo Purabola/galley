@@ -17,6 +17,10 @@ public struct Pen {
         self.log = log
     }
 
+    /// Whether this pen draws into a map of the light rather than a picture. A map keeps the depth alone, of the far
+    /// side of what casts a shadow; a picture keeps colours and the side facing the eye.
+    public var isShadowMap: Bool { buf.undersides || buf.depthOnly }
+
     /// A triangle of points projected with `cam`. `part` is one of `Species.parts`, from 0: each part gets a rim of
     /// its own where it lies on another.
     @inline(__always) public func surface(_ a: Vtx, _ b: Vtx, _ c: Vtx, part: Int = 0) {
@@ -121,6 +125,36 @@ public struct Patch {
         guard cc >= 0, rr >= 0, cc < buf.cols, rr < buf.rows else { return buf.par[i] }
         let j = rr * buf.cols + cc
         return buf.oid[j] == buf.oid[i] && buf.mat[j] == buf.mat[i] ? buf.par[j] : buf.par[i]
+    }
+
+    /// How far this cell's part stands in front of another part of the same animal at `dc` columns and `dr` rows, in
+    /// depth along the eye's forward axis: positive when the neighbour is further from the eye than this cell, negative
+    /// when the neighbour is nearer. Nil where that cell is out of the picture, this cell's own part, or not another
+    /// part of this animal (the background, scenery, or another animal).
+    @inline(__always) public func partFrontGap(_ dc: Int, _ dr: Int) -> Float? {
+        let cc = col + dc, rr = row + dr
+        guard cc >= 0, rr >= 0, cc < buf.cols, rr < buf.rows else { return nil }
+        let j = rr * buf.cols + cc
+        let o = buf.oid[j]
+        guard buf.mat[j] == Mat.creature, o != buf.oid[i], ids.owns(o) else { return nil }
+        let z = buf.depth[i], n = buf.depth[j]
+        guard z.isFinite, n.isFinite else { return nil }
+        return n - z
+    }
+
+    /// Whether the cell at `dc` columns and `dr` rows is outside this cell's part without being another part of the
+    /// same animal: the background, scenery behind, or another animal. A side out of the picture, a neighbour of this
+    /// cell's own part, another part of this animal, or something that covers it from nearer is not outside.
+    @inline(__always) public func sideIsOutside(_ dc: Int, _ dr: Int) -> Bool {
+        let cc = col + dc, rr = row + dr
+        guard cc >= 0, rr >= 0, cc < buf.cols, rr < buf.rows else { return false }
+        let j = rr * buf.cols + cc
+        if buf.oid[j] == buf.oid[i] && buf.mat[j] == buf.mat[i] { return false }
+        let o = buf.oid[j]
+        if buf.mat[j] == Mat.creature && ids.owns(o) { return false }
+        let z = buf.depth[i], n = buf.depth[j]
+        if buf.mat[j] != Mat.empty && n.isFinite && z.isFinite && n < z - 0.02 { return false }
+        return true
     }
 
     /// The one patch the scene moves from cell to cell as it goes through the picture, so that no cell makes its own.

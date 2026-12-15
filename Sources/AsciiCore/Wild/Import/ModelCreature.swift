@@ -33,16 +33,22 @@ public struct ModelFeature {
 public struct CompiledModel {
     public let asset: ModelAsset
     public let features: [ModelFeature]
-    /// along the facing axis (+Z), in the model's own metres: the `body` part when it has one, else the whole bounds
+    /// along the facing axis (+Z), in the model's own metres: the `body` part when it has one, else the whole bounds.
+    /// Kept for tools and checks; the drawn scale comes from `size` over `Species.size`, not from this.
     public let bodyLength: Float
     /// true for the placeholder ellipsoid used when the asset file is missing or could not be read
     public let isPlaceholder: Bool
+    /// a box-downsampled 32x32 copy of the base colour texture, made once at load: a cell samples it for the gentle
+    /// variation a palette's `textureMix` blends in, never the full-resolution fur streaks
+    public let baseLow: ModelTexture?
 
-    public init(asset: ModelAsset, features: [ModelFeature], bodyLength: Float, isPlaceholder: Bool) {
+    public init(asset: ModelAsset, features: [ModelFeature], bodyLength: Float, isPlaceholder: Bool,
+                baseLow: ModelTexture? = nil) {
         self.asset = asset
         self.features = features
         self.bodyLength = bodyLength
         self.isPlaceholder = isPlaceholder
+        self.baseLow = baseLow ?? asset.baseColor.flatMap { ModelCreature.downsampled($0, size: 32) }
     }
 }
 
@@ -116,7 +122,7 @@ open class ModelCreature: Creature {
             var asset = try AssetLoader.animal(url)
             if asset.key.isEmpty { asset.key = key }
             return CompiledModel(asset: asset, features: maskFeatures(of: asset), bodyLength: bodyLength(of: asset),
-                                 isPlaceholder: false)
+                                 isPlaceholder: false, baseLow: asset.baseColor.flatMap { downsampled($0, size: 32) })
         } catch {
             logMissing("wild: model '\(key)' at \(url.path) could not be loaded (\(error)); using the placeholder ellipsoid")
             let ph = placeholder(key: key)
@@ -127,6 +133,43 @@ open class ModelCreature: Creature {
     private static func logMissing(_ message: String) {
         missingAssetLogs += 1
         if let data = (message + "\n").data(using: .utf8) { FileHandle.standardError.write(data) }
+    }
+
+    /// A box-downsampled copy of a texture, `size` by `size`: each texel is the mean of the source rectangle it
+    /// covers. A texture with no pixels gives nil. Made once at load; a cell samples this and never the full-res fur.
+    public static func downsampled(_ tex: ModelTexture, size: Int) -> ModelTexture? {
+        let w = tex.width, h = tex.height
+        guard w > 0, h > 0, size > 0, tex.pixels.count >= w * h * 4 else { return nil }
+        let px = tex.pixels
+        var out = [UInt8](repeating: 0, count: size * size * 4)
+        for ty in 0..<size {
+            let y0 = ty * h / size
+            let y1 = min(max((ty + 1) * h / size, y0 + 1), h)
+            for tx in 0..<size {
+                let x0 = tx * w / size
+                let x1 = min(max((tx + 1) * w / size, x0 + 1), w)
+                var sr = 0, sg = 0, sb = 0, sa = 0, n = 0
+                for y in y0..<y1 {
+                    let row = y * w
+                    for x in x0..<x1 {
+                        let i = (row + x) * 4
+                        sr += Int(px[i])
+                        sg += Int(px[i + 1])
+                        sb += Int(px[i + 2])
+                        sa += Int(px[i + 3])
+                        n += 1
+                    }
+                }
+                let o = (ty * size + tx) * 4
+                if n > 0 {
+                    out[o] = UInt8(clamping: (sr + n / 2) / n)
+                    out[o + 1] = UInt8(clamping: (sg + n / 2) / n)
+                    out[o + 2] = UInt8(clamping: (sb + n / 2) / n)
+                    out[o + 3] = UInt8(clamping: (sa + n / 2) / n)
+                }
+            }
+        }
+        return ModelTexture(width: size, height: size, pixels: out, isSRGB: tex.isSRGB)
     }
 
     /// A small ellipsoid standing on the ground, for a model whose file is missing: one part (`body`), no skeleton,
@@ -185,56 +228,51 @@ open class ModelCreature: Creature {
     // MARK: mask features
 
     /// Every connected blue region of the mask, with the centroid and the mesh triangle that holds it. Blue is data
-    /// that is not sRGB: a region is pixels with blue above 6%, its kind its largest blue value, read later by the
-    /// species' `look` ranges. Computed once per model.
+    /// that is not sRGB: a region is pixels with blue above 6% at one blue value (a mark touching a mark of another
+    /// value, a nose against the lip line, is two regions), its kind that value, read later by the species' `look`
+    /// ranges. Computed once per model.
     private static func maskFeatures(of asset: ModelAsset) -> [ModelFeature] {
         guard let mask = asset.mask, mask.width > 0, mask.height > 0,
               mask.pixels.count >= mask.width * mask.height * 4 else { return [] }
         let w = mask.width, h = mask.height
         let px = mask.pixels
-        let threshold: UInt8 = 24
+        let threshold: Int = 24
+        /// two texels belong to the same mark when their blue is within this much (a mark is hard-edged here)
+        let sameMark: Int = 8
         let total = w * h
         var visited = [Bool](repeating: false, count: total)
         var stack: [Int] = []
-        var region: [Int] = []
         var out: [ModelFeature] = []
         for start in 0..<total {
-            if visited[start] || px[start * 4 + 2] < threshold { continue }
+            let base = Int(px[start * 4 + 2])
+            if visited[start] || base < threshold { continue }
             stack.removeAll(keepingCapacity: true)
-            region.removeAll(keepingCapacity: true)
             stack.append(start)
             visited[start] = true
             var sumX: Double = 0, sumY: Double = 0
-            var maxBlue: UInt8 = 0
+            var count: Double = 0
             while let i = stack.popLast() {
-                region.append(i)
                 let x = i % w, y = i / w
-                let b = px[i * 4 + 2]
-                if b > maxBlue { maxBlue = b }
                 sumX += Double(x) + 0.5
                 sumY += Double(y) + 0.5
-                if x > 0 {
-                    let j = i - 1
-                    if !visited[j] && px[j * 4 + 2] >= threshold { visited[j] = true; stack.append(j) }
+                count += 1
+                func visit(_ j: Int) {
+                    guard !visited[j] else { return }
+                    let b = Int(px[j * 4 + 2])
+                    if b >= threshold && abs(b - base) <= sameMark {
+                        visited[j] = true
+                        stack.append(j)
+                    }
                 }
-                if x + 1 < w {
-                    let j = i + 1
-                    if !visited[j] && px[j * 4 + 2] >= threshold { visited[j] = true; stack.append(j) }
-                }
-                if y > 0 {
-                    let j = i - w
-                    if !visited[j] && px[j * 4 + 2] >= threshold { visited[j] = true; stack.append(j) }
-                }
-                if y + 1 < h {
-                    let j = i + w
-                    if !visited[j] && px[j * 4 + 2] >= threshold { visited[j] = true; stack.append(j) }
-                }
+                if x > 0 { visit(i - 1) }
+                if x + 1 < w { visit(i + 1) }
+                if y > 0 { visit(i - w) }
+                if y + 1 < h { visit(i + w) }
             }
-            guard !region.isEmpty else { continue }
-            let count = Double(region.count)
+            guard count > 0 else { continue }
             let uv = SIMD2<Float>(Float(sumX / count / Double(w)), Float(sumY / count / Double(h)))
             if let hit = locate(uv: uv, in: asset.meshes) {
-                out.append(ModelFeature(uv: uv, blue: Float(maxBlue) / 255, mesh: hit.mesh, corners: hit.corners,
+                out.append(ModelFeature(uv: uv, blue: Float(base) / 255, mesh: hit.mesh, corners: hit.corners,
                                         bary: hit.bary))
             }
         }
@@ -366,14 +404,35 @@ open class ModelCreature: Creature {
     private var lookLeft: Float = 0
     private var nextLookIn: Float = 5
 
+    /// What the skinned geometry of the last draw was for: the clips, their clocks, the fade and the aim. A frame
+    /// draws the animal twice (the shadow map and the picture), so the second draw skins nothing again.
+    private struct SkinKey: Equatable {
+        var clip: String
+        var time: Float
+        var prev: String
+        var prevTime: Float
+        var fade: Float
+        var target: V3
+        var weight: Float
+        var limit: Float
+    }
+    private var skinKey: SkinKey? = nil
+    private var skinPos: [[V3]] = []
+    private var skinNrm: [[V3]] = []
+    /// the winding of each mesh's triangles against its vertex normals: +1 for the usual, -1 for a mirrored mesh
+    private var windings: [Float] = []
+
     /// Across its body, or the species' usual size when the option is not a number or not positive.
     private var modelSize: Float { size.isFinite && size > 0 ? size : max(Self.species.size, 0.01) }
 
-    /// The model's own metres to world metres: its `size` over its body length along the facing axis. The feet of a
-    /// `walk` clip advance `clip.speed` model-metres a second, so in the world they advance `clip.speed * modelScale`.
+    /// The model's own metres to world metres: `size` over the species' usual size, so 1.0 at the default size.
+    /// Asset files are authored at real size in metres (the tiger is 1.90 m nose to rump in the file, its head a part
+    /// of its own), so the file's metres are used as they are and a smaller stage size scales the whole animal. The
+    /// feet of a `walk` clip advance `clip.speed` model-metres a second, so in the world they advance
+    /// `clip.speed * modelScale`.
     public var modelScale: Float {
-        let b = compiled.bodyLength
-        return b.isFinite && b > 1e-5 ? modelSize / b : 1
+        let usual = Self.species.size
+        return modelSize / (usual.isFinite && usual > 1e-5 ? usual : 1)
     }
 
     /// How fast its `walk` clip's feet move over the ground, world metres a second.
@@ -729,38 +788,111 @@ open class ModelCreature: Creature {
 
     // MARK: drawing
 
-    /// A world point and its light for one skinned vertex.
+    /// The light of a world point with normal `wn` at projected depth `z`: `Shade.lum`'s recipe with the look's
+    /// weights (passed in, so the look is not read through the open property for every vertex), given the depth the
+    /// vertex was already projected to so the point is not projected twice.
     @inline(__always)
-    private func worldVertex(_ p: V3, _ n: V3, rot: simd_quatf, scale s: Float, origin: V3, cam: Camera, light: V3)
-        -> (s: V3, lum: Float) {
-        let wp = rot.act(p * s) + origin
-        let wn = norm(rot.act(n), V3(0, 1, 0))
-        let lum = Shade.lum(normal: wn, at: wp, cam: cam, light: light)
-        return (cam.project(wp), lum)
+    private func shadeLum(_ wn: V3, at wp: V3, z: Float, cam: Camera, light: V3, amb: Float, sun: Float, face: Float)
+        -> Float {
+        let d = cam.pos - wp
+        let l2 = simd_length_squared(d)
+        let f: Float = l2 > 1e-12 ? max(0, simd_dot(wn, d) / l2.squareRoot()) : 0
+        let lit = amb + sun * max(0, simd_dot(wn, light)) + face * f * f
+        let v = min(lit, 1) * (0.45 + 0.55 * cam.fog(z))
+        return v.isFinite ? clamp01(v) : 0
     }
 
-    open func draw(_ pen: Pen, world: World) {
+    /// A world point and its light for one skinned vertex.
+    @inline(__always)
+    private func worldVertex(_ p: V3, _ n: V3, rot: simd_quatf, scale s: Float, origin: V3, cam: Camera, light: V3,
+                             amb: Float, sun: Float, face: Float) -> (s: V3, lum: Float) {
+        let wp = rot.act(p * s) + origin
+        let wn = norm(rot.act(n), V3(0, 1, 0))
+        let proj = cam.project(wp)
+        return (proj, shadeLum(wn, at: wp, z: proj.z, cam: cam, light: light, amb: amb, sun: sun, face: face))
+    }
+
+    /// The winding of each triangle of `mesh` against its vertex normals: +1 for a mesh whose front faces are wound
+    /// the usual glTF way, -1 for a mirrored one. Read once from the rest geometry, so that back faces can be culled
+    /// whichever way the exporter wound them.
+    private static func windingSign(_ mesh: ModelMesh) -> Float {
+        let n = mesh.positions.count
+        guard n > 2, mesh.normals.count >= n, mesh.indices.count >= 3 else { return 1 }
+        var pos = 0, neg = 0
+        var k = 0
+        var seen = 0
+        while k + 2 < mesh.indices.count && seen < 400 {
+            let i0 = Int(mesh.indices[k]), i1 = Int(mesh.indices[k + 1]), i2 = Int(mesh.indices[k + 2])
+            k += 3
+            seen += 1
+            guard i0 >= 0, i0 < n, i1 >= 0, i1 < n, i2 >= 0, i2 < n else { continue }
+            let face = simd_cross(mesh.positions[i1] - mesh.positions[i0], mesh.positions[i2] - mesh.positions[i0])
+            let avg = mesh.normals[i0] + mesh.normals[i1] + mesh.normals[i2]
+            let d = simd_dot(face, avg)
+            if d > 0 { pos += 1 } else if d < 0 { neg += 1 }
+        }
+        return neg > pos ? -1 : 1
+    }
+
+    /// Skins every mesh for the pose drawn now, or hands back the last skinning when the clips, their clocks, the
+    /// fade and the aim have not changed since: the shadow pass and the picture see the same pose in one frame.
+    private func skinnedGeometry() -> ([[V3]], [[V3]]) {
+        let target = lookTarget ?? .zero
+        let key = SkinKey(clip: currentClip, time: clipTime, prev: previousClip, prevTime: previousTime, fade: fade,
+                          target: target, weight: lookWeight, limit: aimLimit)
+        if skinKey == key, skinPos.count == compiled.asset.meshes.count { return (skinPos, skinNrm) }
         let asset = compiled.asset
-        let s = modelScale
-        let cam = pen.cam
-        let light = world.light
-        let f = norm(V3(faceDir.x, 0, faceDir.z), V3(0, 0, 1))
-        let yaw = atan2(f.x, f.z)
-        let rot = simd_quatf(angle: yaw, axis: V3(0, 1, 0))
-        let rad = radius.isFinite ? radius : 0
-        let origin = V3(pos.x.isFinite ? pos.x : 0, (pos.y.isFinite ? pos.y : rad) - rad, pos.z.isFinite ? pos.z : 0)
         let pose = posedForDraw()
         var mats: [simd_float4x4] = []
         if let skel = asset.skeleton, skel.jointCount > 0 {
             mats = Skinning.matrices(pose: pose, skeleton: skel)
         }
-        var sp: [V3] = []
-        var sn: [V3] = []
+        skinPos.removeAll(keepingCapacity: true)
+        skinNrm.removeAll(keepingCapacity: true)
+        for mesh in asset.meshes {
+            var sp: [V3] = []
+            var sn: [V3] = []
+            Skinning.apply(mesh, matrices: mats, positions: &sp, normals: &sn)
+            skinPos.append(sp)
+            skinNrm.append(sn)
+        }
+        skinKey = key
+        return (skinPos, skinNrm)
+    }
+
+    open func draw(_ pen: Pen, world: World) {
+        draw(pen, light: world.light)
+    }
+
+    /// Draws the animal into `pen` for a light from `light` (a unit vector towards it), without needing a World.
+    public func draw(_ pen: Pen, light: V3) {
+        let asset = compiled.asset
+        let s = modelScale
+        let cam = pen.cam
+        let f = norm(V3(faceDir.x, 0, faceDir.z), V3(0, 0, 1))
+        let yaw = atan2(f.x, f.z)
+        let rot = simd_quatf(angle: yaw, axis: V3(0, 1, 0))
+        let rad = radius.isFinite ? radius : 0
+        let origin = V3(pos.x.isFinite ? pos.x : 0, (pos.y.isFinite ? pos.y : rad) - rad, pos.z.isFinite ? pos.z : 0)
+        let (allPos, allNrm) = skinnedGeometry()
+        if windings.count != asset.meshes.count {
+            windings = asset.meshes.map { ModelCreature.windingSign($0) }
+        }
+        let lookNow = look
+        let amb = lookNow.lumAmbient, sun = lookNow.lumSun, face = lookNow.lumFacing
+        let featKinds: [(ModelFeature, Int)] = compiled.features.map { feat in
+            (feat, featureKind(blue: feat.blue))
+        }
+        // a map of the light keeps the far side of what casts it: draw its back faces there, and the side facing
+        // the picture in a picture
+        let forShadowMap = pen.isShadowMap
         var vtx: [Vtx] = []
         for (mi, mesh) in asset.meshes.enumerated() {
             let n = mesh.positions.count
-            guard n > 0 else { continue }
-            Skinning.apply(mesh, matrices: mats, positions: &sp, normals: &sn)
+            guard n > 0, mi < allPos.count, mi < allNrm.count else { continue }
+            let sp = allPos[mi]
+            let sn = allNrm[mi]
+            guard sp.count >= n, sn.count >= n else { continue }
             let part = max(mesh.part, 0)
             if mesh.isLines {
                 var k = 0
@@ -768,8 +900,10 @@ open class ModelCreature: Creature {
                     let ia = Int(mesh.indices[k]), ib = Int(mesh.indices[k + 1])
                     k += 2
                     guard ia >= 0, ia < n, ib >= 0, ib < n else { continue }
-                    let a = worldVertex(sp[ia], sn[ia], rot: rot, scale: s, origin: origin, cam: cam, light: light)
-                    let b = worldVertex(sp[ib], sn[ib], rot: rot, scale: s, origin: origin, cam: cam, light: light)
+                    let a = worldVertex(sp[ia], sn[ia], rot: rot, scale: s, origin: origin, cam: cam, light: light,
+                                        amb: amb, sun: sun, face: face)
+                    let b = worldVertex(sp[ib], sn[ib], rot: rot, scale: s, origin: origin, cam: cam, light: light,
+                                        amb: amb, sun: sun, face: face)
                     let ua = ia < mesh.uvs.count ? mesh.uvs[ia] : SIMD2<Float>(0, 0)
                     let ub = ib < mesh.uvs.count ? mesh.uvs[ib] : SIMD2<Float>(0, 0)
                     let u = (ua.x.isFinite ? ua.x : 0) * 0.5 + (ub.x.isFinite ? ub.x : 0) * 0.5
@@ -779,79 +913,160 @@ open class ModelCreature: Creature {
             } else {
                 vtx.removeAll(keepingCapacity: true)
                 vtx.reserveCapacity(n)
-                for i in 0..<n {
-                    let wp = rot.act(sp[i] * s) + origin
-                    let wn = norm(rot.act(sn[i]), V3(0, 1, 0))
-                    let lum = Shade.lum(normal: wn, at: wp, cam: cam, light: light)
-                    let uv = i < mesh.uvs.count ? mesh.uvs[i] : SIMD2<Float>(0, 0)
-                    let u = uv.x.isFinite ? uv.x : 0
-                    let v = uv.y.isFinite ? uv.y : 0
-                    vtx.append(Vtx(s: cam.project(wp), lum: lum, p: V3(u, v, 0)))
+                if forShadowMap {
+                    // a map of the light reads only the projected points: skip the shading and parameter work
+                    for i in 0..<n {
+                        let wp = rot.act(sp[i] * s) + origin
+                        vtx.append(Vtx(s: cam.project(wp), lum: 0, p: .zero))
+                    }
+                } else {
+                    for i in 0..<n {
+                        let wp = rot.act(sp[i] * s) + origin
+                        let wn = norm(rot.act(sn[i]), V3(0, 1, 0))
+                        let proj = cam.project(wp)
+                        let lum = shadeLum(wn, at: wp, z: proj.z, cam: cam, light: light, amb: amb, sun: sun, face: face)
+                        let uv = i < mesh.uvs.count ? mesh.uvs[i] : SIMD2<Float>(0, 0)
+                        let u = uv.x.isFinite ? uv.x : 0
+                        let v = uv.y.isFinite ? uv.y : 0
+                        vtx.append(Vtx(s: proj, lum: lum, p: V3(u, v, 0)))
+                    }
                 }
+                let wind = mi < windings.count ? windings[mi] : 1
+                let wantFront: Float = forShadowMap ? -1 : 1
                 var k = 0
                 while k + 2 < mesh.indices.count {
                     let i0 = Int(mesh.indices[k]), i1 = Int(mesh.indices[k + 1]), i2 = Int(mesh.indices[k + 2])
                     k += 3
                     guard i0 >= 0, i0 < n, i1 >= 0, i1 < n, i2 >= 0, i2 < n else { continue }
+                    // triangles that face away from the eye never show in a picture; a shadow map keeps the far
+                    // side of the animal, so there it is the faces towards the eye that never show
+                    let a = vtx[i0].s, b = vtx[i1].s, c = vtx[i2].s
+                    let cross = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)
+                    if !(cross * wind * wantFront < -1e-6) { continue }
                     pen.surface(vtx[i0], vtx[i1], vtx[i2], part: part)
                 }
             }
             // the feature dots of this mesh: one single cell each, at its mask region's centre
-            for feat in compiled.features where feat.mesh == mi {
-                let kind = featureKind(blue: feat.blue)
+            for (feat, kind) in featKinds where feat.mesh == mi {
                 guard kind != 0 else { continue }
                 let c = feat.corners
                 guard c.0 >= 0, c.0 < sp.count, c.1 >= 0, c.1 < sp.count, c.2 >= 0, c.2 < sp.count else { continue }
                 let b = feat.bary
-                let lp = (sp[c.0] * b.x + sp[c.1] * b.y + sp[c.2] * b.z) * s
-                let ln = norm(sn[c.0] * b.x + sn[c.1] * b.y + sn[c.2] * b.z, V3(0, 1, 0))
+                let px = sp[c.0] * b.x + sp[c.1] * b.y
+                let lp = (px + sp[c.2] * b.z) * s
+                let nx = sn[c.0] * b.x + sn[c.1] * b.y
+                let ln = norm(nx + sn[c.2] * b.z, V3(0, 1, 0))
                 let wp = rot.act(lp) + origin
                 let wn = norm(rot.act(ln), V3(0, 1, 0))
-                let lum = Shade.lum(normal: wn, at: wp, cam: cam, light: light)
+                let proj = cam.project(wp)
+                let lum = shadeLum(wn, at: wp, z: proj.z, cam: cam, light: light, amb: amb, sun: sun, face: face)
                 let u = feat.uv.x.isFinite ? feat.uv.x : 0
                 let v = feat.uv.y.isFinite ? feat.uv.y : 0
-                pen.dot(cam.project(wp), lum: lum, par: V3(u, v, Float(kind)), part: part)
+                pen.dot(proj, lum: lum, par: V3(u, v, Float(kind)), part: part)
             }
         }
+    }
+
+    /// For checks and tools: draws the animal into `buf` from `cam` and a light from `light`, as `draw` does for a
+    /// frame, with `ids` as the object ids of its parts. Nothing is stepped and no World is needed.
+    public func draw(into buf: CellBuffer, cam: Camera, light: V3, ids: Pen.Ids) {
+        draw(Pen(buf, cam, ids: ids), light: light)
     }
 
     // MARK: cells
 
+    /// Bilinear sample of `tex` at `uv`, wrapping, returning the stored channels as 0...1. The same result as
+    /// `ModelTexture.sample` for the red, green and blue channels, written for the per-cell path: no modulo in the
+    /// four texel lookups, no alpha read. A not-a-number or short texture gives zero.
+    @inline(__always)
+    private static func sampleRGB(_ tex: ModelTexture, _ uv: SIMD2<Float>) -> V3 {
+        let w = tex.width, h = tex.height
+        guard w > 0, h > 0, tex.pixels.count >= 4 else { return .zero }
+        let u = uv.x.isFinite ? uv.x - uv.x.rounded(.down) : 0
+        let v = uv.y.isFinite ? uv.y - uv.y.rounded(.down) : 0
+        let fx = u * Float(w) - 0.5, fy = v * Float(h) - 0.5
+        let x0f = fx.rounded(.down), y0f = fy.rounded(.down)
+        let tx = fx - x0f, ty = fy - y0f
+        var x0 = Int(x0f), y0 = Int(y0f)
+        if x0 < 0 { x0 += w } else if x0 >= w { x0 -= w }
+        if y0 < 0 { y0 += h } else if y0 >= h { y0 -= h }
+        let x1 = x0 + 1 >= w ? 0 : x0 + 1
+        let y1 = y0 + 1 >= h ? 0 : y0 + 1
+        let px = tex.pixels
+        let i00 = (y0 * w + x0) * 4, i10 = (y0 * w + x1) * 4
+        let i01 = (y1 * w + x0) * 4, i11 = (y1 * w + x1) * 4
+        let n = px.count
+        guard i00 >= 0, i00 + 2 < n, i10 + 2 < n, i01 + 2 < n, i11 + 2 < n else { return .zero }
+        let ax = 1 - tx, ay = 1 - ty
+        let w00 = ax * ay, w10 = tx * ay, w01 = ax * ty, w11 = tx * ty
+        let inv: Float = 1 / 255
+        let r = (Float(px[i00]) * w00 + Float(px[i10]) * w10 + Float(px[i01]) * w01 + Float(px[i11]) * w11) * inv
+        let g = (Float(px[i00 + 1]) * w00 + Float(px[i10 + 1]) * w10 + Float(px[i01 + 1]) * w01 + Float(px[i11 + 1]) * w11) * inv
+        let b = (Float(px[i00 + 2]) * w00 + Float(px[i10 + 2]) * w10 + Float(px[i01 + 2]) * w01 + Float(px[i11 + 2]) * w11) * inv
+        return V3(r.isFinite ? clamp01(r) : 0, g.isFinite ? clamp01(g) : 0, b.isFinite ? clamp01(b) : 0)
+    }
+
+    /// The texture colour a cell's palette tints with: the 32x32 box-downsampled copy made at load, so fur streaks
+    /// never muddy a cell and a cell samples a tiny texture. Falls back to the full texture, then the default colour.
     private func baseColor(at uv: SIMD2<Float>) -> V3 {
-        guard let tex = compiled.asset.baseColor, tex.width > 0, tex.height > 0, tex.pixels.count >= 4 else {
+        guard let tex = compiled.baseLow ?? compiled.asset.baseColor, tex.width > 0, tex.height > 0,
+              tex.pixels.count >= 4 else {
             return ModelCreature.defaultBase
         }
-        let c = tex.sample(uv: uv)
-        return V3(c.x.isFinite ? clamp01(c.x) : 0, c.y.isFinite ? clamp01(c.y) : 0, c.z.isFinite ? clamp01(c.z) : 0)
+        return ModelCreature.sampleRGB(tex, uv)
     }
 
     private func maskColor(at uv: SIMD2<Float>) -> V3 {
         guard let tex = compiled.asset.mask, tex.width > 0, tex.height > 0, tex.pixels.count >= 4 else { return .zero }
-        let c = tex.sample(uv: uv)
-        return V3(c.x.isFinite ? clamp01(c.x) : 0, c.y.isFinite ? clamp01(c.y) : 0, c.z.isFinite ? clamp01(c.z) : 0)
+        return ModelCreature.sampleRGB(tex, uv)
     }
 
     /// The glyph a stripe mark runs in, from the way the mask's red changes between neighbouring cells of the same
     /// part: the stroke along the stripe, which runs square to the red gradient. Falls back to `look.stripeFallback`.
-    private func stripeGlyph(_ patch: Patch) -> UInt8 {
-        guard compiled.asset.mask != nil else { return look.stripeFallback }
-        func redAt(_ dc: Int, _ dr: Int) -> Float {
+    private func stripeGlyph(_ patch: Patch, fallback: UInt8) -> UInt8 {
+        guard let tex = compiled.asset.mask, tex.width > 0, tex.height > 0 else { return fallback }
+        @inline(__always) func redAt(_ dc: Int, _ dr: Int) -> Float {
             let q = patch.near(dc, dr)
-            let s = maskColor(at: SIMD2<Float>(q.x.isFinite ? q.x : 0, q.y.isFinite ? q.y : 0))
-            return s.x
+            return ModelCreature.sampleRGB(tex, SIMD2<Float>(q.x.isFinite ? q.x : 0, q.y.isFinite ? q.y : 0)).x
         }
-        for radius in [1, 2] {
-            let gx = redAt(radius, 0) - redAt(-radius, 0)
-            let gy = redAt(0, radius) - redAt(0, -radius)
-            if abs(gx) + abs(gy) > 1e-3 {
-                let g = strokeGlyph(-gy, gx)
-                if g != 0 { return g }
-            }
+        let gx = redAt(1, 0) - redAt(-1, 0)
+        let gy = redAt(0, 1) - redAt(0, -1)
+        if abs(gx) + abs(gy) > 1e-3 {
+            let g = strokeGlyph(-gy, gx)
+            if g != 0 { return g }
         }
-        return look.stripeFallback
+        return fallback
+    }
+
+    /// The rim glyph of a cell, following `Shade.rim`'s light condition: on the silhouette against the background or
+    /// another animal where the form turns away from the light (`lum < rimBelow`), and between parts of the same
+    /// animal only where this part stands in front of the neighbour by a real depth gap (`look.partGap` of the
+    /// animal's size), never along a seam where parts meet. `Shade.rim` itself still shows a rim at every part seam,
+    /// which is what the hand-drawn animals want.
+    private func modelRim(_ patch: Patch, lum l: Float, gap: Float, below: Float) -> UInt8? {
+        let e = patch.rim()
+        guard e.edge else { return nil }
+        var inFront = false
+        var outside = false
+        if let g = patch.partFrontGap(-1, 0) {
+            if g.isFinite && g > gap { inFront = true }
+        } else if patch.sideIsOutside(-1, 0) { outside = true }
+        if let g = patch.partFrontGap(1, 0) {
+            if g.isFinite && g > gap { inFront = true }
+        } else if patch.sideIsOutside(1, 0) { outside = true }
+        if let g = patch.partFrontGap(0, -1) {
+            if g.isFinite && g > gap { inFront = true }
+        } else if patch.sideIsOutside(0, -1) { outside = true }
+        if let g = patch.partFrontGap(0, 1) {
+            if g.isFinite && g > gap { inFront = true }
+        } else if patch.sideIsOutside(0, 1) { outside = true }
+        if inFront { return rimGlyph(e.gx, e.gy, round: true) }
+        guard outside, l < below else { return nil }
+        return rimGlyph(e.gx, e.gy, round: true)
     }
 
     open func cell(_ patch: Patch) -> (glyph: UInt8, color: V3) {
+        let L = look
         let p = patch.par
         let uv = SIMD2<Float>(p.x.isFinite ? p.x : 0, p.y.isFinite ? p.y : 0)
         let base = baseColor(at: uv)
@@ -861,13 +1076,13 @@ open class ModelCreature: Creature {
         let fz = p.z
         if fz.isFinite && fz >= 0.5 && fz <= 3.5 {
             let kind = Int(fz.rounded())
-            var dotLook = look
+            var dotLook = L
             dotLook.dotsFromMask = true
             let blue: Float
             switch kind {
-            case 1: blue = look.eyeMin.isFinite ? look.eyeMin : 1
-            case 2: blue = (look.noseRange.lowerBound + look.noseRange.upperBound) * 0.5
-            default: blue = (look.mouthRange.lowerBound + look.mouthRange.upperBound) * 0.5
+            case 1: blue = L.eyeMin.isFinite ? L.eyeMin : 1
+            case 2: blue = (L.noseRange.lowerBound + L.noseRange.upperBound) * 0.5
+            default: blue = (L.mouthRange.lowerBound + L.mouthRange.upperBound) * 0.5
             }
             return dotLook.cell(lum: l, base: base, mask: V3(0, 0, blue), rim: nil)
         }
@@ -875,11 +1090,13 @@ open class ModelCreature: Creature {
         // everything else: blue is ignored here (feature dots come from draw), red and green from the mask
         let mask = maskColor(at: uv)
         var stroke: UInt8 = 0
-        if mask.x > look.stripeThreshold {
-            stroke = stripeGlyph(patch)
+        if mask.x > L.stripeThreshold {
+            stroke = stripeGlyph(patch, fallback: L.stripeFallback)
         }
-        let rim = Shade.rim(patch, lum: l, below: look.rimBelow)
-        var cellLook = look
+        let sz = size.isFinite && size > 0 ? size : max(Self.species.size, 0.01)
+        let share = L.partGap.isFinite ? max(L.partGap, 0) : 0
+        let rim = modelRim(patch, lum: l, gap: share * sz, below: L.rimBelow)
+        var cellLook = L
         cellLook.dotsFromMask = false
         return cellLook.cell(lum: l, base: base, mask: mask, rim: rim, stroke: stroke)
     }

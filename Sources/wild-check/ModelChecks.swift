@@ -25,6 +25,11 @@ private func dogOnlyOptions(count: Int? = nil, size: Float? = nil, spread: Float
     return o
 }
 
+/// The hand-coded tiger's colours (Tiger.swift): the imported tiger takes them as its palette fill, pale and stripe.
+private let tigerOrange = rgb(240, 130, 30)
+private let tigerWhite = rgb(238, 232, 220)
+private let tigerStripe = rgb(80, 40, 22)
+
 private func finite3(_ v: V3) -> Bool { v.x.isFinite && v.y.isFinite && v.z.isFinite }
 private func finite2(_ v: SIMD2<Float>) -> Bool { v.x.isFinite && v.y.isFinite }
 private func finiteQ(_ q: simd_quatf) -> Bool {
@@ -875,4 +880,350 @@ func runModelChecks() {
         expect(perDog < 0.5, "model testdog cost",
                "TestPlace 230x75, 3 testdogs (\(cells) cells): render median \(String(format: "%.3f", medOn)) ms with vs \(String(format: "%.3f", medOff)) ms without, paired mean difference \(String(format: "%.3f", meanDiff)) ms over \(pairs) renders -> \(String(format: "%.3f", perDog)) ms per testdog; must be under 0.5 ms = \(perDog < 0.5)")
     }
+
+    // MARK: ModelLook palette rules: fill, pale, stripe colours and textureMix
+
+    do {
+        let orange = rgb(240, 130, 30)
+        let white = rgb(238, 232, 220)
+        let stripeC = rgb(80, 40, 22)
+        var look = ModelLook()
+        look.palette = ModelLookPalette(fill: orange, pale: white, stripe: stripeC)
+        look.textureMix = 0
+        let lum: Float = 0.8
+        let tex = V3(0.3, 0.25, 0.2)
+        let fill = look.cell(lum: lum, base: tex, mask: .zero, rim: nil)
+        let pale = look.cell(lum: lum, base: tex, mask: V3(0, 0.9, 0), rim: nil)
+        let stripe = look.cell(lum: lum, base: tex, mask: V3(0.9, 0, 0), rim: nil, stroke: ch("|"))
+        let rim = look.cell(lum: lum, base: tex, mask: .zero, rim: ch("("))
+        func clamp3(_ v: V3) -> V3 { V3(clamp01(v.x), clamp01(v.y), clamp01(v.z)) }
+        let fillOK = fill.glyph == look.fill.glyph(lum) && simd_distance(fill.color, clamp3(Shade.color(orange, lum: lum))) < 1e-5
+        let paleOK = pale.glyph == look.fill.glyph(lum) && simd_distance(pale.color, clamp3(Shade.color(white, lum: lum, floor: 0.36 + 0.22 * clamp01((white.z - 0.3) / 0.5), k: 0.7 - 0.1 * clamp01((white.z - 0.3) / 0.5)))) < 1e-5
+        let stripeOK = stripe.glyph == ch("|") && simd_distance(stripe.color, clamp3(stripeC * (0.7 + 0.6 * lum))) < 1e-5
+        let rimOK = rim.glyph == ch("(") && simd_distance(rim.color, clamp3(Shade.color(orange, lum: lum, floor: 0.3, k: 0.6))) < 1e-5
+        // textureMix blends the averaged texture into the fill: 0 is palette alone, 1 the texture alone, 0.2 default
+        look.textureMix = 0.2
+        let mixed = look.cell(lum: 1, base: tex, mask: V3(0, 0.9, 0), rim: nil)
+        let mixedBase = lerp(white, tex, 0.2)
+        let mixedExp = clamp3(Shade.color(mixedBase, lum: 1, floor: 0.36 + 0.22 * clamp01((mixedBase.z - 0.3) / 0.5), k: 0.7 - 0.1 * clamp01((mixedBase.z - 0.3) / 0.5)))
+        let mixOK = simd_distance(mixed.color, mixedExp) < 1e-5 && abs(ModelLook().textureMix - 0.2) < 1e-6
+        look.textureMix = 4
+        let over = look.cell(lum: 1, base: tex, mask: .zero, rim: nil)
+        let overExp = clamp3(Shade.color(tex, lum: 1, floor: 0.36, k: 0.7))
+        look.textureMix = .nan
+        let nanMix = look.cell(lum: 1, base: tex, mask: .zero, rim: nil)
+        let clampOK = simd_distance(over.color, overExp) < 1e-5 && simd_distance(nanMix.color, clamp3(Shade.color(orange, lum: 1))) < 1e-5
+        // no palette keeps the old texture-driven look
+        let plain = ModelLook()
+        let legacy = plain.cell(lum: lum, base: tex, mask: .zero, rim: nil)
+        let legacyOK = plain.palette == nil && simd_distance(legacy.color, clamp3(Shade.color(tex, lum: lum))) < 1e-5
+        expect(fillOK && paleOK && stripeOK && rimOK && mixOK && clampOK && legacyOK, "model look palette",
+               "palette fill is the fill colour x (0.36 + 0.7 lum) = \(fillOK); pale is the pale colour with Tiger's white-fur floor = \(paleOK); stripe is the stripe colour x (0.7 + 0.6 lum) in the stroke glyph = \(stripeOK); rim is darker = \(rimOK); textureMix 0.2 blends the texture and the default is 0.2 = \(mixOK); textureMix 4 clamps to 1 and NaN to 0 = \(clampOK); palette nil keeps the old look = \(legacyOK)")
+    }
+
+    // MARK: imported tiger: palette, stripes, outline share, mean lum
+
+    do {
+        let grid = Grid(cols: 160, rows: 50, cellAspect: 2)
+        guard Places.all.contains(where: { $0.place.key == "stage" }),
+              let (scene, tiger) = stageSideOnModel("tigerglb", grid: grid) else {
+            expect(false, "imported tiger look", "no stage place or tigerglb on it")
+            return
+        }
+        let stats = tigerLookStats(tiger, scene: scene, grid: grid)
+        let featureKinds = tiger.compiled.features.map { tiger.featureKind(blue: $0.blue) }
+        let eyes = featureKinds.filter { $0 == 1 }.count, noses = featureKinds.filter { $0 == 2 }.count,
+            mouths = featureKinds.filter { $0 == 3 }.count
+        // the asset is authored at real size: the stage tiger of 0.8 m scales by 0.8 / 1.9, not by its body span
+        let tigerSpeciesSize = Creatures.all.first(where: { $0.species.key == "tigerglb" })?.species.size ?? 1.9
+        let scale = tiger.modelScale
+        let scaleOK = abs(scale - tiger.size / tigerSpeciesSize) < 1e-4 && abs(scale - 0.8 / 1.9) < 1e-4
+        // the old rim rule (a rim at every part seam) for comparison: an impossible gap makes every front part edge a rim
+        let savedLook = tiger.look
+        tiger.look.partGap = -1
+        let before = tigerLookStats(tiger, scene: scene, grid: grid)
+        tiger.look = savedLook
+        // the old light weights (Shade.lum defaults) for the before mean lum
+        tiger.look.lumAmbient = 0.3
+        tiger.look.lumSun = 0.5
+        tiger.look.lumFacing = 0.3
+        let beforeLum = tigerLookStats(tiger, scene: scene, grid: grid).meanLum
+        tiger.look = savedLook
+
+        let minRatio = stats.minFillLuma / max(cellLuma(tigerOrange), 1e-6)
+        let dotsOK = eyes == 2 && noses == 1 && mouths == 1 && stats.dotCells >= 1
+        let paletteOK = stats.total > 50 && stats.stripeBad == 0 && stats.darkBad == 0 && minRatio >= 0.25 - 1e-4
+            && stats.fillCells > 0 && stats.paleCells > 0 && stats.stripeCells > 0
+            && stats.fillHueG >= 0.35 && stats.fillHueG <= 0.7 && stats.fillHueB <= 0.4
+            && stats.paleLum > stats.fillLum
+            && simd_distance(tiger.look.palette?.fill ?? .zero, tigerOrange) < 1e-6
+            && simd_distance(tiger.look.palette?.pale ?? .zero, tigerWhite) < 1e-6
+            && simd_distance(tiger.look.palette?.stripe ?? .zero, tigerStripe) < 1e-6
+        let stripeShare = stats.total > 0 ? Float(stats.stripeCells) / Float(stats.total) : 0
+        let flankShare = stats.bodyCells > 0 ? Float(stats.bodyStripes) / Float(stats.bodyCells) : 0
+        let stripesOK = flankShare >= 0.25 - 0.01 && flankShare <= 0.35 + 0.01
+        let outlineShare = stats.total > 0 ? Float(stats.rimCells) / Float(stats.total) : 0
+        let beforeOutline = before.total > 0 ? Float(before.rimCells) / Float(before.total) : 0
+        let outlineOK = outlineShare < beforeOutline * 0.75 && outlineShare < 0.25
+        expect(paletteOK && stripesOK && outlineOK && scaleOK && dotsOK, "imported tiger look",
+               "tigerglb side-on on the stage, 160x50 (scale \(String(format: "%.3f", scale)) = size/Species.size): \(stats.total) cells = \(stats.fillCells) orange fill, \(stats.paleCells) pale, \(stats.stripeCells) stripe marks (\(String(format: "%.1f", stripeShare * 100))% of visible cells; \(stats.bodyStripes)/\(stats.bodyCells) = \(String(format: "%.1f", flankShare * 100))% of flank cells, tiger v2 is 25-35%), \(stats.rimCells) outline (\(String(format: "%.1f", outlineShare * 100))% vs \(String(format: "%.1f", beforeOutline * 100))% with the old seam rule), \(stats.dotCells) dots drawn of \(eyes) eyes/\(noses) nose/\(mouths) mouth features; stripe colour wrong \(stats.stripeBad), cells darker than fill*0.25 (except stripes and rims) \(stats.darkBad), darkest fill/pale cell \(String(format: "%.2f", minRatio)) x fill luma; orange fill G/R \(String(format: "%.2f", stats.fillHueG)) B/R \(String(format: "%.2f", stats.fillHueB)); mean lum on the visible cells \(String(format: "%.3f", stats.meanLum)) (before, Shade.lum 0.3/0.5/0.3: \(String(format: "%.3f", beforeLum)))")
+
+        // stripe runs: how wide a stripe comes out across the body rows
+        let runs = stats.stripeRowRuns
+        let meanRun = runs.isEmpty ? 0 : Float(runs.reduce(0, +)) / Float(runs.count)
+        expect(meanRun >= 2.0 - 0.15 && meanRun <= 3.0 + 0.15, "imported tiger stripe width",
+               "tigerglb side-on at 160x50: \(runs.count) stripe runs along rows, mean width \(String(format: "%.2f", meanRun)) cells (2-3 cells), longest \(runs.max() ?? 0)")
+    }
+
+    // MARK: imported tiger normals point outward after skinning, scaling and yaw
+
+    do {
+        let compiledT = ModelCreature.compiledModel("tiger")
+        let assetT = compiledT.asset
+        guard let skelT = assetT.skeleton, !compiledT.isPlaceholder else {
+            expect(false, "model normals outward", "tiger asset has no skeleton")
+            return
+        }
+        let clips: [(String, Pose)] = [
+            ("rest", Pose(rest: skelT)),
+            ("idle@0.5", Pose.sample(clip: assetT.clips["idle"], at: 0.5, rest: skelT)),
+            ("walk@0.3", Pose.sample(clip: assetT.clips["walk"], at: 0.3, rest: skelT)),
+            ("sit@1.0", Pose.sample(clip: assetT.clips["sit"], at: 1.0, rest: skelT)),
+        ]
+        let tigerUsual = Creatures.all.first(where: { $0.species.key == "tigerglb" })?.species.size ?? 1.9
+        let scale: Float = 0.8 / tigerUsual
+        let rot = simd_quatf(angle: 0.9, axis: V3(0, 1, 0))
+        var worstLen: Float = 0
+        var worstPart: Float = 1
+        var totalV = 0, outwardV = 0
+        var perClip: [String] = []
+        for (name, pose) in clips {
+            let mats = Skinning.matrices(pose: pose, skeleton: skelT)
+            var sp: [V3] = [], sn: [V3] = []
+            var clipOut = 0, clipTot = 0
+            for mesh in assetT.meshes where !mesh.isLines {
+                let n = mesh.positions.count
+                guard n > 0 else { continue }
+                Skinning.apply(mesh, matrices: mats, positions: &sp, normals: &sn)
+                // world: scaled by size over Species.size, turned by the yaw
+                var wp = [V3](repeating: .zero, count: sp.count)
+                var wn = [V3](repeating: .zero, count: sn.count)
+                var c = V3.zero
+                for i in 0..<sp.count {
+                    wp[i] = rot.act(sp[i] * scale)
+                    wn[i] = norm(rot.act(sn[i]), V3(0, 1, 0))
+                    c += wp[i]
+                }
+                c /= Float(max(sp.count, 1))
+                var partOut = 0
+                for i in 0..<min(wp.count, wn.count) {
+                    worstLen = max(worstLen, abs(simd_length(wn[i]) - 1))
+                    if simd_dot(wn[i], wp[i] - c) > 0 { partOut += 1 }
+                }
+                let frac = sp.isEmpty ? 0 : Float(partOut) / Float(max(sp.count, 1))
+                worstPart = min(worstPart, frac)
+                clipOut += partOut
+                clipTot += min(wp.count, wn.count)
+            }
+            totalV += clipTot
+            outwardV += clipOut
+            perClip.append("\(name) \(String(format: "%.1f", 100 * Float(clipOut) / Float(max(clipTot, 1))))%")
+        }
+        let fracAll = Float(outwardV) / Float(max(totalV, 1))
+        let ok = fracAll >= 0.75 && worstPart >= 0.5 && worstLen < 1e-3
+        expect(ok, "model normals outward",
+               "tiger.glb skinned, scaled by size/Species.size (\(String(format: "%.3f", scale))) and yawed 0.9 rad: outward dot(normal, vertex - part centroid) > 0 for \(String(format: "%.1f", fracAll * 100))% of \(totalV) vertices (\(perClip.joined(separator: ", "))), weakest part \(String(format: "%.1f", worstPart * 100))%, worst normal length error \(String(format: "%.2e", worstLen))")
+    }
+
+    // MARK: imported tiger cost at 230x75 and at the Detail 6 grid (1512x982)
+
+    do {
+        func perTigerCost(grid: Grid, label: String) -> (per: Double, cells: Int, text: String) {
+            let on = WildScene(place: testPlace, grid: grid, seed: 0x5EED_0002, options: creatureOnlyOptions("tigerglb", count: 3, spread: 0.2))
+            let off = WildScene(place: testPlace, grid: grid, seed: 0x5EED_0002, options: creatureOnlyOptions("tigerglb", on: false))
+            for _ in 0..<20 {
+                on.advance(1.0 / 60.0)
+                on.render()
+            }
+            for _ in 0..<8 { off.render() }
+            func cpuNanos() -> UInt64 {
+                var ts = timespec()
+                clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts)
+                return UInt64(ts.tv_sec) * 1_000_000_000 + UInt64(ts.tv_nsec)
+            }
+            var diffs: [Double] = []
+            let pairs = 60
+            for k in 0..<pairs {
+                if k % 2 == 0 {
+                    on.advance(1.0 / 60.0)
+                    let t0 = cpuNanos(); on.render(); let t1 = cpuNanos()
+                    let t2 = cpuNanos(); off.render(); let t3 = cpuNanos()
+                    diffs.append(Double(t1 - t0) / 1e6 - Double(t3 - t2) / 1e6)
+                } else {
+                    let t2 = cpuNanos(); off.render(); let t3 = cpuNanos()
+                    on.advance(1.0 / 60.0)
+                    let t0 = cpuNanos(); on.render(); let t1 = cpuNanos()
+                    diffs.append(Double(t1 - t0) / 1e6 - Double(t3 - t2) / 1e6)
+                }
+            }
+            let meanDiff = diffs.reduce(0, +) / Double(max(diffs.count, 1))
+            let per = meanDiff / 3
+            let cells = on.drawnCells(of: "tigerglb")
+            return (per, cells, "\(label): \(String(format: "%.3f", per)) ms per tiger (\(cells) cells, paired mean difference \(String(format: "%.3f", meanDiff)) ms over \(pairs) renders)")
+        }
+        let big = perTigerCost(grid: Grid(cols: 230, rows: 75, cellAspect: 2), label: "TestPlace 230x75")
+        // the Detail 6 grid at 1512x982, scale 1: the glyph atlas at 6 pt makes 5x8 px cells, 302x122 cells
+        let atlas = GlyphAtlas(ramp: .ascii, pointSize: 6, scale: 1)
+        let lay = StillRenderer(atlas: atlas, ramp: .ascii).layout(width: 1512, height: 982)
+        let detailGrid = Grid(cols: lay.cols, rows: lay.rows, cellAspect: Float(atlas.cellH) / Float(atlas.cellW))
+        let detail = perTigerCost(grid: detailGrid, label: "Detail 6, 1512x982 (\(detailGrid.cols)x\(detailGrid.rows) cells)")
+        expect(big.per < 0.5 && detail.per < 1.0 && big.cells > 50 && detail.cells > 50, "model imported tiger cost",
+               "3 imported tigers: \(big.text); \(detail.text); must be under 0.5 ms per tiger at 230x75 and under 1.0 ms at Detail 6 = \(big.per < 0.5 && detail.per < 1.0)")
+    }
+}
+
+/// Options with only one species on, the rest off.
+private func creatureOnlyOptions(_ key: String, count: Int = 1, spread: Float? = 0, on: Bool = true) -> SceneOptions {
+    var o = SceneOptions()
+    for type in Creatures.all {
+        let k = type.species.key
+        if k == key {
+            o.species[k] = SpeciesOptions(on: on, count: count, spread: spread)
+        } else {
+            o.species[k] = SpeciesOptions(on: false)
+        }
+    }
+    return o
+}
+
+/// A model species alone on the stage, standing at the start landmark side-on to the eye, in its idle clip at t = 0.
+private func stageSideOnModel(_ key: String, grid: Grid, seed: UInt64 = 0x7163) -> (WildScene, ModelCreature)? {
+    guard let stage = Places.all.first(where: { $0.place.key == "stage" }) else { return nil }
+    let scene = WildScene(place: stage, grid: grid, seed: seed, options: creatureOnlyOptions(key))
+    guard let a = scene.troupe(key)?.animals.first as? ModelCreature else { return nil }
+    let room = scene.room
+    let start = room.landmarks(.start(.ground)).first?.at ?? V3(0, 0, 0.35)
+    let gy = room.ground(start.x, start.z)
+    a.pos = V3(start.x, gy + a.radius, start.z)
+    let eye = scene.cam.pos
+    let toEye = norm(V3(eye.x - start.x, 0, eye.z - start.z), V3(0, 0, 1))
+    let side = norm(simd_cross(V3(0, 1, 0), toEye), V3(1, 0, 0))
+    a.facing = side
+    a.play("idle", fade: 0)
+    a.clipTime = 0
+    a.lookTarget = nil
+    a.lookWeight = 0
+    return (scene, a)
+}
+
+/// What one side-on frame of a model creature shows cell by cell: how many fill, pale, stripe, rim and dot cells it
+/// has, how dark the darkest non-stripe non-rim cell is against the fill, the stripe colour mistakes, the orange hue
+/// of the fill and the mean light on its visible cells.
+private struct TigerLookStats {
+    var total = 0
+    var fillCells = 0
+    var paleCells = 0
+    var stripeCells = 0
+    var bodyCells = 0
+    var bodyStripes = 0
+    var rimCells = 0
+    var dotCells = 0
+    var stripeBad = 0
+    var darkBad = 0
+    var minFillLuma: Float = 1
+    var meanLum: Float = 0
+    var fillHueG: Float = 0
+    var fillHueB: Float = 0
+    var fillLum: Float = 0
+    var paleLum: Float = 0
+    var stripeRowRuns: [Int] = []
+}
+
+@inline(__always) private func cellLuma(_ c: V3) -> Float { 0.3 * c.x + 0.59 * c.y + 0.11 * c.z }
+
+private func tigerLookStats(_ a: ModelCreature, scene: WildScene, grid: Grid) -> TigerLookStats {
+    var out = TigerLookStats()
+    let cols = grid.cols, rows = grid.rows
+    let buf = CellBuffer(cols: cols, rows: rows)
+    let parts = max(a.compiled.asset.parts.count, 1)
+    let ids = Pen.Ids(0..<parts)
+    a.draw(into: buf, cam: scene.cam, light: scene.place.light, ids: ids)
+    var scratch = [Float](repeating: 0, count: cols * rows)
+    WildScene.smoothLights(buf, scratch: &scratch) { _ in 1 }
+    let look = a.look
+    let pal = look.palette ?? ModelLookPalette(fill: tigerOrange, pale: tigerWhite, stripe: tigerStripe)
+    let mask = a.compiled.asset.mask
+    let rimGlyphs: Set<UInt8> = [ch("("), ch(")"), ch("-"), ch("_"), ch("/"), ch("\\")]
+    var cursor = Patch.Cursor(buf)
+    var lumSum: Float = 0
+    var fillR: Float = 0, fillG: Float = 0, fillB: Float = 0
+    var fillLumSum: Float = 0, paleLumSum: Float = 0
+    var stripeGrid = [Bool](repeating: false, count: cols * rows)
+    let fillLuma = cellLuma(tigerOrange)
+    let bodyPart = a.compiled.asset.parts.firstIndex(of: "body") ?? -1
+    for r in 0..<rows {
+        for c in 0..<cols {
+            let i = r * cols + c
+            guard buf.mat[i] == Mat.creature else { continue }
+            let (g, col) = cursor.cell(a, c, r, i, ids: ids)
+            out.total += 1
+            let l = clamp01(buf.lum[i])
+            lumSum += l
+            let par = buf.par[i]
+            let uv = SIMD2<Float>(par.x.isFinite ? par.x : 0, par.y.isFinite ? par.y : 0)
+            let m = mask?.sample(uv: uv) ?? SIMD4<Float>(0, 0, 0, 0)
+            let isDot = par.z.isFinite && par.z >= 0.5 && par.z <= 3.5
+            let isStripe = !isDot && m.x > look.stripeThreshold
+            let onFlank = bodyPart >= 0 && ids.part(buf.oid[i]) == bodyPart
+            if onFlank { out.bodyCells += 1 }
+            if isStripe {
+                out.stripeCells += 1
+                stripeGrid[i] = true
+                if onFlank { out.bodyStripes += 1 }
+                let exp = V3(clamp01(pal.stripe.x * (0.7 + 0.6 * l)), clamp01(pal.stripe.y * (0.7 + 0.6 * l)),
+                             clamp01(pal.stripe.z * (0.7 + 0.6 * l)))
+                if simd_distance(col, exp) > 1e-4 || !rimGlyphs.union([ch("|")]).contains(g) { out.stripeBad += 1 }
+                continue
+            }
+            if isDot {
+                out.dotCells += 1
+                continue
+            }
+            if rimGlyphs.contains(g) {
+                out.rimCells += 1
+                continue
+            }
+            let luma = cellLuma(col)
+            out.minFillLuma = min(out.minFillLuma, luma)
+            if luma < fillLuma * 0.25 - 1e-4 { out.darkBad += 1 }
+            if m.y > look.paleThreshold {
+                out.paleCells += 1
+                paleLumSum += luma
+            } else {
+                out.fillCells += 1
+                fillR += col.x; fillG += col.y; fillB += col.z
+                fillLumSum += luma
+            }
+        }
+    }
+    out.meanLum = out.total > 0 ? lumSum / Float(out.total) : 0
+    if out.fillCells > 0 {
+        out.fillHueG = fillR > 1e-6 ? fillG / fillR : 0
+        out.fillHueB = fillR > 1e-6 ? fillB / fillR : 0
+        out.fillLum = fillLumSum / Float(out.fillCells)
+    }
+    if out.paleCells > 0 { out.paleLum = paleLumSum / Float(out.paleCells) }
+    for r in 0..<rows {
+        var run = 0
+        for c in 0..<cols {
+            if stripeGrid[r * cols + c] {
+                run += 1
+            } else if run > 0 {
+                out.stripeRowRuns.append(run)
+                run = 0
+            }
+        }
+        if run > 0 { out.stripeRowRuns.append(run) }
+    }
+    return out
 }
