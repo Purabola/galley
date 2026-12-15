@@ -29,8 +29,22 @@ public enum AssetLoader {
                     name = (g.meshes[mi]["name"] as? String) ?? ""
                 }
                 if name.hasSuffix(".thread") { name = String(name.dropLast(7)) }
+                // prop meshes are not body parts: they get their own part numbers after the body parts
+                if name.hasPrefix("prop.") { continue }
                 if !name.isEmpty && !parts.contains(name) { parts.append(name) }
             }
+        }
+
+        // Prop meshes (`prop.<name>`) are hidden by default and never count as body parts: each prop gets its own
+        // part number after the body parts, in traversal order.
+        var propParts: [String: Int] = [:]
+        for ni in order {
+            guard g.nodes[ni]["mesh"] != nil else { continue }
+            let mi = try g.meshIndex(ofNode: ni)
+            var name = g.nodeName(ni)
+            if name.isEmpty { name = (g.meshes[mi]["name"] as? String) ?? "mesh\(mi)" }
+            guard name.hasPrefix("prop."), name.count > 5 else { continue }
+            if propParts[name] == nil { propParts[name] = parts.count + propParts.count }
         }
 
         let skeleton = try g.buildSkeleton(tree: tree)
@@ -44,7 +58,12 @@ public enum AssetLoader {
             let mi = try g.meshIndex(ofNode: ni)
             var name = g.nodeName(ni)
             if name.isEmpty { name = (g.meshes[mi]["name"] as? String) ?? "mesh\(mi)" }
-            let part = g.partIndex(for: name, parts: parts)
+            let part: Int
+            if name.hasPrefix("prop.") {
+                part = propParts[name] ?? parts.count
+            } else {
+                part = g.partIndex(for: name, parts: parts)
+            }
             let skinned: Bool
             if let skinVal = node["skin"] {
                 let si = asInt(skinVal) ?? -1
@@ -82,7 +101,9 @@ public enum AssetLoader {
             }
         }
 
-        let baseColor = try g.baseColorTexture()
+        let baseSel = try g.baseColorSelection()
+        let variantInfo = try g.colourVariants(baseTexture: baseSel?.texture, baseImage: baseSel?.imageIndex)
+        let baseColor = variantInfo.baseColor
         let mask = try g.maskTexture(key: key)
         let clips = try g.buildClips(jointMap: jointMap)
 
@@ -99,7 +120,9 @@ public enum AssetLoader {
         let bounds: (min: V3, max: V3) = anyVertex ? (lo, hi) : (.zero, .zero)
 
         return ModelAsset(key: key, parts: parts, meshes: orderedMeshes, skeleton: skeleton, clips: clips,
-                          baseColor: baseColor, mask: mask, bounds: bounds)
+                          baseColor: baseColor, mask: mask, bounds: bounds,
+                          threadColors: variantInfo.threadColors, colourVariants: variantInfo.variants,
+                          defaultColourVariant: variantInfo.defaultName)
     }
 
     // MARK: place
@@ -276,6 +299,13 @@ private func asInt(_ value: Any?) -> Int? {
         return Int(d)
     }
     return nil
+}
+
+/// A glTF linear colour channel (0...1) encoded to sRGB 0...1, the space the engine's base-colour textures and
+/// palettes are in. A value outside 0...1 is clamped; a value that is not a number gives 0.
+private func srgbFromLinear(_ c: Float) -> Float {
+    let v = clamp01(c)
+    return v <= 0.0031308 ? 12.92 * v : 1.055 * pow(v, 1 / 2.4) - 0.055
 }
 
 private func vec3(_ value: Any?, what: String) throws -> V3 {
@@ -1322,7 +1352,9 @@ private struct GLTF {
         return ModelTexture(width: w, height: h, pixels: pixels, isSRGB: isSRGB)
     }
 
-    func baseColorTexture() throws -> ModelTexture? {
+    /// The base colour of the first material with a baseColorTexture: the decoded sRGB texture and the image
+    /// index it came from.
+    func baseColorSelection() throws -> (texture: ModelTexture, imageIndex: Int)? {
         var chosen: [String: Any]? = nil
         for m in materials {
             if let pbr = m["pbrMetallicRoughness"] as? [String: Any],
@@ -1351,7 +1383,115 @@ private struct GLTF {
         }
         let data = try imageData(si, what: "baseColor texture for material '\(matName)'")
         let name = (images[si]["name"] as? String) ?? "image \(si)"
-        return try decodeImage(data, name: name, isSRGB: true)
+        return (try decodeImage(data, name: name, isSRGB: true), si)
+    }
+
+    /// One colour from a glTF linear RGB(A) value (three or four numbers), converted to the sRGB-encoded 0...1
+    /// the engine's palette and textures use. Malformed values throw.
+    private func linearColour(_ value: Any, what: String) throws -> V3 {
+        guard let arr = value as? [Any], arr.count == 3 || arr.count == 4 else {
+            throw AssetError.format("\(what) is not three or four numbers")
+        }
+        var c: [Float] = [0, 0, 0]
+        var seen = 0
+        for item in arr {
+            guard let d = asDouble(item), d.isFinite else {
+                throw AssetError.format("\(what) contains a value that is not a finite number")
+            }
+            let f = Float(d)
+            guard f.isFinite else { throw AssetError.format("\(what) is out of range for Float") }
+            if seen < 3 { c[seen] = srgbFromLinear(f) }
+            seen += 1
+        }
+        return V3(c[0], c[1], c[2])
+    }
+
+    /// Colour variants and thread colours from the materials' extras: `galley.variant` (the default name),
+    /// `galley.variants` = `{name: {baseColor: imageIndex}}` and a thread material's
+    /// `galley.variants.<name>.color`. A material's explicit `baseColorFactor` is its flat thread colour where no
+    /// variant overrides it. `baseTexture` and `baseImage` are the already decoded default base colour; the default
+    /// variant's own base texture replaces it when it gives one. Variants come in knob order: default first, then
+    /// the rest sorted by name.
+    func colourVariants(baseTexture: ModelTexture?, baseImage: Int?) throws
+        -> (baseColor: ModelTexture?, threadColors: [Int: V3], variants: [ModelColourVariant], defaultName: String?) {
+        var defaultName: String? = nil
+        var variantNames = Set<String>()
+        var baseImageByVariant: [String: Int] = [:]
+        var variantThreads: [String: [Int: V3]] = [:]
+        var defaultThreads: [Int: V3] = [:]
+        for (mi, mat) in materials.enumerated() {
+            let matName = (mat["name"] as? String) ?? "material \(mi)"
+            if let pbr = mat["pbrMetallicRoughness"] as? [String: Any],
+               let raw = pbr["baseColorFactor"], !(raw is NSNull) {
+                defaultThreads[mi] = try linearColour(raw, what: "material '\(matName)' baseColorFactor")
+            }
+            guard let extras = mat["extras"] as? [String: Any] else { continue }
+            let galley = (extras["galley"] as? [String: Any]) ?? extras
+            if let dv = galley["variant"], !(dv is NSNull) {
+                guard let s = dv as? String else {
+                    throw AssetError.format("material '\(matName)' extras galley.variant is not a string")
+                }
+                if !s.isEmpty && defaultName == nil { defaultName = s }
+            }
+            guard let vAny = galley["variants"], !(vAny is NSNull) else { continue }
+            guard let dict = vAny as? [String: Any] else {
+                throw AssetError.format("material '\(matName)' extras galley.variants is not an object")
+            }
+            for name in dict.keys.sorted() where !name.isEmpty {
+                guard let entry = dict[name] as? [String: Any] else {
+                    throw AssetError.format("material '\(matName)' variant '\(name)' is not an object")
+                }
+                variantNames.insert(name)
+                if let bcVal = entry["baseColor"], !(bcVal is NSNull) {
+                    guard let img = asInt(bcVal), img >= 0, img < images.count else {
+                        throw AssetError.format("material '\(matName)' variant '\(name)' baseColor image \(bcVal) out of range (file has \(images.count) images)")
+                    }
+                    baseImageByVariant[name] = img
+                }
+                if let colVal = entry["color"], !(colVal is NSNull) {
+                    let c = try linearColour(colVal, what: "material '\(matName)' variant '\(name)' color")
+                    var byMat = variantThreads[name] ?? [:]
+                    byMat[mi] = c
+                    variantThreads[name] = byMat
+                }
+            }
+        }
+        var names = variantNames.sorted()
+        var resolvedDefault: String? = nil
+        if names.isEmpty {
+            resolvedDefault = nil
+        } else if let d = defaultName, names.contains(d) {
+            names.removeAll { $0 == d }
+            names.insert(d, at: 0)
+            resolvedDefault = d
+        } else {
+            resolvedDefault = names.first
+        }
+        var cache: [Int: ModelTexture] = [:]
+        if let bi = baseImage, let bt = baseTexture { cache[bi] = bt }
+        var variants: [ModelColourVariant] = []
+        for name in names {
+            var tex: ModelTexture? = nil
+            if let img = baseImageByVariant[name] {
+                if let hit = cache[img] {
+                    tex = hit
+                } else {
+                    let data = try imageData(img, what: "colour variant '\(name)' baseColor texture")
+                    let imgName = (images[img]["name"] as? String) ?? "image \(img)"
+                    let decoded = try decodeImage(data, name: imgName, isSRGB: true)
+                    cache[img] = decoded
+                    tex = decoded
+                }
+            }
+            var tc = defaultThreads
+            for (m, c) in variantThreads[name] ?? [:] { tc[m] = c }
+            variants.append(ModelColourVariant(name: name, baseColor: tex, threadColors: tc))
+        }
+        var finalBase = baseTexture
+        if let d = resolvedDefault, let v = variants.first(where: { $0.name == d }), let bc = v.baseColor {
+            finalBase = bc
+        }
+        return (finalBase, defaultThreads, variants, resolvedDefault)
     }
 
     func maskTexture(key: String) throws -> ModelTexture? {

@@ -1,6 +1,8 @@
 import Foundation
 import simd
 import Darwin
+import CoreGraphics
+import ImageIO
 import AsciiCore
 
 // Checks for the glTF 2.0 importer: the two fixtures in Tests/Fixtures, the contract in docs/ASSETS.md, and the
@@ -885,6 +887,131 @@ func runImportChecks() {
         expect(embeddedOK && extraOK, "glTF mask sources",
                "embedded image named testdog_mask without a sibling PNG: stripe red 255, eye blue 255, data (not sRGB) = \(embeddedOK); same image found through material extras galley.mask = \(extraOK)")
     }
+
+    // MARK: synthetic asset: skinned thread line, held prop parts, colour variants and thread colours
+
+    do {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("galley-import-checks-\(getpid())", isDirectory: true)
+        try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let url = tempDir.appendingPathComponent("variantprops.glb")
+        let glb = makeVariantPropGLB()
+        try? glb.write(to: url)
+        do {
+            let m = try AssetLoader.animal(url)
+            let names = m.meshes.map(\.name)
+            let orderOK = names == ["body", "head", "head.thread", "prop.cone", "prop.leaf"]
+            let partsOK = m.parts == ["body", "head"]
+            let body = m.meshes.first { $0.name == "body" }
+            let head = m.meshes.first { $0.name == "head" }
+            let thread = m.meshes.first { $0.name == "head.thread" }
+            let cone = m.meshes.first { $0.name == "prop.cone" }
+            let leaf = m.meshes.first { $0.name == "prop.leaf" }
+            // body parts keep their numbers; props sit after them and never become parts
+            let partOK = body?.part == 0 && head?.part == 1 && thread?.part == 1
+                && cone?.part == 2 && leaf?.part == 3 && m.part("prop.cone") == nil && m.part("prop.leaf") == nil
+            // the line primitive kept its JOINTS/WEIGHTS and material
+            let threadOK = thread?.isLines == true && thread?.indices.count == 2
+                && thread?.joints?.count == 2 && thread?.weights?.count == 2 && thread?.material == 1
+            let propSkinnedOK = cone?.isLines == false && cone?.joints?.count == 3 && cone?.weights?.count == 3
+                && leaf?.joints?.count == 3
+            // the synthetic skinned line follows its bone: joint 1 moved up 1 m carries both endpoints
+            var movedOK = false
+            var movedDetail: Float = -1
+            if let th = thread, let j = th.joints, let w = th.weights {
+                var sp: [V3] = [], sn: [V3] = []
+                let root = matrix_identity_float4x4
+                var up = matrix_identity_float4x4
+                up.columns.3 = SIMD4<Float>(0, 1, 0, 1)
+                Skinning.apply(th, matrices: [root, up], positions: &sp, normals: &sn)
+                var ok = sp.count == th.positions.count && sn.count == sp.count
+                for i in 0..<min(sp.count, th.positions.count) {
+                    let bind = th.positions[i]
+                    // weights follow joint 1, which moved up 1 m
+                    let followsBone = Int(j[i].x) == 1 && abs(w[i].x - 1) < 1e-5
+                    let exp = followsBone ? bind + V3(0, 1, 0) : bind
+                    let d = simd_distance(sp[i], exp)
+                    movedDetail = max(movedDetail, d)
+                    if d > 1e-4 { ok = false }
+                    if !followsBone { ok = false }
+                }
+                movedOK = ok
+            }
+            // colour variants: default first, base textures decoded per image index, thread colours converted to sRGB
+            let vnames = m.colourVariants.map(\.name)
+            let variantOK = vnames == ["light", "dark"] && m.defaultColourVariant == "light"
+            func srgb(_ c: Float) -> Float {
+                let v = clamp01(c)
+                return v <= 0.0031308 ? 12.92 * v : 1.055 * pow(v, 1 / 2.4) - 0.055
+            }
+            func firstPixel(_ t: ModelTexture?) -> (Int, Int, Int) {
+                guard let t = t, t.pixels.count >= 4 else { return (-1, -1, -1) }
+                return (Int(t.pixels[0]), Int(t.pixels[1]), Int(t.pixels[2]))
+            }
+            let lightTex = m.colourVariant("light")?.baseColor
+            let darkTex = m.colourVariant("dark")?.baseColor
+            let lp = firstPixel(lightTex), dp = firstPixel(darkTex), bp = firstPixel(m.baseColor)
+            let texOK = lightTex?.width == 2 && lightTex?.height == 2 && lightTex?.isSRGB == true
+                && abs(lp.0 - 255) <= 2 && lp.1 <= 2 && lp.2 <= 2
+                && abs(dp.2 - 255) <= 2 && dp.0 <= 2 && dp.1 <= 2
+                && bp == lp
+            let lightThread = m.colourVariant("light")?.threadColors[1]
+            let darkThread = m.colourVariant("dark")?.threadColors[1]
+            let defaultThread = m.threadColors[1]
+            let threadColourOK = lightThread.map { abs($0.x - 1) < 1e-4 } ?? false
+                && darkThread.map { abs($0.x - srgb(0.2)) < 1e-4 && abs($0.y - srgb(0.2)) < 1e-4 } ?? false
+                && defaultThread.map { abs($0.x - srgb(0.6)) < 1e-4 } ?? false
+            expect(orderOK && partsOK && partOK && threadOK && propSkinnedOK && movedOK && variantOK && texOK
+                   && threadColourOK,
+                   "glTF synthetic props, skinned lines and variants",
+                   "mesh order \(names) = \(orderOK); parts \(m.parts) (props not parts) = \(partsOK); part numbers body \(body?.part ?? -1), head \(head?.part ?? -1), head.thread \(thread?.part ?? -1), prop.cone \(cone?.part ?? -1), prop.leaf \(leaf?.part ?? -1) = \(partOK); head.thread lines \(thread?.isLines ?? false) joints \(thread?.joints?.count ?? 0) weights \(thread?.weights?.count ?? 0) material \(thread?.material ?? -1) = \(threadOK); prop skins cone \(cone?.joints?.count ?? 0)/\(cone?.weights?.count ?? 0) leaf \(leaf?.joints?.count ?? 0) = \(propSkinnedOK); skinned line moved with joint 1 by 1 m, worst error \(String(format: "%.2e", movedDetail)) = \(movedOK); variants \(vnames) default \(String(describing: m.defaultColourVariant)) = \(variantOK); variant textures light \(lp) dark \(dp) base \(bp) = \(texOK); thread colours light \(String(describing: lightThread)), dark \(String(describing: darkThread)), default factor \(String(describing: defaultThread)) (sRGB \(String(format: "%.3f", srgb(0.2)))) = \(threadColourOK)")
+
+            // malformed variant extras throw a clear error
+            func mutate(_ change: (inout [[String: Any]]) -> Void, name: String) -> (ok: Bool, message: String) {
+                guard var (json, bin) = try? GLB.load(url),
+                      var mats = json["materials"] as? [[String: Any]] else { return (false, "no JSON") }
+                change(&mats)
+                json["materials"] = mats
+                let u = tempDir.appendingPathComponent(name)
+                try? makeGLB(json: json, bin: [UInt8](bin)).write(to: u)
+                do {
+                    _ = try AssetLoader.animal(u)
+                    return (false, "did not throw")
+                } catch let e as AssetError {
+                    return (true, e.message)
+                } catch {
+                    return (false, "non-AssetError \(error)")
+                }
+            }
+            let badImage = mutate({ mats in
+                var extras = (mats[0]["extras"] as? [String: Any]) ?? [:]
+                var galley = (extras["galley"] as? [String: Any]) ?? [:]
+                var variants = (galley["variants"] as? [String: Any]) ?? [:]
+                variants["dark"] = ["baseColor": 99]
+                galley["variants"] = variants
+                extras["galley"] = galley
+                mats[0]["extras"] = extras
+            }, name: "bad_variant_image.glb")
+            let badType = mutate({ mats in
+                mats[0]["extras"] = ["galley": ["variants": [1, 2, 3]]]
+            }, name: "bad_variant_type.glb")
+            let badColour = mutate({ mats in
+                var extras = (mats[1]["extras"] as? [String: Any]) ?? [:]
+                var galley = (extras["galley"] as? [String: Any]) ?? [:]
+                galley["variants"] = ["light": ["color": ["red", 1, 1]]]
+                extras["galley"] = galley
+                mats[1]["extras"] = extras
+            }, name: "bad_variant_colour.glb")
+            let badOK = badImage.ok && badImage.message.contains("dark") && badImage.message.contains("99")
+                && badType.ok && badType.message.contains("galley.variants")
+                && badColour.ok && badColour.message.contains("color")
+            expect(badOK, "glTF bad variant extras",
+                   "variant baseColor image 99 throws '\(badImage.message.prefix(80))'; non-object variants throws '\(badType.message.prefix(80))'; non-number variant colour throws '\(badColour.message.prefix(80))'")
+        } catch {
+            expect(false, "glTF synthetic props, skinned lines and variants", "threw \(error)")
+        }
+    }
 }
 
 // MARK: - helpers
@@ -976,6 +1103,162 @@ struct BinBuilder {
     }
 }
 
+
+// MARK: - synthetic animal with a skinned line, props and colour variants
+
+/// A solid-colour PNG (2x2) for embedding in a synthetic glTF.
+private func solidPNG(_ r: UInt8, _ g: UInt8, _ b: UInt8) -> [UInt8] {
+    let w = 2, h = 2
+    var pixels = [UInt8](repeating: 0, count: w * h * 4)
+    for i in 0..<(w * h) {
+        pixels[i * 4] = r
+        pixels[i * 4 + 1] = g
+        pixels[i * 4 + 2] = b
+        pixels[i * 4 + 3] = 255
+    }
+    let space = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+    let info = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+    let image: CGImage? = pixels.withUnsafeMutableBytes { buf -> CGImage? in
+        guard let base = buf.baseAddress,
+              let ctx = CGContext(data: base, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                  space: space, bitmapInfo: info) else { return nil }
+        return ctx.makeImage()
+    }
+    guard let cg = image else { return [] }
+    let data = NSMutableData()
+    guard let dest = CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil) else { return [] }
+    CGImageDestinationAddImage(dest, cg, nil)
+    guard CGImageDestinationFinalize(dest) else { return [] }
+    return [UInt8](data as Data)
+}
+
+/// A synthetic animal following docs/ASSETS.md: one armature with `root` and `bone` (bone 1 m up), parts
+/// `body` and `head`, a skinned line `head.thread` weighted to the bone, two skinned props `prop.cone` and
+/// `prop.leaf`, and material extras giving two colour variants (`light` default, `dark`) with base-colour images and
+/// thread colours. The material's baseColorFactor is the default thread colour.
+func makeVariantPropGLB() -> Data {
+    var bin = BinBuilder()
+    var accessors: [[String: Any]] = []
+    var meshes: [[String: Any]] = []
+
+    func addMesh(_ name: String, positions: [(Float, Float, Float)],
+                 normals: [(Float, Float, Float)]? = nil, uvs: [(Float, Float)]? = nil,
+                 joints: [[UInt8]], weights: [[Float]], indices: [UInt16], mode: Int, material: Int) -> Int {
+        let posView = bin.begin()
+        for p in positions { bin.f32(p.0); bin.f32(p.1); bin.f32(p.2) }
+        bin.endView(posView)
+        var attrs: [String: Any] = [:]
+        attrs["POSITION"] = accessors.count
+        accessors.append(["bufferView": posView, "componentType": 5126, "count": positions.count, "type": "VEC3"])
+        if let normals = normals {
+            let v = bin.begin()
+            for n in normals { bin.f32(n.0); bin.f32(n.1); bin.f32(n.2) }
+            bin.endView(v)
+            attrs["NORMAL"] = accessors.count
+            accessors.append(["bufferView": v, "componentType": 5126, "count": normals.count, "type": "VEC3"])
+        }
+        if let uvs = uvs {
+            let v = bin.begin()
+            for t in uvs { bin.f32(t.0); bin.f32(t.1) }
+            bin.endView(v)
+            attrs["TEXCOORD_0"] = accessors.count
+            accessors.append(["bufferView": v, "componentType": 5126, "count": uvs.count, "type": "VEC2"])
+        }
+        let jv = bin.begin()
+        for j in joints { bin.append(j) }
+        bin.endView(jv)
+        attrs["JOINTS_0"] = accessors.count
+        accessors.append(["bufferView": jv, "componentType": 5121, "count": joints.count, "type": "VEC4"])
+        let wv = bin.begin()
+        for w in weights { for c in w { bin.f32(c) } }
+        bin.endView(wv)
+        attrs["WEIGHTS_0"] = accessors.count
+        accessors.append(["bufferView": wv, "componentType": 5126, "count": weights.count, "type": "VEC4"])
+        let iv = bin.begin()
+        for i in indices { bin.u16(i) }
+        bin.endView(iv)
+        let idxAcc = accessors.count
+        accessors.append(["bufferView": iv, "componentType": 5123, "count": indices.count, "type": "SCALAR"])
+        let mi = meshes.count
+        meshes.append(["name": name, "primitives": [["attributes": attrs, "indices": idxAcc, "mode": mode,
+                                                     "material": material]]])
+        return mi
+    }
+
+    let onRoot: [[UInt8]] = [[0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]]
+    let onBone: [[UInt8]] = [[1, 0, 0, 0], [1, 0, 0, 0], [1, 0, 0, 0]]
+    let wRoot: [[Float]] = [[1, 0, 0, 0], [1, 0, 0, 0], [1, 0, 0, 0]]
+    let wBone: [[Float]] = [[1, 0, 0, 0], [1, 0, 0, 0], [1, 0, 0, 0]]
+    let faceN: [(Float, Float, Float)] = [(0, 0, 1), (0, 0, 1), (0, 0, 1)]
+    let triUV: [(Float, Float)] = [(0, 0), (1, 0), (0, 1)]
+    let triIdx: [UInt16] = [0, 1, 2]
+
+    let body = addMesh("body", positions: [(-0.2, 0, 0), (0.2, 0, 0), (0, 0.5, 0)], normals: faceN, uvs: triUV,
+                       joints: onRoot, weights: wRoot, indices: triIdx, mode: 4, material: 0)
+    let head = addMesh("head", positions: [(-0.1, 0.5, 0), (0.1, 0.5, 0), (0, 0.8, 0)], normals: faceN, uvs: triUV,
+                       joints: onRoot, weights: wRoot, indices: triIdx, mode: 4, material: 0)
+    let thread = addMesh("head.thread", positions: [(0, 0.8, 0), (0, 1.0, 0)],
+                         joints: [[1, 0, 0, 0], [1, 0, 0, 0]], weights: [[1, 0, 0, 0], [1, 0, 0, 0]],
+                         indices: [0, 1], mode: 1, material: 1)
+    let cone = addMesh("prop.cone", positions: [(0.3, 0, 0), (0.5, 0, 0), (0.4, 0.2, 0)], normals: faceN, uvs: triUV,
+                       joints: onBone, weights: wBone, indices: triIdx, mode: 4, material: 0)
+    let leaf = addMesh("prop.leaf", positions: [(-0.5, 0, 0), (-0.3, 0, 0), (-0.4, 0.2, 0)], normals: faceN,
+                       uvs: triUV, joints: onBone, weights: wBone, indices: triIdx, mode: 4, material: 0)
+
+    // inverse bind: root identity, bone at (0, 1, 0) so its inverse bind translates by (0, -1, 0)
+    let ibmView = bin.begin()
+    for v: Float in [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1,
+                     1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, -1, 0, 1] { bin.f32(v) }
+    bin.endView(ibmView)
+    let ibmAccessor = accessors.count
+    accessors.append(["bufferView": ibmView, "componentType": 5126, "count": 2, "type": "MAT4"])
+
+    let lightView = bin.begin()
+    bin.append(solidPNG(255, 0, 0))
+    bin.endView(lightView)
+    let darkView = bin.begin()
+    bin.append(solidPNG(0, 0, 255))
+    bin.endView(darkView)
+
+    let nodes: [[String: Any]] = [
+        ["name": "rig", "children": [1, 3, 4, 5, 6, 7], "extras": ["galley": ["parts": ["body", "head"]]]],
+        ["name": "root", "children": [2]],
+        ["name": "bone", "translation": [0, 1, 0]],
+        ["name": "body", "mesh": body, "skin": 0],
+        ["name": "head", "mesh": head, "skin": 0],
+        ["name": "head.thread", "mesh": thread, "skin": 0],
+        ["name": "prop.cone", "mesh": cone, "skin": 0],
+        ["name": "prop.leaf", "mesh": leaf, "skin": 0],
+    ]
+    let materials: [[String: Any]] = [
+        ["name": "body",
+         "pbrMetallicRoughness": ["baseColorTexture": ["index": 0], "metallicFactor": 0],
+         "extras": ["galley": ["variant": "light",
+                               "variants": ["light": ["baseColor": 0], "dark": ["baseColor": 1]]]]],
+        ["name": "thread",
+         "pbrMetallicRoughness": ["baseColorFactor": [0.6, 0.6, 0.6, 1]],
+         "extras": ["galley": ["variants": ["light": ["color": [1, 1, 1, 1]],
+                                            "dark": ["color": [0.2, 0.2, 0.2, 1]]]]]],
+    ]
+    let json: [String: Any] = [
+        "asset": ["version": "2.0"],
+        "scene": 0,
+        "scenes": [["nodes": [0]]],
+        "nodes": nodes,
+        "meshes": meshes,
+        "materials": materials,
+        "textures": [["source": 0]],
+        "images": [
+            ["name": "light", "bufferView": lightView, "mimeType": "image/png"],
+            ["name": "dark", "bufferView": darkView, "mimeType": "image/png"],
+        ],
+        "skins": [["joints": [1, 2], "inverseBindMatrices": ibmAccessor]],
+        "accessors": accessors,
+        "bufferViews": bin.bufferViews,
+        "buffers": [["byteLength": bin.bytes.count]],
+    ]
+    return makeGLB(json: json, bin: bin.bytes)
+}
 
 // MARK: - synthetic layout with variants
 

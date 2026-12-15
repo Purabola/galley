@@ -60,6 +60,88 @@ private func poseEqual(_ a: Pose, _ b: Pose, tol: Float = 1e-5) -> Bool {
 
 private func identityQuat() -> simd_quatf { simd_quatf(ix: 0, iy: 0, iz: 0, r: 1) }
 
+/// A `ModelCreature` drawn from any compiled model, with no scene around it (checking the imported-model paths that
+/// need a synthetic asset or an asset whose species class is not registered yet).
+private class AssetProbe: ModelCreature {
+    private static let probeSpecies = Species(
+        key: "assetprobe", name: "asset probe", names: "asset probes", title: "Asset probe",
+        about: "A probe on an imported asset, for checks.", realms: [.ground], home: [], size: 1.0, most: 1,
+        parts: 16, heft: 1)
+
+    override class var species: Species { probeSpecies }
+
+    required init(_ birth: Birth) { super.init(birth) }
+
+    override init(compiled model: CompiledModel) { super.init(compiled: model) }
+}
+
+/// The flycatcher asset with a plumage choice knob built from its colour variants by `colourKnob`.
+private final class PlumageProbe: ModelCreature {
+    private static let probeSpecies = Species(
+        key: "plumageprobe", name: "plumage probe", names: "plumage probes", title: "Plumage probe",
+        about: "A flycatcher asset probe, for checks.", realms: [.ground], home: [], size: 1.0, most: 1,
+        parts: 16, heft: 1,
+        knobs: [PlumageProbe.colourKnob(key: "plumage", title: "Plumage", about: "White or rufous.")])
+
+    override class var species: Species { probeSpecies }
+    override class var assetKey: String { "flycatcher" }
+
+    required init(_ birth: Birth) { super.init(birth) }
+
+    override init(compiled model: CompiledModel) { super.init(compiled: model) }
+}
+
+/// A probe that overrides `bodyPitch` with a fixed quarter turn instead of storing it.
+private final class PitchedProbe: AssetProbe {
+    override var bodyPitch: Float {
+        get { .pi / 2 }
+        set { _ = newValue }
+    }
+}
+
+/// A camera that frames `points` from `direction` (the direction from the target towards the eye) on a `cols` x
+/// `rows` grid, with enough margin that the whole shape is inside the picture.
+private func cameraFraming(_ points: [V3], cols: Int, rows: Int, direction: V3) -> Camera {
+    var lo = V3(repeating: .greatestFiniteMagnitude)
+    var hi = V3(repeating: -.greatestFiniteMagnitude)
+    for p in points {
+        lo = simd_min(lo, p)
+        hi = simd_max(hi, p)
+    }
+    if points.isEmpty { lo = .zero; hi = .zero }
+    let c = (lo + hi) * 0.5
+    let extent = max(hi.x - lo.x, max(hi.y - lo.y, hi.z - lo.z))
+    let size = extent.isFinite && extent > 1e-3 ? extent : 1
+    let dir = norm(direction, V3(0, 0, 1))
+    let dist = size * 2.4
+    var cam = Camera()
+    cam.pos = c + dir * dist
+    cam.fwd = norm(-dir, V3(0, 0, -1))
+    cam.up = abs(cam.fwd.y) > 0.98 ? V3(0, 0, 1) : V3(0, 1, 0)
+    cam.right = norm(simd_cross(cam.fwd, cam.up), V3(1, 0, 0))
+    cam.cx = Float(cols) * 0.5
+    cam.cy = Float(rows) * 0.5
+    cam.aspect = 2
+    cam.frame(rows: rows, height: size * 1.7, at: dist)
+    cam.hazeFrom = 1000
+    return cam
+}
+
+/// x, y, z of a point as a colour: the expected palette formula `Shade.color` clamped to 0...1.
+private func clampColour(_ c: V3) -> V3 { V3(clamp01(c.x), clamp01(c.y), clamp01(c.z)) }
+
+/// A 32x32 or smaller texture's mean RGB as 0...1.
+private func meanColour(_ tex: ModelTexture?) -> V3 {
+    guard let t = tex, t.width > 0, t.height > 0, t.pixels.count >= t.width * t.height * 4 else { return .zero }
+    var s = V3.zero
+    let n = t.width * t.height
+    for i in 0..<n {
+        let o = i * 4
+        s += V3(Float(t.pixels[o]), Float(t.pixels[o + 1]), Float(t.pixels[o + 2])) / 255
+    }
+    return s / Float(n)
+}
+
 private func skinAll(_ asset: ModelAsset, _ pose: Pose, skeleton: ModelSkeleton) -> [[V3]] {
     let mats = Skinning.matrices(pose: pose, skeleton: skeleton)
     var out: [[V3]] = []
@@ -1128,6 +1210,592 @@ func runModelChecks() {
         let detail = perTigerCost(grid: detailGrid, label: "Detail 6, 1512x982 (\(detailGrid.cols)x\(detailGrid.rows) cells)")
         expect(big.per < 0.5 && detail.per < 1.0 && big.cells > 50 && detail.cells > 50, "model imported tiger cost",
                "3 imported tigers: \(big.text); \(detail.text); must be under 0.5 ms per tiger at 230x75 and under 1.0 ms at Detail 6 = \(big.per < 0.5 && detail.per < 1.0)")
+    }
+
+    // MARK: skinned thread lines: a synthetic skinned line follows its bone; flycatcher's ribbon moves in fly
+
+    do {
+        // --- synthetic: a skeleton whose bone rises 1 m, a line weighted to it, drawn through ModelCreature
+        let restQ = identityQuat()
+        var invBone = matrix_identity_float4x4
+        invBone.columns.3 = SIMD4<Float>(0, -1, 0, 1)
+        let skelS = ModelSkeleton(names: ["root", "bone"], parents: [-1, 0],
+                                  inverseBind: [matrix_identity_float4x4, invBone],
+                                  restTranslation: [.zero, V3(0, 1, 0)],
+                                  restRotation: [restQ, restQ], restScale: [V3(1, 1, 1), V3(1, 1, 1)])
+        let sway = ModelClip(name: "sway", duration: 1, loop: true, speed: 0, channels: [
+            ModelClip.Channel(joint: 1, path: .translation, interpolation: .linear, times: [0, 1],
+                              values: [SIMD4<Float>(0, 1, 0, 0), SIMD4<Float>(0, 2, 0, 0)])
+        ])
+        let lineMesh = ModelMesh(name: "body.thread", part: 0, positions: [V3(0, 0, 0), V3(0, 0.2, 0)],
+                                 joints: [SIMD4<UInt16>(1, 0, 0, 0), SIMD4<UInt16>(1, 0, 0, 0)],
+                                 weights: [SIMD4<Float>(1, 0, 0, 0), SIMD4<Float>(1, 0, 0, 0)],
+                                 indices: [0, 1], isLines: true, material: 0)
+        let synthAsset = ModelAsset(key: "swayline", parts: ["body"], meshes: [lineMesh], skeleton: skelS,
+                                    clips: ["sway": sway], bounds: (V3(0, 0, 0), V3(0, 1, 0)))
+        let lineProbe = AssetProbe(compiled: CompiledModel(asset: synthAsset, features: [], bodyLength: 0.2,
+                                                           isPlaceholder: false))
+        // direct skinning: at t = 0.5 the bone has risen 0.5 m and carries both endpoints
+        let poseMid = Pose.sample(clip: sway, at: 0.5, rest: skelS)
+        let mats = Skinning.matrices(pose: poseMid, skeleton: skelS)
+        var sp: [V3] = [], sn: [V3] = []
+        Skinning.apply(lineMesh, matrices: mats, positions: &sp, normals: &sn)
+        let liftOK = sp.count == 2 && simd_distance(sp[0], V3(0, 0.5, 0)) < 1e-4
+            && simd_distance(sp[1], V3(0, 0.7, 0)) < 1e-4
+        // drawn through ModelCreature: the line moves up the picture between clip time 0 and 0.5
+        let colsS = 80, rowsS = 60
+        var camSynth = Camera()
+        camSynth.pos = V3(2, 0.5, 0)
+        camSynth.fwd = V3(-1, 0, 0)
+        camSynth.up = V3(0, 1, 0)
+        camSynth.right = norm(simd_cross(camSynth.fwd, camSynth.up))
+        camSynth.cx = Float(colsS) / 2
+        camSynth.cy = Float(rowsS) / 2
+        camSynth.focal = 100
+        camSynth.aspect = 2
+        camSynth.hazeFrom = 1000
+        let idsS = Pen.Ids(0..<16)
+        func rowCentroid(_ p: ModelCreature) -> (n: Int, row: Float) {
+            let buf = CellBuffer(cols: colsS, rows: rowsS)
+            p.draw(into: buf, cam: camSynth, light: lightDir, ids: idsS)
+            var n = 0, sum: Float = 0
+            for r in 0..<rowsS {
+                for c in 0..<colsS where buf.mat[r * colsS + c] == Mat.creature {
+                    n += 1
+                    sum += Float(r) + 0.5
+                }
+            }
+            return (n, n > 0 ? sum / Float(n) : 0)
+        }
+        lineProbe.clipTime = 0
+        let draw0 = rowCentroid(lineProbe)
+        lineProbe.clipTime = 0.5
+        let draw1 = rowCentroid(lineProbe)
+        let drawMoveOK = draw0.n > 0 && draw1.n > 0 && draw1.row < draw0.row - 5
+
+        // --- flycatcher.glb: the ribbon ends of tail.thread move between two frames of `fly`
+        let flyC = ModelCreature.compiledModel("flycatcher")
+        let flyA = flyC.asset
+        guard let flySkel = flyA.skeleton, let flyClip = flyA.clips["fly"],
+              let ribbon = flyA.meshes.first(where: { $0.name == "tail.thread" }) else {
+            expect(false, "model skinned thread lines", "flycatcher.glb has no skeleton, fly clip or tail.thread")
+            return
+        }
+        let ribbonShapeOK = ribbon.isLines && ribbon.joints?.count == ribbon.positions.count
+            && ribbon.weights?.count == ribbon.positions.count && ribbon.part == flyA.part("tail")
+        func ribbonAt(_ t: Float) -> [V3] {
+            let pose = Pose.sample(clip: flyClip, at: t, rest: flySkel)
+            let m = Skinning.matrices(pose: pose, skeleton: flySkel)
+            var p: [V3] = [], n: [V3] = []
+            Skinning.apply(ribbon, matrices: m, positions: &p, normals: &n)
+            return p
+        }
+        let restM = Skinning.matrices(pose: Pose(rest: flySkel), skeleton: flySkel)
+        var rp: [V3] = [], rn: [V3] = []
+        Skinning.apply(ribbon, matrices: restM, positions: &rp, normals: &rn)
+        var restErr: Float = 0
+        for i in 0..<min(rp.count, ribbon.positions.count) {
+            restErr = max(restErr, simd_distance(rp[i], ribbon.positions[i]))
+        }
+        let f0 = ribbonAt(0), f1 = ribbonAt(flyClip.duration * 0.5)
+        var moved: Float = 0
+        var movedIndex = -1
+        for i in 0..<min(f0.count, f1.count) {
+            let d = simd_distance(f0[i], f1[i])
+            if d > moved { moved = d; movedIndex = i }
+        }
+        let ribbonMoveOK = f0.count == ribbon.positions.count && f0.count >= 2 && moved > 0.01 && restErr < 1e-4
+        // drawn between the same two frames of fly: the thread cells' positions or depths change
+        let flyProbe = PlumageProbe(compiled: flyC)
+        flyProbe.play("fly", fade: 0)
+        let camRibbon = cameraFraming(ribbon.positions, cols: 120, rows: 60, direction: V3(1, 0, 0))
+        let idsF = Pen.Ids(0..<16)
+        func drawRibbon(_ t: Float) -> CellBuffer {
+            flyProbe.clipTime = t
+            let buf = CellBuffer(cols: 120, rows: 60)
+            flyProbe.draw(into: buf, cam: camRibbon, light: lightDir, ids: idsF)
+            return buf
+        }
+        let rbA = drawRibbon(0), rbB = drawRibbon(flyClip.duration * 0.5)
+        var cellsA = 0, cellsB = 0, diffCells = 0
+        for i in 0..<(120 * 60) {
+            let a = rbA.mat[i] == Mat.creature, b = rbB.mat[i] == Mat.creature
+            if a { cellsA += 1 }
+            if b { cellsB += 1 }
+            if a != b || rbA.par[i] != rbB.par[i] || abs(rbA.depth[i] - rbB.depth[i]) > 1e-5 { diffCells += 1 }
+        }
+        let drawnMoveOK = cellsA > 0 && cellsB > 0 && diffCells > 0
+        expect(liftOK && drawMoveOK && ribbonShapeOK && ribbonMoveOK && drawnMoveOK, "model skinned thread lines",
+               "synthetic line weighted to a bone rising 1 m: skinning at t=0.5 puts the ends at \(sp.first ?? .zero) and \(sp.last ?? .zero) (want (0,0.5,0), (0,0.7,0)) = \(liftOK); drawn through ModelCreature, mean cell row \(String(format: "%.1f", draw0.row)) at t=0 -> \(String(format: "%.1f", draw1.row)) at t=0.5 (\(draw0.n)/\(draw1.n) cells) = \(drawMoveOK); flycatcher.glb tail.thread lines \(ribbon.isLines), skinned per vertex (\(ribbon.joints?.count ?? 0) joints for \(ribbon.positions.count) verts), part tail = \(ribbonShapeOK); rest pose skinned vs bind worst \(String(format: "%.2e", restErr)) m; fly frames t=0 vs \(String(format: "%.2f", flyClip.duration * 0.5)) s: ribbon endpoint \(max(movedIndex, 0)) moved \(String(format: "%.4f", moved)) m = \(ribbonMoveOK); drawn ribbon \(cellsA)/\(cellsB) cells differ at \(diffCells) cells = \(drawnMoveOK)")
+    }
+
+    // MARK: colour variants: flycatcher white/rufous base colours, knob switching, live thread colour
+
+    do {
+        let compiledF = ModelCreature.compiledModel("flycatcher")
+        let a = compiledF.asset
+        let names = a.colourVariants.map(\.name)
+        let white = a.colourVariant("white"), rufous = a.colourVariant("rufous")
+        let namesOK = names == ["white", "rufous"] && a.defaultColourVariant == "white"
+        let texOK = white?.baseColor?.width == 1024 && white?.baseColor?.height == 1024
+            && rufous?.baseColor?.width == 1024 && rufous?.baseColor?.height == 1024
+            && a.baseColor != nil && a.baseColor?.pixels == white?.baseColor?.pixels
+        let wLow = compiledF.variantBaseLow["white"], rLow = compiledF.variantBaseLow["rufous"]
+        let lowOK = wLow?.width == 32 && wLow?.height == 32 && rLow?.width == 32 && rLow?.height == 32
+        let mw = meanColour(wLow), mr = meanColour(rLow)
+        let meanDist = simd_distance(mw, mr)
+        let lumaW = 0.3 * mw.x + 0.59 * mw.y + 0.11 * mw.z
+        let lumaR = 0.3 * mr.x + 0.59 * mr.y + 0.11 * mr.z
+        let rbW = mw.x / max(mw.z, 1e-4), rbR = mr.x / max(mr.z, 1e-4)
+        let meanOK = meanDist > 0.1 && lumaW > lumaR && rbR > rbW
+        func srgb(_ c: Float) -> Float {
+            let v = clamp01(c)
+            return v <= 0.0031308 ? 12.92 * v : 1.055 * pow(v, 1 / 2.4) - 0.055
+        }
+        let wThread = white?.threadColors[1], rThread = rufous?.threadColors[1]
+        let threadColourOK = wThread.map { abs($0.x - srgb(0.86)) < 1e-4 && abs($0.y - srgb(0.86)) < 1e-4
+            && abs($0.z - srgb(0.84)) < 1e-4 } ?? false
+            && (rThread.map { abs($0.x - srgb(0.4)) < 1e-4 && abs($0.y - srgb(0.068)) < 1e-4
+                && abs($0.z - srgb(0.01)) < 1e-4 } ?? false)
+        // the model creature exposes the names, a knob over them, and starts on the default variant
+        let probe = PlumageProbe(compiled: compiledF)
+        let apiOK = PlumageProbe.colourVariants() == ["white", "rufous"]
+        var knobOK = false
+        if let knob = PlumageProbe.species.knobs.first(where: { $0.key == "plumage" }) {
+            if case .choice(let words) = knob.kind { knobOK = words == ["white", "rufous"] && knob.title == "Plumage" }
+        }
+        let startOK = probe.colourVariant == "white"
+
+        // find the texel where the two 32x32 copies differ most and sample a painted cell there through probe.cell
+        var bestUV = SIMD2<Float>(0.5, 0.5)
+        var bestD: Float = -1
+        if let wl = wLow, let rl = rLow, wl.pixels.count >= 32 * 32 * 4, rl.pixels.count >= 32 * 32 * 4 {
+            for y in 0..<32 {
+                for x in 0..<32 {
+                    let i = (y * 32 + x) * 4
+                    let d = abs(Float(wl.pixels[i]) - Float(rl.pixels[i]))
+                        + abs(Float(wl.pixels[i + 1]) - Float(rl.pixels[i + 1]))
+                        + abs(Float(wl.pixels[i + 2]) - Float(rl.pixels[i + 2]))
+                    if d > bestD { bestD = d; bestUV = SIMD2<Float>((Float(x) + 0.5) / 32, (Float(y) + 0.5) / 32) }
+                }
+            }
+        }
+        let lowSpaceOK = bestD > 20
+        // the low copy texel under bestUV, read back from the texture itself
+        func lowTexel(_ tex: ModelTexture?, _ uv: SIMD2<Float>) -> V3 {
+            guard let t = tex, t.width == 32, t.height == 32, t.pixels.count >= 32 * 32 * 4 else { return .zero }
+            let x = max(0, min(31, Int(uv.x * 32)))
+            let y = max(0, min(31, Int(uv.y * 32)))
+            let i = (y * 32 + x) * 4
+            return V3(Float(t.pixels[i]), Float(t.pixels[i + 1]), Float(t.pixels[i + 2])) / 255
+        }
+        func cellAt(_ p: ModelCreature, parZ: Float) -> (glyph: UInt8, color: V3) {
+            let cols = 5, rows = 5
+            let buf = CellBuffer(cols: cols, rows: rows)
+            for r in 0..<rows {
+                for c in 0..<cols {
+                    let i = r * cols + c
+                    buf.mat[i] = Mat.creature
+                    buf.oid[i] = 0
+                    buf.depth[i] = 1
+                    buf.lum[i] = 1
+                    buf.par[i] = V3(bestUV.x, bestUV.y, parZ)
+                }
+            }
+            var cur = Patch.Cursor(buf)
+            return cur.cell(p, cols / 2, rows / 2, (rows / 2) * cols + cols / 2, ids: Pen.Ids(0..<16))
+        }
+        let lookDefault = ModelLook()
+        let whiteCell = cellAt(probe, parZ: 0)
+        let whiteExp = clampColour(Shade.color(lowTexel(wLow, bestUV), lum: 1))
+        let whiteOK = simd_distance(whiteCell.color, whiteExp) < 1e-4 && whiteCell.glyph == lookDefault.fill.glyph(1)
+        // a flat thread cell: par.z -1 is the first thread material (material 1, the ribbon) in the palette
+        let threadWhite = cellAt(probe, parZ: -1)
+        let threadWhiteOK = wThread.map { simd_distance(threadWhite.color,
+                                                        clampColour(Shade.color($0, lum: 1))) < 1e-4 } ?? false
+
+        // switch the knob live: the base cell and the thread cell both follow, with no reload
+        probe.set("plumage", to: "rufous")
+        let rufousCell = cellAt(probe, parZ: 0)
+        let threadRufous = cellAt(probe, parZ: -1)
+        let rufousExp = clampColour(Shade.color(lowTexel(rLow, bestUV), lum: 1))
+        let switchOK = probe.colourVariant == "rufous"
+            && simd_distance(rufousCell.color, rufousExp) < 1e-4
+            && simd_distance(rufousCell.color, whiteCell.color) > 0.05
+            && (rThread.map { simd_distance(threadRufous.color, clampColour(Shade.color($0, lum: 1))) < 1e-4 } ?? false)
+            && simd_distance(threadRufous.color, threadWhite.color) > 0.05
+
+        // an unknown word is ignored; switching back restores the white colours
+        probe.set("plumage", to: "green")
+        let ignoredOK = probe.colourVariant == "rufous"
+            && simd_distance(cellAt(probe, parZ: 0).color, rufousCell.color) < 1e-6
+        probe.set("plumage", to: "white")
+        let backOK = probe.colourVariant == "white"
+            && simd_distance(cellAt(probe, parZ: 0).color, whiteCell.color) < 1e-6
+            && simd_distance(cellAt(probe, parZ: -1).color, threadWhite.color) < 1e-6
+        // two creatures keep their own variant state
+        let probeB = PlumageProbe(compiled: compiledF)
+        probe.set("plumage", to: "rufous")
+        let independentOK = probeB.colourVariant == "white" && probe.colourVariant == "rufous"
+
+        // drawn flycatcher threads carry the negative palette code, and resolve to the rufous colour after switch
+        let ribbonMesh = a.meshes.first { $0.name == "tail.thread" }!
+        let cam = cameraFraming(ribbonMesh.positions, cols: 120, rows: 60, direction: V3(1, 0, 0))
+        let ids = Pen.Ids(0..<16)
+        func drawnThreadCellColour(_ p: ModelCreature) -> (n: Int, colour: V3) {
+            let buf = CellBuffer(cols: 120, rows: 60)
+            p.draw(into: buf, cam: cam, light: lightDir, ids: ids)
+            var cur = Patch.Cursor(buf)
+            var n = 0
+            var sum = V3.zero
+            for r in 0..<60 {
+                for c in 0..<120 {
+                    let i = r * 120 + c
+                    guard buf.mat[i] == Mat.creature, buf.par[i].z <= -0.5 else { continue }
+                    let cell = cur.cell(p, c, r, i, ids: ids)
+                    sum += cell.color
+                    n += 1
+                }
+            }
+            return (n, n > 0 ? sum / Float(n) : .zero)
+        }
+        let dWhite = drawnThreadCellColour(probeB)
+        let dRufous = drawnThreadCellColour(probe)
+        let drawnOK = dWhite.n > 0 && dRufous.n > 0 && simd_distance(dWhite.colour, dRufous.colour) > 0.05
+
+        expect(namesOK && texOK && lowOK && meanOK && threadColourOK && apiOK && knobOK && startOK && lowSpaceOK
+               && whiteOK && threadWhiteOK && switchOK && ignoredOK && backOK && independentOK && drawnOK,
+               "model colour variants",
+               "flycatcher.glb variants \(names), default \(String(describing: a.defaultColourVariant)) = \(namesOK); both base textures 1024x1024, default base is white = \(texOK); 32x32 low copies differ at texel \(bestUV): mean white (\(String(format: "%.3f", mw.x)), \(String(format: "%.3f", mw.y)), \(String(format: "%.3f", mw.z))) luma \(String(format: "%.3f", lumaW)) R/B \(String(format: "%.2f", rbW)) vs rufous (\(String(format: "%.3f", mr.x)), \(String(format: "%.3f", mr.y)), \(String(format: "%.3f", mr.z))) luma \(String(format: "%.3f", lumaR)) R/B \(String(format: "%.2f", rbR)), distance \(String(format: "%.3f", meanDist)) = \(meanOK); thread colours white/rufous linear->sRGB = \(threadColourOK); colourVariants() \(PlumageProbe.colourVariants()) = \(apiOK), colourKnob choice = \(knobOK), starts white = \(startOK), low copies differ by \(String(format: "%.1f", bestD))/255 = \(lowSpaceOK); cell colour matches low texel = \(whiteOK), thread palette colour = \(threadWhiteOK); set(\"plumage\",\"rufous\") switches base cell and thread live = \(switchOK), unknown word ignored = \(ignoredOK), back to white = \(backOK), two creatures independent = \(independentOK); drawn ribbon thread cells \(dWhite.n) white vs \(dRufous.n) rufous, mean colours differ = \(drawnOK)")
+    }
+
+    // MARK: held props: hidden by default, showProp, own part number after body parts
+
+    do {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("galley-model-checks-\(getpid())", isDirectory: true)
+        try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let url = tempDir.appendingPathComponent("variantprops.glb")
+        var assetOpt: ModelAsset? = nil
+        do {
+            try makeVariantPropGLB().write(to: url)
+            assetOpt = try AssetLoader.animal(url)
+        } catch {
+            expect(false, "model props", "the synthetic prop asset could not be loaded: \(error)")
+            return
+        }
+        guard let pa = assetOpt else { return }
+        let compiledP = CompiledModel(asset: pa, features: [], bodyLength: 1, isPlaceholder: false)
+        let probe = AssetProbe(compiled: compiledP)
+        let cols = 100, rows = 60
+        let allPts = pa.meshes.flatMap { $0.positions }
+        let cam = cameraFraming(allPts, cols: cols, rows: rows, direction: V3(0, 0, 1))
+        let ids = Pen.Ids(0..<16)
+        func draw() -> CellBuffer {
+            let buf = CellBuffer(cols: cols, rows: rows)
+            probe.draw(into: buf, cam: cam, light: lightDir, ids: ids)
+            return buf
+        }
+        func countCells(_ buf: CellBuffer, part: Int) -> Int {
+            var n = 0
+            for i in 0..<(cols * rows) where buf.mat[i] == Mat.creature && ids.part(buf.oid[i]) == part { n += 1 }
+            return n
+        }
+        let bodyPart = pa.part("body") ?? 0, headPart = pa.part("head") ?? 1
+        let conePart = pa.meshes.first { $0.name == "prop.cone" }?.part ?? -1
+        let leafPart = pa.meshes.first { $0.name == "prop.leaf" }?.part ?? -1
+        let partOK = conePart == pa.parts.count && leafPart == pa.parts.count + 1 && conePart != bodyPart
+            && leafPart != headPart && pa.parts == ["body", "head"]
+        // hidden by default: body and head draw, neither prop does
+        let b0 = draw()
+        let cBody0 = countCells(b0, part: bodyPart), cHead0 = countCells(b0, part: headPart)
+        let cCone0 = countCells(b0, part: conePart), cLeaf0 = countCells(b0, part: leafPart)
+        let hiddenOK = cBody0 > 0 && cHead0 > 0 && cCone0 == 0 && cLeaf0 == 0
+            && !probe.isPropShown("cone") && !probe.isPropShown("prop.leaf")
+        // show one prop: it appears with its own part id, the other stays hidden, the body is untouched
+        probe.showProp("cone", true)
+        let b1 = draw()
+        let cCone1 = countCells(b1, part: conePart), cLeaf1 = countCells(b1, part: leafPart)
+        var bodySame = true
+        for i in 0..<(cols * rows) {
+            let isBody = b0.mat[i] == Mat.creature && ids.part(b0.oid[i]) == bodyPart
+            if isBody {
+                if !(b1.mat[i] == Mat.creature && ids.part(b1.oid[i]) == bodyPart && b1.depth[i] == b0.depth[i]
+                     && b1.par[i] == b0.par[i]) { bodySame = false }
+            } else if b1.mat[i] == Mat.creature && ids.part(b1.oid[i]) == bodyPart {
+                bodySame = false
+            }
+        }
+        let showConeOK = cCone1 > 0 && cLeaf1 == 0 && bodySame && probe.isPropShown("cone")
+            && !probe.isPropShown("leaf")
+        // showing the second prop works by full mesh name too
+        probe.showProp("prop.leaf", true)
+        let b2 = draw()
+        let showLeafOK = countCells(b2, part: leafPart) > 0 && probe.isPropShown("prop.leaf")
+        // hiding the first takes it away again
+        probe.showProp("cone", false)
+        let b3 = draw()
+        let hideOK = countCells(b3, part: conePart) == 0 && countCells(b3, part: leafPart) > 0
+        // an unknown or empty prop name is ignored, and props never count as body parts
+        probe.showProp("nope", true)
+        probe.showProp("", true)
+        probe.showProp("prop.", true)
+        let unknownOK = !probe.isPropShown("nope") && probe.isPropShown("leaf")
+        expect(partOK && hiddenOK && showConeOK && showLeafOK && hideOK && unknownOK, "model props",
+               "synthetic asset parts \(pa.parts), prop part numbers cone \(conePart) leaf \(leafPart) (after \(pa.parts.count) body parts) = \(partOK); hidden by default: body \(cBody0) cells, head \(cHead0), cone \(cCone0), leaf \(cLeaf0) = \(hiddenOK); showProp(\"cone\", true): cone \(cCone1) cells, leaf \(cLeaf1), body cells unchanged \(bodySame) = \(showConeOK); showProp(\"prop.leaf\", true): leaf \(countCells(b2, part: leafPart)) cells = \(showLeafOK); showProp(\"cone\", false): cone \(countCells(b3, part: conePart)) cells, leaf \(countCells(b3, part: leafPart)) = \(hideOK); unknown/empty prop names ignored = \(unknownOK)")
+    }
+
+    // MARK: body pitch: +Z to +Y at 90 degrees, around the origin before yaw, overridable
+
+    do {
+        func markerMesh(_ name: String, part: Int, at p: V3) -> ModelMesh {
+            ModelMesh(name: name, part: part, positions: [p, p + V3(0, 0, 0.05)], uvs: [SIMD2<Float>(0, 0), SIMD2<Float>(0, 0)],
+                      indices: [0, 1], isLines: true, material: 0)
+        }
+        let pitchAsset = ModelAsset(key: "pitchprobe", parts: ["front", "side"],
+                                    meshes: [markerMesh("front", part: 0, at: V3(0, 0, 1)),
+                                             markerMesh("side", part: 1, at: V3(1, 0, 0))])
+        let pitchCompiled = CompiledModel(asset: pitchAsset, features: [], bodyLength: 2, isPlaceholder: false)
+        let cols = 120, rows = 80
+        var cam = Camera()
+        cam.pos = V3(0, 0, 6)
+        cam.fwd = V3(0, 0, -1)
+        cam.up = V3(0, 1, 0)
+        cam.right = V3(1, 0, 0)
+        cam.cx = Float(cols) / 2
+        cam.cy = Float(rows) / 2
+        cam.focal = 120
+        cam.aspect = 2
+        cam.hazeFrom = 1000
+        let ids = Pen.Ids(0..<16)
+        func centroid(_ p: ModelCreature, part: Int) -> (n: Int, col: Float, row: Float) {
+            let buf = CellBuffer(cols: cols, rows: rows)
+            p.draw(into: buf, cam: cam, light: lightDir, ids: ids)
+            var n = 0, sc: Float = 0, sr: Float = 0
+            for r in 0..<rows {
+                for c in 0..<cols {
+                    let i = r * cols + c
+                    if buf.mat[i] == Mat.creature && ids.part(buf.oid[i]) == part {
+                        n += 1
+                        sc += Float(c) + 0.5
+                        sr += Float(r) + 0.5
+                    }
+                }
+            }
+            return (n, n > 0 ? sc / Float(n) : -999, n > 0 ? sr / Float(n) : -999)
+        }
+        let probe = AssetProbe(compiled: pitchCompiled)
+        // rotate a model point the way the spec says: pitch about +X (positive lifts +Z to +Y) then yaw
+        func rotPoint(_ p: V3, yaw: Float, pitch: Float) -> V3 {
+            let q = simd_quatf(angle: yaw, axis: V3(0, 1, 0)) * simd_quatf(angle: -pitch, axis: V3(1, 0, 0))
+            return q.act(p)
+        }
+        let origin = probe.pos - V3(0, probe.radius, 0)
+        func nearProjected(_ p: ModelCreature, part: Int, modelPoint: V3, yaw: Float, pitch: Float) -> (ok: Bool, dx: Float, dy: Float, n: Int) {
+            let c = centroid(p, part: part)
+            let exp = cam.project(origin + rotPoint(modelPoint, yaw: yaw, pitch: pitch) * p.modelScale)
+            let dx = c.col - exp.x, dy = c.row - exp.y
+            return (c.n > 0 && abs(dx) <= 3 && abs(dy) <= 3, dx, dy, c.n)
+        }
+        // pitch 90 degrees maps the model's +Z to world +Y: front marker lands where (0, 1, 0) projects
+        probe.facing = V3(0, 0, 1)
+        probe.bodyPitch = 0
+        let flat = nearProjected(probe, part: 0, modelPoint: V3(0, 0, 1), yaw: 0, pitch: 0)
+        let flat2 = centroid(probe, part: 0)
+        probe.bodyPitch = .pi / 2
+        let up = nearProjected(probe, part: 0, modelPoint: V3(0, 0, 1), yaw: 0, pitch: .pi / 2)
+        let side = nearProjected(probe, part: 1, modelPoint: V3(1, 0, 0), yaw: 0, pitch: .pi / 2)
+        let movedUpOK = flat.ok && up.ok && side.ok && up.n > 0 && flat.n > 0
+        // -90 degrees maps +Z to world -Y
+        probe.bodyPitch = -.pi / 2
+        let down = nearProjected(probe, part: 0, modelPoint: V3(0, 0, 1), yaw: 0, pitch: -.pi / 2)
+        let downRowDelta = down.n > 0 ? down.dy : 999
+        let downOK = down.ok && centroid(probe, part: 0).row > flat2.row + 10
+        // pitch is before yaw: facing +X (yaw 90) and pitch 90 sends the side marker (1,0,0) to world (0,0,-1)
+        probe.bodyPitch = .pi / 2
+        probe.facing = V3(1, 0, 0)
+        let yawFront = nearProjected(probe, part: 0, modelPoint: V3(0, 0, 1), yaw: .pi / 2, pitch: .pi / 2)
+        let yawSide = nearProjected(probe, part: 1, modelPoint: V3(1, 0, 0), yaw: .pi / 2, pitch: .pi / 2)
+        let orderOK = yawFront.ok && yawSide.ok
+        // NaN pitch behaves as 0
+        probe.facing = V3(0, 0, 1)
+        probe.bodyPitch = 0
+        let zeroBuf = CellBuffer(cols: cols, rows: rows)
+        probe.draw(into: zeroBuf, cam: cam, light: lightDir, ids: ids)
+        probe.bodyPitch = .nan
+        let nanBuf = CellBuffer(cols: cols, rows: rows)
+        probe.draw(into: nanBuf, cam: cam, light: lightDir, ids: ids)
+        let nanOK = zeroBuf.mat == nanBuf.mat && zeroBuf.oid == nanBuf.oid && zeroBuf.depth == nanBuf.depth
+            && zeroBuf.par == nanBuf.par
+        // overridable per creature: PitchedProbe always pitches +90 degrees
+        let overProbe = PitchedProbe(compiled: pitchCompiled)
+        overProbe.facing = V3(0, 0, 1)
+        let over = nearProjected(overProbe, part: 0, modelPoint: V3(0, 0, 1), yaw: 0, pitch: .pi / 2)
+        let overOK = abs(overProbe.bodyPitch - .pi / 2) < 1e-6 && over.ok
+        expect(movedUpOK && downOK && orderOK && nanOK && overOK, "model body pitch",
+               "pitch 90 deg maps +Z to +Y: front marker at \(flat.n) cells (row \(String(format: "%.1f", flat2.row))) flat -> \(up.n) cells near projected (0,1,0) (dx \(String(format: "%.2f", up.dx)), dy \(String(format: "%.2f", up.dy))) = \(movedUpOK); pitch -90 deg maps +Z to -Y: projected match dy \(String(format: "%.2f", downRowDelta)), centre row moves down from \(String(format: "%.1f", flat2.row)) = \(downOK); facing +X with pitch 90: front dx/dy (\(String(format: "%.2f", yawFront.dx)), \(String(format: "%.2f", yawFront.dy))), side at (0,0,-1) dx/dy (\(String(format: "%.2f", yawSide.dx)), \(String(format: "%.2f", yawSide.dy))) = \(orderOK); NaN pitch draws like 0 = \(nanOK); overridden bodyPitch property = \(overOK)")
+    }
+
+    // MARK: clip speed (world m/s) and one-shot hold
+
+    do {
+        let sqC = ModelCreature.compiledModel("squirrel")
+        let sqA = sqC.asset
+        guard let leap = sqA.clips["leap"], let walkClip = sqA.clips["walk"], let climbClip = sqA.clips["climb"],
+              let idleClip = sqA.clips["idle"], let sqSkel = sqA.skeleton else {
+            expect(false, "model clip speed and one-shot hold", "squirrel.glb lacks leap, walk, climb, idle or a skeleton")
+            return
+        }
+        let metaOK = !leap.loop && abs(leap.speed - 1.8) < 1e-6 && walkClip.loop && abs(walkClip.speed - 0.7) < 1e-6
+            && climbClip.loop && abs(climbClip.speed - 0.6) < 1e-6 && idleClip.loop && idleClip.speed == 0
+        let probe = AssetProbe(compiled: sqC)
+        probe.play("idle", fade: 0)
+        let idleSpeed = probe.clipSpeed
+        probe.play("leap", fade: 0)
+        let leapSpeed1 = probe.clipSpeed
+        probe.size = 2.0
+        let leapSpeed2 = probe.clipSpeed
+        let scale2OK = abs(probe.modelScale - 2) < 1e-5
+        probe.size = 1.0
+        probe.play("walk", fade: 0)
+        let walkSpeedClip = probe.clipSpeed
+        probe.play("climb", fade: 0)
+        let climbSpeed = probe.clipSpeed
+        // one-shot hold on the real squirrel leap: past its end the clip stays, the clock clamps, the last frame holds
+        probe.play("leap", fade: 0)
+        let leapDur = leap.duration
+        probe.advanceClips(leapDur + 12)
+        let poseEnd = Pose.sample(clip: leap, at: leapDur, rest: sqSkel)
+        let held1 = probe.currentClip == "leap" && abs(probe.clipTime - leapDur) < 1e-4
+            && poseEqual(probe.currentPose(), poseEnd, tol: 1e-4)
+        probe.advanceClips(3)
+        let held2 = probe.currentClip == "leap" && abs(probe.clipTime - leapDur) < 1e-4
+            && poseEqual(probe.currentPose(), poseEnd, tol: 1e-4)
+        probe.play("idle", fade: 0)
+        let released = probe.currentClip == "idle" && probe.clipTime == 0
+        // flycatcher: fly loop speed 6, sally one-shot has no speed
+        let flyC = ModelCreature.compiledModel("flycatcher")
+        let flyProbe = PlumageProbe(compiled: flyC)
+        flyProbe.play("fly", fade: 0)
+        let flySpeed = flyProbe.clipSpeed
+        flyProbe.play("sally", fade: 0)
+        let sallySpeed = flyProbe.clipSpeed
+        // synthetic one-shot: ends hold the last frame until the next play; bad speeds report 0
+        let sk = ModelSkeleton(names: ["root"], parents: [-1], inverseBind: [matrix_identity_float4x4],
+                               restTranslation: [.zero], restRotation: [identityQuat()], restScale: [V3(1, 1, 1)])
+        let shot = ModelClip(name: "shot", duration: 0.4, loop: false, speed: 0, channels: [
+            ModelClip.Channel(joint: 0, path: .translation, interpolation: .linear, times: [0, 0.4],
+                              values: [SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(1, 0, 0, 0)])
+        ])
+        let idleOne = ModelClip(name: "idle", duration: 1, loop: true, speed: 0)
+        let shotMesh = ModelMesh(name: "body", part: 0, positions: [V3(0, 0, 0), V3(0.1, 0.1, 0)],
+                                 joints: [SIMD4<UInt16>(0, 0, 0, 0), SIMD4<UInt16>(0, 0, 0, 0)],
+                                 weights: [SIMD4<Float>(1, 0, 0, 0), SIMD4<Float>(1, 0, 0, 0)],
+                                 indices: [0, 1], isLines: true, material: 0)
+        let badAsset = ModelAsset(key: "speedsynth", parts: ["body"], meshes: [shotMesh], skeleton: sk,
+                                  clips: ["idle": idleOne, "shot": shot,
+                                          "nanclip": ModelClip(name: "nanclip", duration: 1, loop: false, speed: .nan),
+                                          "negclip": ModelClip(name: "negclip", duration: 1, loop: false, speed: -3)])
+        let shotProbe = AssetProbe(compiled: CompiledModel(asset: badAsset, features: [], bodyLength: 1,
+                                                           isPlaceholder: false))
+        shotProbe.play("shot", fade: 0)
+        shotProbe.advanceClips(0.2)
+        let midPose = shotProbe.currentPose()
+        shotProbe.advanceClips(10)
+        let endExp = Pose.sample(clip: shot, at: 0.4, rest: sk)
+        let synthHold = shotProbe.currentClip == "shot" && abs(shotProbe.clipTime - 0.4) < 1e-5
+            && poseEqual(shotProbe.currentPose(), endExp, tol: 1e-5)
+            && !poseEqual(midPose, endExp, tol: 1e-3)
+            && poseEqual(Pose.sample(clip: shot, at: 99, rest: sk), endExp, tol: 1e-6)
+        let shotHeldAgain = { shotProbe.advanceClips(2); return shotProbe.currentClip == "shot"
+            && abs(shotProbe.clipTime - 0.4) < 1e-5 && poseEqual(shotProbe.currentPose(), endExp, tol: 1e-5) }()
+        shotProbe.play("idle", fade: 0)
+        let synthRelease = shotProbe.currentClip == "idle" && shotProbe.clipTime == 0
+        shotProbe.play("nanclip", fade: 0)
+        let nanSpeed = shotProbe.clipSpeed
+        shotProbe.play("negclip", fade: 0)
+        let negSpeed = shotProbe.clipSpeed
+
+        let speedOK = idleSpeed == 0 && abs(leapSpeed1 - 1.8) < 1e-5 && scale2OK && abs(leapSpeed2 - 3.6) < 1e-5
+            && abs(walkSpeedClip - 0.7) < 1e-5 && abs(climbSpeed - 0.6) < 1e-5
+            && abs(flySpeed - 6.0) < 1e-5 && sallySpeed == 0 && nanSpeed == 0 && negSpeed == 0
+        let holdOK = held1 && held2 && released && synthHold && shotHeldAgain && synthRelease
+        expect(metaOK && speedOK && holdOK, "model clip speed and one-shot hold",
+               "squirrel.glb clips: leap one-shot speed 1.8, walk loop 0.7, climb loop 0.6, idle 0 = \(metaOK); clipSpeed idle \(idleSpeed), leap \(leapSpeed1) (size 1) -> \(String(format: "%.2f", leapSpeed2)) at modelScale 2 = \(scale2OK), walk \(walkSpeedClip), climb \(climbSpeed), flycatcher fly \(flySpeed), sally (no speed) \(sallySpeed), NaN/negative speeds \(nanSpeed)/\(negSpeed) -> all match clip.speed * modelScale, 0 when absent = \(speedOK); one-shot hold: squirrel leap past end (duration \(String(format: "%.2f", leapDur)) s) stays on leap at clamped time, last frame held after +12 s and +3 s more = \(held1 && held2), released by play(idle) = \(released); synthetic shot 0.4 s holds end pose (different from mid pose) until next play = \(synthHold)/\(shotHeldAgain)/\(synthRelease) = \(holdOK)")
+    }
+
+    // MARK: the two real animal files: parts, joints, clips, thread skinning, variant colours, load times
+
+    do {
+        func timedLoads(_ key: String, runs: Int = 5) -> (median: Double, lo: Double, hi: Double, asset: ModelAsset?) {
+            guard let url = ModelCreature.findAssetURL(forKey: key) else { return (0, 0, 0, nil) }
+            var times: [Double] = []
+            var last: ModelAsset? = nil
+            for _ in 0..<runs {
+                let t0 = DispatchTime.now().uptimeNanoseconds
+                last = try? AssetLoader.animal(url)
+                let t1 = DispatchTime.now().uptimeNanoseconds
+                times.append(Double(t1 - t0) / 1_000_000)
+            }
+            times.sort()
+            return (times[times.count / 2], times.first ?? 0, times.last ?? 0, last)
+        }
+        let flyT = timedLoads("flycatcher"), sqT = timedLoads("squirrel")
+        guard let fa = flyT.asset, let sa = sqT.asset, let fsk = fa.skeleton, let ssk = sa.skeleton else {
+            expect(false, "model real animal assets", "flycatcher.glb or squirrel.glb could not be loaded")
+            return
+        }
+        let flyParts = ["body", "head", "jaw", "wing.L", "wing.R", "leg.BL", "leg.BR", "tail"]
+        let flyClips = ["fly", "hop", "idle", "perch.idle", "sally", "turn.L", "turn.R"]
+        let flyRibbon = fa.meshes.first { $0.name == "tail.thread" }
+        let flyThreadOK = flyRibbon?.isLines == true && flyRibbon?.joints?.count == flyRibbon?.positions.count
+            && (flyRibbon?.joints?.count ?? 0) > 0 && flyRibbon?.part == fa.part("tail")
+        let flyOK = fa.parts == flyParts && fsk.jointCount == 26 && fa.clips.keys.sorted() == flyClips
+            && flyThreadOK && fa.colourVariants.map(\.name) == ["white", "rufous"] && fa.defaultColourVariant == "white"
+            && fa.clips["fly"]?.loop == true && abs((fa.clips["fly"]?.speed ?? 0) - 6) < 1e-6
+            && fa.clips["sally"]?.loop == false
+        let sqParts = ["body", "head", "jaw", "ear.L", "ear.R", "leg.FL", "leg.FR", "leg.BL", "leg.BR", "tail"]
+        let sqClips = ["alarm", "climb", "groom", "idle", "leap", "lie", "lie.idle", "perch.idle", "rise", "sit",
+                       "sit.idle", "stand", "turn.L", "turn.R", "walk"]
+        let sqTufts = sa.meshes.filter { $0.name == "ear.L.thread" || $0.name == "ear.R.thread" }
+        let sqThreadOK = sqTufts.count == 2 && sqTufts.allSatisfy {
+            $0.isLines && $0.joints?.count == $0.positions.count && ($0.joints?.count ?? 0) > 0
+        } && sa.meshes.first { $0.name == "ear.L.thread" }?.part == sa.part("ear.L")
+            && sa.meshes.first { $0.name == "ear.R.thread" }?.part == sa.part("ear.R")
+        func srgb(_ c: Float) -> Float {
+            let v = clamp01(c)
+            return v <= 0.0031308 ? 12.92 * v : 1.055 * pow(v, 1 / 2.4) - 0.055
+        }
+        let tuft = sa.threadColors[1]
+        let tuftOK = tuft.map { abs($0.x - srgb(0.57758)) < 1e-4 && abs($0.z - srgb(0.63076)) < 1e-4 } ?? false
+        let sqOK = sa.parts == sqParts && ssk.jointCount == 33 && sa.clips.keys.sorted() == sqClips
+            && sqThreadOK && sa.colourVariants.isEmpty && tuftOK
+            && abs((sa.clips["leap"]?.speed ?? 0) - 1.8) < 1e-6 && sa.clips["leap"]?.loop == false
+        let loadOK = flyT.median > 0 && flyT.median < 2000 && sqT.median > 0 && sqT.median < 2000
+        // ear tufts follow their ear bone in a clip that moves it (the largest endpoint move over the clips)
+        var tuftMove: Float = 0
+        var tuftClip = ""
+        if let lt = sa.meshes.first(where: { $0.name == "ear.L.thread" }) {
+            let restMats = Skinning.matrices(pose: Pose(rest: ssk), skeleton: ssk)
+            var rp: [V3] = [], rn: [V3] = []
+            Skinning.apply(lt, matrices: restMats, positions: &rp, normals: &rn)
+            for (cname, clip) in sa.clips where clip.duration > 0 {
+                for k in 1...3 {
+                    let t = clip.duration * Float(k) / 4
+                    let m = Skinning.matrices(pose: Pose.sample(clip: clip, at: t, rest: ssk), skeleton: ssk)
+                    var p: [V3] = [], n: [V3] = []
+                    Skinning.apply(lt, matrices: m, positions: &p, normals: &n)
+                    for i in 0..<min(p.count, rp.count) {
+                        let d = simd_distance(p[i], rp[i])
+                        if d > tuftMove { tuftMove = d; tuftClip = cname }
+                    }
+                }
+            }
+        }
+        let tuftMoveOK = tuftMove > 0.001
+        expect(flyOK && sqOK && loadOK && tuftMoveOK, "model real animal assets",
+               "flycatcher.glb: \(fa.parts.count) parts \(fa.parts), \(fsk.jointCount) joints, \(fa.clips.count) clips \(fa.clips.keys.sorted()), tail.thread skinned lines \(flyThreadOK) (\(flyRibbon?.positions.count ?? 0) verts), variants \(fa.colourVariants.map(\.name)), load median \(String(format: "%.1f", flyT.median)) ms (min \(String(format: "%.1f", flyT.lo)), max \(String(format: "%.1f", flyT.hi))) = \(flyOK); squirrel.glb: \(sa.parts.count) parts \(sa.parts), \(ssk.jointCount) joints, \(sa.clips.count) clips \(sa.clips.keys.sorted()), ear tufts skinned lines \(sqThreadOK) (move up to \(String(format: "%.3f", tuftMove)) m in \(tuftClip)), no colour variants, tuft thread colour \(String(describing: tuft)), load median \(String(format: "%.1f", sqT.median)) ms (min \(String(format: "%.1f", sqT.lo)), max \(String(format: "%.1f", sqT.hi))) = \(sqOK); load times under 2000 ms = \(loadOK); ear tuft moves with its bone = \(tuftMoveOK)")
     }
 }
 
