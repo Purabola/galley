@@ -1279,6 +1279,10 @@ do {
 
 runImportChecks()
 
+// MARK: (q) ModelPlace and TestLayoutPlace
+
+runPlaceChecks()
+
 if failures > 0 {
     print("\(failures) check(s) failed")
     exit(1)
