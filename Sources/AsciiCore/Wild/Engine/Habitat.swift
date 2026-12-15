@@ -4,43 +4,21 @@ import Foundation
 import simd
 #endif
 
-/// A slow flight of the eye over what the place built, for screens that keep what stands still on them (OLED): it
-/// goes sideways and up and down, looking the same way, on two sums of slow sines whose periods never come round
-/// together. A stub for the interfaces; the engine task fills it in.
-struct Flight {
-    /// how far it goes either way: about this many characters at the middle of the place; 0 stays put
-    var chars: Float = 0
-
-    init() {}
-
-    /// Its own dice, from the seed: nobody else draws from them.
-    init(seed: UInt64) {
-        _ = seed
-    }
-
-    /// How far the eye is moved at `t`. `perUnit`: how many columns what is at the middle of the place moves for each
-    /// unit the eye does; `across`, `down`, `up`: the most the place lets it go each way, in units.
-    func offset(_ t: Float, perUnit: Float, across: Float = .infinity, down: Float, up: Float) -> V3 {
-        _ = (t, perUnit, across, down, up)
-        return .zero
-    }
-}
-
 /// How a scene is described to the options, the settings file and the menus: what `Species` is for an animal. Each
 /// habitat says it of itself, in `place`.
-struct Place {
+public struct Place {
     /// its `SceneKind`, as it is written: "jungle"
-    let key: String
+    public let key: String
     /// its name in a menu, "Jungle"
-    let title: String
+    public let title: String
     /// one sentence for a tooltip and the settings file
-    let about: String
+    public let about: String
     /// whether the place is offered in menus; the test place is not
-    let listed: Bool
+    public let listed: Bool
     /// what about the place itself the user can turn
-    let knobs: [Species.Knob]
+    public let knobs: [Species.Knob]
 
-    init(key: String, title: String, about: String, listed: Bool = true, knobs: [Species.Knob] = []) {
+    public init(key: String, title: String, about: String, listed: Bool = true, knobs: [Species.Knob] = []) {
         self.key = key
         self.title = title
         self.about = about
@@ -50,15 +28,15 @@ struct Place {
 }
 
 /// The character grid a scene is drawn into.
-struct Grid {
-    let cols: Int
-    let rows: Int
-    let cellAspect: Float
+public struct Grid {
+    public let cols: Int
+    public let rows: Int
+    public let cellAspect: Float
     /// Cells along a line for each one at the default character size. What a place measures in cells
     /// takes this many times more of them, to look the same.
-    var density: Float = 1
+    public var density: Float = 1
 
-    init(cols: Int, rows: Int, cellAspect: Float, density: Float = 1) {
+    public init(cols: Int, rows: Int, cellAspect: Float, density: Float = 1) {
         self.cols = max(cols, 1)
         self.rows = max(rows, 1)
         self.cellAspect = cellAspect.isFinite && cellAspect > 0 ? cellAspect : 2
@@ -66,13 +44,15 @@ struct Grid {
     }
 
     /// width over height of the whole picture
-    var aspect: Float { Float(cols) / (Float(rows) * cellAspect) }
+    public var aspect: Float { Float(cols) / (Float(rows) * cellAspect) }
 }
 
 /// A place animals can be put in: its ground, its trees, its air, its eye and its light.
-protocol Habitat: AnyObject {
+public protocol Habitat: AnyObject {
     /// what the options, the settings file and the menus are told of it
     static var place: Place { get }
+    /// A place is made for a grid and a seed; it keeps its own dice from the seed.
+    init(grid: Grid, seed: UInt64)
     /// where the animals may be, and what is there for them, as the place describes it
     var room: Room { get }
     var cam: Camera { get set }
@@ -106,7 +86,7 @@ protocol Habitat: AnyObject {
     var glowStrength: Float { get }
 }
 
-extension Habitat {
+public extension Habitat {
     func set(_ knob: String, to value: Float) {}
     func set(_ knob: String, to word: String) {}
     func finish(_ buf: CellBuffer, backdrop: inout [V3], t: Float) {}

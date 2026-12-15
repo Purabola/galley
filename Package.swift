@@ -15,5 +15,6 @@ let package = Package(
         .executableTarget(name: "galley-render", dependencies: ["AsciiCore"]),
         .executableTarget(name: "Galley", dependencies: ["AsciiCore"]),
         .executableTarget(name: "GalleyAgent", dependencies: ["AsciiCore"]),
+        .executableTarget(name: "wild-check", dependencies: ["AsciiCore"]),
     ]
 )

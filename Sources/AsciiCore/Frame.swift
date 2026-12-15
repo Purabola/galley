@@ -88,28 +88,46 @@ public struct PlateInfo: Identifiable {
     public let id: String
     public let title: String
     public let subtitle: String
+    /// whether the plate is offered in menus
+    public let listed: Bool
     public let make: (UInt64) -> Plate
 
-    public init(id: String, title: String, subtitle: String, make: @escaping (UInt64) -> Plate) {
+    public init(id: String, title: String, subtitle: String, listed: Bool = true, make: @escaping (UInt64) -> Plate) {
         self.id = id
         self.title = title
         self.subtitle = subtitle
+        self.listed = listed
         self.make = make
     }
 }
 
 public enum PlateCatalog {
-    public static let all: [PlateInfo] = [
-        PlateInfo(id: ReefScene.id, title: ReefScene.title, subtitle: ReefScene.subtitle) { ReefScene(seed: $0) },
-        PlateInfo(id: UnderstoryScene.id, title: UnderstoryScene.title, subtitle: UnderstoryScene.subtitle) { UnderstoryScene(seed: $0) },
-        PlateInfo(id: RooftopScene.id, title: RooftopScene.title, subtitle: RooftopScene.subtitle) { RooftopScene(seed: $0) },
-    ]
+    /// The V1 plates first, then the listed V2 places.
+    public static let all: [PlateInfo] = {
+        var list: [PlateInfo] = [
+            PlateInfo(id: ReefScene.id, title: ReefScene.title, subtitle: ReefScene.subtitle) { ReefScene(seed: $0) },
+            PlateInfo(id: UnderstoryScene.id, title: UnderstoryScene.title, subtitle: UnderstoryScene.subtitle) { UnderstoryScene(seed: $0) },
+            PlateInfo(id: RooftopScene.id, title: RooftopScene.title, subtitle: RooftopScene.subtitle) { RooftopScene(seed: $0) },
+        ]
+        for type in Places.all where type.place.listed {
+            list.append(type.plateInfo())
+        }
+        return list
+    }()
 
     public static let fallback: PlateInfo = all[0]
 
     public static func named(_ id: String) -> PlateInfo? {
         if let s = all.first(where: { $0.id.lowercased() == id.lowercased() }) { return s }
-        return all.first { $0.title.lowercased() == id.lowercased() }
+        if let s = all.first(where: { $0.title.lowercased() == id.lowercased() }) { return s }
+        // unlisted places, such as the test place, are reachable by key or title too
+        for type in Places.all where !type.place.listed {
+            let p = type.place
+            if p.key.lowercased() == id.lowercased() || p.title.lowercased() == id.lowercased() {
+                return type.plateInfo()
+            }
+        }
+        return nil
     }
 }
 
