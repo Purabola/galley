@@ -1,0 +1,114 @@
+# Galley V2 asset contract
+
+Animals and places can be made in Blender and imported into the engine. This file is the contract between the two
+sides: what an exported file must contain, and what the engine does with it. Read `docs/V2.md` (scenes, heroes, look
+rules) and `docs/CREATURES.md` (how the engine draws) first.
+
+The split:
+
+- **Blender** gives form, texture, motion clips and layout.
+- **The engine** keeps what makes a scene live: behaviour picks and blends clips, light follows the clock, glyphs
+  follow the look rules, and shadows, OLED drift and the Detail slider keep working.
+
+## Folders
+
+| Path | What | Owner |
+| --- | --- | --- |
+| `assets/source/` | `.blend` sources and Blender scripts | Blender session |
+| `assets/export/animals/<key>.glb` | One animal, rigged, with its clips | Blender session |
+| `assets/export/places/<key>.glb` | One place layout | Blender session |
+| `assets/previews/` | Blender preview renders from the hero camera | Blender session |
+| `assets/LICENSES.md` | Source, author, license and changes for every model and texture used | Blender session |
+| `assets/passes/<shot>/` | Render passes for the frame converter (below) | Blender session |
+| `Sources/AsciiCore/Wild/Import/`, `Tests/Fixtures/` | The importer, the converter, test assets | Engine session |
+
+Only CC0 or CC-BY models and textures, credited in `assets/LICENSES.md`. Nothing from games or paid stores
+without the owner's OK. Nothing that copies ASCII Reef's animals or scenes.
+
+## Common rules
+
+- glTF 2.0 binary (`.glb`). Units are metres, at real size (`docs/CREATURES.md`, Sizes). Y is up.
+- An animal faces +Z, with its origin on the ground under the middle of its body.
+- Apply all transforms on meshes before export. No modifiers left unapplied. No cameras or lights in animal files.
+- Triangle budget: 2,000 to 8,000 for an animal, 60,000 for a whole place. Cells are coarse: silhouette matters,
+  fine detail does not.
+
+## Animals
+
+### Parts
+
+Each body part that can lie over another is its own mesh object. Its name is its part name: `body`, `head`, `jaw`,
+`ear.L`, `ear.R`, `leg.FL`, `leg.FR`, `leg.BL`, `leg.BR`, `tail`, and for birds `wing.L`, `wing.R`. The order of
+parts is given on the root node as glTF extras: `{"galley": {"parts": ["body", "head", ...]}}`. Part numbers follow
+that order, and part numbers are what give a leg in front of the body its own outline.
+
+### Skeleton and clips
+
+- One armature, at most 80 joints, at most 4 joints per vertex.
+- Required bone names: `root`, `spine.*`, `neck`, `head`, `tail.*`. The engine aims `neck` and `head` itself to look
+  at the viewer or at another body, and adds small procedural motion to `tail.*`.
+- Clips are glTF animations, named exactly as below, each in place: the root stays still. Give each loop's speed in
+  its extras, in metres a second: `{"galley": {"loop": true, "speed": 1.1}}`. The engine moves the body and keeps
+  feet and speed in step.
+- Clip names:
+
+| Species | Clips |
+| --- | --- |
+| all walkers | `idle`, `walk`, `turn.L`, `turn.R`, `sit`, `sit.idle`, `stand` (from sit), `lie`, `lie.idle`, `rise` (from lie) |
+| tiger | also `trot`, `sniff`, `yawn`, `soak.in`, `soak.idle`, `soak.out` |
+| bear | also `rear` (onto hind legs), `rear.idle`, `drop`, `dig`, `scratch` (back on a trunk), `amble` |
+| langur, squirrel | also `climb`, `perch.idle`, `leap`, `groom`, `alarm` |
+| flycatcher, jay | also `perch.idle`, `fly`, `hop`, `scold` (jay), `sally` (flycatcher) |
+
+Missing clips are allowed while the asset is in progress. The engine falls back to `idle`.
+
+### Textures
+
+- `baseColor`: the animal's real colours, sRGB, 1024 or 2048 pixels.
+- A mask texture, named `<key>_mask.png`, in the same UV layout, read as data (not sRGB):
+  - Red: dark markings (tiger stripes, ear backs, the jay's head and crest bars).
+  - Green: pale areas (white belly, cheeks, muzzle, the squirrel's belly).
+  - Blue: features. 255 is an eye, 170 a nose, 85 a mouth or lip line.
+
+  The engine turns red into stripe marks with hard contrast, green into the pale fill, and blue into dots. Keep
+  marks bold: at the default Detail a stripe must come out at least 2 to 3 cells wide.
+- Thin things (whiskers, ribbon tails, ear tufts) are loose edges, exported as glTF lines, with the part name of
+  what they hang from plus `.thread`, for example `head.thread`.
+
+## Places
+
+One layout file per place:
+
+- `terrain`: the ground mesh.
+- Scenery meshes are named `<material>.<n>`, where material is one of `ground`, `rock`, `water`, `trunk`,
+  `foliage`, `grass`, `prop`. Thin scenery (bamboo culms, grass blades, twigs, the bear cable) is loose edges, exported
+  as glTF lines, named the same way.
+- Landmarks are empties, named `lm.<kind>.<n>`:
+  - `lm.start.ground`, `lm.start.trees`, `lm.start.air`
+  - `lm.water`: at the surface height. Its scale gives half the width and depth.
+  - `lm.trunk.<n>` and `lm.perch.<n>`: segments. The empty is one end, and a child empty named `b` is the other.
+  - `lm.dig.<n>`, `lm.cache.<n>`, `lm.scratch.<n>`, `lm.lookout.<n>`
+- `camera.hero`: the camera the scene is framed from (perspective, vertical field of view). Its height and angle
+  set the eye.
+- `sun`: a directional light for midday. The engine swings the light with the clock from there.
+- Wind, sway, ripples and the light lanes stay procedural in the engine. Do not animate scenery.
+
+## Previews
+
+The Blender side renders stills from `camera.hero` into `assets/previews/` to judge layout and form: Eevee, real
+colours, plus a flat grey version that shows the silhouettes. The engine side renders the same layout in characters
+with `galley-render` once the importer reads it. Compare the two.
+
+## Render passes for the frame converter
+
+For stills and pre-rendered shots, Blender renders multilayer EXR frames into `assets/passes/<shot>/####.exr` with
+these passes:
+- Depth (Z)
+- Normal
+- Object Index: the part number, from the object's pass index
+- Diffuse Color
+- Diffuse Direct
+- an AOV named `galley_mask`, holding the mask texture
+
+The converter turns each frame into the same cell buffer the engine fills (depth, part, light, parameters). It then
+runs the same resolve rules, so a pre-rendered frame and a live frame look alike.
