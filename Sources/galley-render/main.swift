@@ -12,7 +12,7 @@ func usage() -> Never {
       --width <pt>      logical width (default 1512)
       --height <pt>     logical height (default 982)
       --scale <n>       pixels per point (default 2)
-      --cell <pt>       glyph cell height in points (default 13)
+      --cell <pt>       glyph cell height in points (default 6)
       --detail <pt>     same as --cell (V2)
       --ramp <name>     engraving | raster | blocks (V1 override; V2 uses the plate's own ramp)
       --out <path>      output PNG, sheet, or folder for --frames (default frame.png)
@@ -55,7 +55,7 @@ var timeGiven = false
 var width = 1512
 var height = 982
 var scale = 2.0
-var cell = 12.0
+var cell = 6.0
 var rampName = "engraving"
 var out = "frame.png"
 var outGiven = false

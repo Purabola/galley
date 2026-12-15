@@ -22,7 +22,7 @@ public struct LiveSettings: Codable, Equatable {
     public init(
         sceneID: String = "reef",
         rampName: String = "Engraving",
-        cellPoints: Double = 10,
+        cellPoints: Double = 6,
         glow: Double = 1.0,
         speed: Double = 1.0,
         showCaption: Bool = false,
@@ -60,7 +60,7 @@ public struct LiveSettings: Codable, Equatable {
 
     /// Glyph cell heights the app offers. Smaller cells mean a denser grid
     /// and finer detail; the scenes are drawn for any grid size.
-    public static let cellRange: ClosedRange<Double> = 6...20
+    public static let cellRange: ClosedRange<Double> = 4...20
 
     /// Posted by the app after it saves settings, so a running wallpaper
     /// agent picks the change up at once. (The saver re-reads the file itself.)
