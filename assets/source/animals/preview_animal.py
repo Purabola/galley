@@ -24,7 +24,7 @@ for o in sc.objects:
     if o.type == 'ARMATURE':
         o.hide_render = True
 # size and middle at rest
-pts = [o.matrix_world @ Vector(c) for o in meshes for c in o.bound_box]
+pts = [o.matrix_world @ Vector(c) for o in meshes if not o.name.endswith('.thread') for c in o.bound_box]   # threads (ribbons, whiskers) do not frame
 mn = Vector([min(p[i] for p in pts) for i in range(3)]); mx = Vector([max(p[i] for p in pts) for i in range(3)])
 ctr = (mn + mx) / 2
 size = max(mx.y - mn.y, mx.z - mn.z, mx.x - mn.x)

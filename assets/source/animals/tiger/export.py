@@ -63,10 +63,14 @@ bn = bn + data
 doc["buffers"][0]["byteLength"] = len(bn)
 doc.setdefault("images", []).append({"name": "tiger_mask", "mimeType": "image/png", "bufferView": len(doc["bufferViews"]) - 1})
 mask_index = len(doc["images"]) - 1
+hit = 0
 for m in doc.get("materials", []):
-    if m.get("name") == "tiger":
+    if m.get("name", "").split(".")[0] == "tiger":       # Blender may suffix the name (tiger.001)
         m.setdefault("extras", {}).setdefault("galley", {})["mask"] = mask_index
         m["extras"]["galley"]["maskFile"] = "tiger_mask.png"
+        m["name"] = "tiger"
+        hit += 1
+assert hit == 1, "the tiger material was not found: no mask extras written"
 for im in doc["images"]:
     if im.get("name", "").startswith("tiger_base") or im.get("mimeType") == "image/jpeg":
         im["name"] = "tiger_base"
