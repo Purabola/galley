@@ -48,7 +48,9 @@ The original download is kept in `source/animals/tiger/candidates/a_vavtrudner/`
   parts; colour baked from the source texture and recoloured from black to cinnamon with a tan muzzle and darker paws;
   normal, roughness and specular maps dropped; new armature, weights and 16 clips; new mask texture.
 
-## Abert's squirrel (`export/animals/squirrel.glb`), Jungle and Philmont layouts
+## Hanuman langur, Abert's squirrel, Jungle and Philmont layouts
 
-Made from scratch in Blender for Galley (scripts in `source/animals/squirrel/`, `source/places/jungle/`,
+`export/animals/langur.glb`, `export/animals/squirrel.glb`, `export/places/jungle.glb` and
+`export/places/philmont.glb` were made from scratch in Blender for Galley (scripts in `source/animals/langur/`,
+`source/animals/squirrel/`, `source/places/jungle/`,
 `source/places/philmont/`). No third-party models or textures.

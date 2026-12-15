@@ -5,7 +5,15 @@ owner decides.
 
 ## Open
 
-None.
+20. **Animals on a perch.** How does the engine place an animal on an `lm.perch` segment? The langur's `perch.idle`
+    and `groom` assume the branch runs across the body (glTF X), its top at the origin, radius about 5 cm, the animal
+    facing across it.
+21. **Held loops.** The langur's `groom` and `alarm` are seamless loops so the engine can hold them as long as it
+    wants. Is that right, or should they be one-shots?
+22. **Alarm on a branch.** The langur's `alarm` bounces on all fours with the feet at origin height. On a branch the
+    feet stand on the branch top line. Should `alarm` start from the perch pose instead?
+23. **Head caricature in real-size files.** The langur's head is scaled 1.3x about the head joint, inside the
+    real-size file. Is that fine, or should files keep heads at 1.0 and leave all caricature to the engine?
 
 ## Done
 
