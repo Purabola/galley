@@ -14,7 +14,7 @@ for o in sc.objects:
         for m in o.data.materials:
             for n in m.node_tree.nodes:
                 if n.type == 'TEX_IMAGE':
-                    n.image = bpy.data.images.get("tiger_base") or bpy.data.images.load(os.path.join(os.path.dirname(bpy.data.filepath), "tiger_base.png"))
+                    n.image = bpy.data.images.load(os.path.join(os.path.dirname(bpy.data.filepath), "tiger_base.png"))
                     m.node_tree.nodes.active = n
 sc.render.engine = 'BLENDER_WORKBENCH'
 sh = sc.display.shading; sh.light = 'STUDIO'; sh.color_type = 'TEXTURE'; sh.show_object_outline = True

@@ -284,6 +284,9 @@ def put(name, rgb):
 # store the signed field shifted into 0..1: 0.5 is the edge of a mark
 put("mask_field", np.stack([np.clip(0.5 + red * 10, 0, 1), np.clip(green, 0, 1), blue], 1))
 put("fur", fur)
+# the face keeps its own texture (its dark marks are real); elsewhere thin stripes give way to the fur colour
+keep = blur(((Y < -0.6) & (Z > 0.7)).astype(float), 3)
+put("keep", np.stack([keep, keep, keep], 1))
 print("HIGH verts", nv, "stripe cover", round(float((red > 0).mean()), 3), "pale", round(float((green > 0.5).mean()), 3))
 
 # ---------------------------------------------------------------- LOW: decimate, jaw, caps
@@ -430,105 +433,155 @@ low.data.update()
 print("LOW tris", sum(len(p.vertices) - 2 for p in low.data.polygons), "verts", len(low.data.vertices))
 
 # ---------------------------------------------------------------- UVs
+# The face (eyes, nose, lip line) gets one island of its own, so each feature is one region in the mask.
 activate(low)
 bpy.ops.object.mode_set(mode='EDIT')
+ebm = bmesh.from_edit_mesh(low.data)
+pl_e = ebm.faces.layers.int.get("part"); cap_e = ebm.faces.layers.int.get("cap")
+for f in ebm.faces:
+    c = f.calc_center_median()
+    f.select_set(f[pl_e] == spec.PARTS.index("head") and f[cap_e] == 0 and c.y < -0.775)
+bmesh.update_edit_mesh(low.data)
+bpy.ops.uv.unwrap(method='CONFORMAL', margin=0.002)
+bpy.ops.mesh.hide(unselected=False)
 bpy.ops.mesh.select_all(action='SELECT')
-bpy.ops.uv.smart_project(angle_limit=math.radians(60), island_margin=0.004, area_weight=0.0, correct_aspect=True)
-bpy.ops.uv.pack_islands(margin=0.003, rotate=True)
+bpy.ops.uv.smart_project(angle_limit=math.radians(66), island_margin=0.004, area_weight=0.0, correct_aspect=True)
+bpy.ops.mesh.reveal(select=True)
+bpy.ops.mesh.select_all(action='SELECT')
+bpy.ops.uv.average_islands_scale()
+bpy.ops.uv.pack_islands(margin=0.004, rotate=True)
 bpy.ops.object.mode_set(mode='OBJECT')
 
-# ---------------------------------------------------------------- bake base colour and mask from HIGH
-src_mat = high.data.materials[0]
-for name, kind in (("tiger_base", "base"), ("tiger_mask", "mask")):
-    im = bpy.data.images.new(name, TEX, TEX, alpha=False, float_buffer=True)
-    im.colorspace_settings.name = "Non-Color" if kind == "mask" else "sRGB"
-    im.use_fake_user = True
-# HIGH bake material: emission of either the cleaned colour or the mask field
+# ---------------------------------------------------------------- bake the cleaned colour from HIGH
+im = bpy.data.images.new("tiger_base", TEX, TEX, alpha=False, float_buffer=True)
+im.use_fake_user = True
 hm = bpy.data.materials.new("high_bake"); hm.use_nodes = True
 nt = hm.node_tree; nt.nodes.clear()
 out = nt.nodes.new("ShaderNodeOutputMaterial"); emi = nt.nodes.new("ShaderNodeEmission")
 nt.links.new(emi.outputs[0], out.inputs["Surface"])
 tex = nt.nodes.new("ShaderNodeTexImage"); tex.image = img
 furn = nt.nodes.new("ShaderNodeVertexColor"); furn.layer_name = "fur"
-mk = nt.nodes.new("ShaderNodeVertexColor"); mk.layer_name = "mask_field"
-sep = nt.nodes.new("ShaderNodeSeparateColor"); nt.links.new(mk.outputs["Color"], sep.inputs[0])
-# red: hard edge at 0.5
-rgt = nt.nodes.new("ShaderNodeMath"); rgt.operation = 'GREATER_THAN'; rgt.inputs[1].default_value = 0.5
-nt.links.new(sep.outputs[0], rgt.inputs[0])
-ggt = nt.nodes.new("ShaderNodeMath"); ggt.operation = 'GREATER_THAN'; ggt.inputs[1].default_value = 0.5
-nt.links.new(sep.outputs[1], ggt.inputs[0])
-# blue stays as levels: snap to thirds
-bsn = nt.nodes.new("ShaderNodeMath"); bsn.operation = 'SNAP'; bsn.inputs[1].default_value = 1 / 3
-nt.links.new(sep.outputs[2], bsn.inputs[0])
-comb = nt.nodes.new("ShaderNodeCombineColor")
-nt.links.new(rgt.outputs[0], comb.inputs[0]); nt.links.new(ggt.outputs[0], comb.inputs[1]); nt.links.new(bsn.outputs[0], comb.inputs[2])
-# clean colour: the texture where it is not a thin stripe, else the local fur colour; bold stripes painted dark
+# the texture where it is not a thin stripe, else the local fur colour
 lum = nt.nodes.new("ShaderNodeRGBToBW"); nt.links.new(tex.outputs["Color"], lum.inputs[0])
 thin = nt.nodes.new("ShaderNodeMapRange"); thin.inputs[1].default_value = 0.025; thin.inputs[2].default_value = 0.07
 thin.inputs[3].default_value = 1.0; thin.inputs[4].default_value = 0.0
 nt.links.new(lum.outputs[0], thin.inputs[0])
+kp = nt.nodes.new("ShaderNodeVertexColor"); kp.layer_name = "keep"
+kps = nt.nodes.new("ShaderNodeSeparateColor"); nt.links.new(kp.outputs["Color"], kps.inputs[0])
+fac = nt.nodes.new("ShaderNodeMath"); fac.operation = 'MULTIPLY'
+inv = nt.nodes.new("ShaderNodeMath"); inv.operation = 'SUBTRACT'; inv.inputs[0].default_value = 1.0
+nt.links.new(kps.outputs[0], inv.inputs[1]); nt.links.new(thin.outputs[0], fac.inputs[0]); nt.links.new(inv.outputs[0], fac.inputs[1])
 mix1 = nt.nodes.new("ShaderNodeMix"); mix1.data_type = 'RGBA'
-nt.links.new(thin.outputs[0], mix1.inputs["Factor"]); nt.links.new(tex.outputs["Color"], mix1.inputs[6]); nt.links.new(furn.outputs["Color"], mix1.inputs[7])
-mix2 = nt.nodes.new("ShaderNodeMix"); mix2.data_type = 'RGBA'
-nt.links.new(rgt.outputs[0], mix2.inputs["Factor"]); nt.links.new(mix1.outputs[2], mix2.inputs[6])
-mix2.inputs[7].default_value = (0.018, 0.010, 0.006, 1)   # stripe: near black, warm (linear)
+nt.links.new(fac.outputs[0], mix1.inputs["Factor"]); nt.links.new(tex.outputs["Color"], mix1.inputs[6]); nt.links.new(furn.outputs["Color"], mix1.inputs[7])
+nt.links.new(mix1.outputs[2], emi.inputs["Color"])
 high.data.materials.clear(); high.data.materials.append(hm)
-
 lm = bpy.data.materials.new("tiger"); lm.use_nodes = True
-tnode = lm.node_tree.nodes.new("ShaderNodeTexImage")
+tnode = lm.node_tree.nodes.new("ShaderNodeTexImage"); tnode.image = im
+lm.node_tree.nodes.active = tnode
 low.data.materials.append(lm)
-
-sc.render.engine = 'CYCLES'
-sc.cycles.device = 'CPU'
-sc.cycles.samples = 4
+sc.render.engine = 'CYCLES'; sc.cycles.device = 'CPU'; sc.cycles.samples = 4
 sc.render.bake.use_selected_to_active = True
-sc.render.bake.cage_extrusion = 0.02
-sc.render.bake.max_ray_distance = 0.05
-sc.render.bake.margin = 6
-for name, socket in (("tiger_base", mix2.outputs[2]), ("tiger_mask", comb.outputs[0])):
-    for l in list(nt.links):
-        if l.to_node == emi:
-            nt.links.remove(l)
-    nt.links.new(socket, emi.inputs["Color"])
-    tnode.image = bpy.data.images[name]
-    lm.node_tree.nodes.active = tnode
-    activate(low, select=[high])
-    bpy.ops.object.bake(type='EMIT')
-    print("BAKED", name)
+sc.render.bake.cage_extrusion = 0.02; sc.render.bake.max_ray_distance = 0.05; sc.render.bake.margin = 12
+activate(low, select=[high])
+bpy.ops.object.bake(type='EMIT')
+print("BAKED tiger_base")
 
-# paint the mouth caps: dark red-brown in the colour, nothing in the mask
-uvl = low.data.uv_layers.active.data
-capattr = low.data.attributes["cap"].data
-for name, colr in (("tiger_base", (0.06, 0.012, 0.01)), ("tiger_mask", (0, 0, 0))):
-    im = bpy.data.images[name]
-    pix = np.array(im.pixels[:], dtype=np.float32).reshape(TEX, TEX, 4)
-    for p in low.data.polygons:
-        if capattr[p.index].value == 0:
-            continue
-        t = np.array([uvl[li].uv[:] for li in p.loop_indices]) * TEX
-        ctr = t.mean(0); t = ctr + (t - ctr) * 1.15 + np.sign(t - ctr) * 2
-        x0, y0 = np.floor(t.min(0)).astype(int); x1, y1 = np.ceil(t.max(0)).astype(int)
-        gx, gy = np.meshgrid(np.arange(max(x0, 0), min(x1 + 1, TEX)), np.arange(max(y0, 0), min(y1 + 1, TEX)))
-        P = np.stack([gx.ravel() + 0.5, gy.ravel() + 0.5], 1)
-        a, b, cc = t
-        def side(p, q, r): return (q[0] - p[0]) * (r[:, 1] - p[1]) - (q[1] - p[1]) * (r[:, 0] - p[0])
-        s1, s2, s3 = side(a, b, P), side(b, cc, P), side(cc, a, P)
-        inside = ((s1 >= 0) & (s2 >= 0) & (s3 >= 0)) | ((s1 <= 0) & (s2 <= 0) & (s3 <= 0))
-        pix[gy.ravel()[inside], gx.ravel()[inside], :3] = colr
-    im.pixels.foreach_set(pix.ravel())
+# ---------------------------------------------------------------- the mask, texel by texel on the final mesh
+import mask_fields
+importlib.reload(mask_fields)
+me = low.data
+uvl = me.uv_layers.active.data
+vco = np.array([v.co[:] for v in me.vertices]); vn = np.array([v.normal[:] for v in me.vertices])
+partA = np.array([d.value for d in me.attributes["part"].data]); capA = np.array([d.value for d in me.attributes["cap"].data])
+PIX, PP, NN, PART, CAP = [], [], [], [], []
+
+
+def tri_texels(t):
+    x0, y0 = np.floor(t.min(0)).astype(int); x1, y1 = np.ceil(t.max(0)).astype(int)
+    gx, gy = np.meshgrid(np.arange(max(x0, 0), min(x1 + 1, TEX)), np.arange(max(y0, 0), min(y1 + 1, TEX)))
+    q = np.stack([gx.ravel() + 0.5, gy.ravel() + 0.5], 1)
+    a, b, c = t
+    den = (b[1] - c[1]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[1] - c[1])
+    if abs(den) < 1e-12:
+        return None, None
+    w0 = ((b[1] - c[1]) * (q[:, 0] - c[0]) + (c[0] - b[0]) * (q[:, 1] - c[1])) / den
+    w1 = ((c[1] - a[1]) * (q[:, 0] - c[0]) + (a[0] - c[0]) * (q[:, 1] - c[1])) / den
+    w = np.stack([w0, w1, 1 - w0 - w1], 1)
+    ins = (w >= -1e-6).all(1)
+    return gy.ravel()[ins] * TEX + gx.ravel()[ins], w[ins]
+
+
+for p in me.polygons:
+    vs = list(p.vertices)
+    t = np.array([uvl[li].uv[:] for li in p.loop_indices]) * TEX
+    idx, w = tri_texels(t)
+    if idx is None or not len(idx):
+        continue
+    PIX.append(idx); PP.append(w @ vco[vs]); NN.append(w @ vn[vs])
+    PART.append(np.full(len(idx), spec.PARTS[partA[p.index]], dtype=object)); CAP.append(np.full(len(idx), capA[p.index]))
+PIX = np.concatenate(PIX); PP = np.concatenate(PP); NN = np.concatenate(NN)
+NN /= np.maximum(np.linalg.norm(NN, axis=1, keepdims=True), 1e-9)
+PART = np.concatenate(PART).astype(str); CAP = np.concatenate(CAP)
+R, G, Bv = mask_fields.fields(PP, NN, PART, CAP)
+R8 = np.zeros(TEX * TEX); G8 = np.zeros(TEX * TEX); B8 = np.zeros(TEX * TEX); FILL = np.zeros(TEX * TEX, bool)
+R8[PIX] = R; G8[PIX] = G; B8[PIX] = np.round(Bv * 3) / 3; FILL[PIX] = True
+R8, G8, B8, FILL = [a.reshape(TEX, TEX) for a in (R8, G8, B8, FILL)]
+
+
+def regions(maskarr):
+    """Connected regions (4-neighbour) of a boolean image, as lists of (y, x)."""
+    ys, xs = np.nonzero(maskarr)
+    todo = set(zip(ys.tolist(), xs.tolist())); out = []
+    while todo:
+        s0 = todo.pop(); stack = [s0]; reg = [s0]
+        while stack:
+            y, x = stack.pop()
+            for q in ((y + 1, x), (y - 1, x), (y, x + 1), (y, x - 1)):
+                if q in todo:
+                    todo.remove(q); stack.append(q); reg.append(q)
+        out.append(reg)
+    return sorted(out, key=len, reverse=True)
+
+
+for level, keep, name in ((1.0, 2, "eye"), (2 / 3, 1, "nose"), (1 / 3, 1, "lip")):
+    regs = regions(np.abs(B8 - level) < 0.01)
+    for reg in regs[keep:]:
+        for (y, x) in reg:
+            B8[y, x] = 0
+    print("MASK", name, "regions", len(regs), "kept", [len(r) for r in regs[:keep]], "dropped", [len(r) for r in regs[keep:]])
+# grow every island by a few texels so filtering at island edges finds the same values
+for _ in range(12):
+    for dy, dx in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+        nF = np.roll(FILL, (dy, dx), (0, 1))
+        grow = ~FILL & nF
+        for A in (R8, G8, B8):
+            A[grow] = np.roll(A, (dy, dx), (0, 1))[grow]
+        FILL = FILL | grow
+# the stripes into the colour: near black, warm
+base = np.array(im.pixels[:], dtype=np.float32).reshape(TEX, TEX, 4)
+base[R8 > 0.5, :3] = (0.018, 0.010, 0.006)
+mim = bpy.data.images.new("tiger_mask", TEX, TEX, alpha=False, float_buffer=True)
+mim.colorspace_settings.name = "Non-Color"; mim.use_fake_user = True
+mpx = np.ones((TEX, TEX, 4), np.float32); mpx[..., 0] = R8; mpx[..., 1] = G8; mpx[..., 2] = B8
+# paint the mouth caps: dark red-brown in the colour (the mask is already zero there)
+for p in me.polygons:
+    if capA[p.index] == 0:
+        continue
+    t = np.array([uvl[li].uv[:] for li in p.loop_indices]) * TEX
+    # exact size: the face island may sit right next to a cap
+    idx, w = tri_texels(t)
+    if idx is not None and len(idx):
+        base.reshape(-1, 4)[idx, :3] = (0.06, 0.012, 0.01)
+im.pixels.foreach_set(base.ravel()); mim.pixels.foreach_set(mpx.ravel())
 for name in ("tiger_base", "tiger_mask"):
-    im = bpy.data.images[name]
-    # 8-bit PNG through the render settings (a float image's own save writes 16 bits)
+    imx = bpy.data.images[name]
+    # 8-bit PNG through the render settings (a float image's own save writes 16 bits); Standard view, no look
     st = sc.render.image_settings
     st.file_format = 'PNG'; st.color_mode = 'RGB'; st.color_depth = '8'; st.compression = 90
-    if name == "tiger_mask":
-        sc.view_settings.view_transform = 'Standard'
     sc.display_settings.display_device = 'sRGB'
     sc.view_settings.view_transform = 'Standard'; sc.view_settings.look = 'None'
     sc.view_settings.exposure = 0; sc.view_settings.gamma = 1
-    im.save_render(os.path.join(WORK, name + ".png"), scene=sc)
-    im.filepath_raw = os.path.join(WORK, name + ".png")
-    im.reload() if False else None
+    imx.save_render(os.path.join(WORK, name + ".png"), scene=sc)
 
 bpy.ops.wm.save_as_mainfile(filepath=os.path.join(WORK, "mesh.blend"))
 print("SAVED mesh.blend")

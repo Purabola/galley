@@ -41,8 +41,9 @@ PARTS = ["body", "head", "jaw", "ear.L", "ear.R", "leg.FL", "leg.FR", "leg.BL", 
 EYES = [(0.08, -0.825, 1.02), (-0.08, -0.825, 1.02)]
 NOSE = (0.0, -0.94, 0.905)
 # the lip line, one side (mirrored): philtrum down from the nose, then back along the lips to the corner
-LIP = [(0.0, -0.935, 0.888), (0.0, -0.928, 0.868), (0.02, -0.915, 0.86), (0.04, -0.89, 0.852),
-       (0.06, -0.85, 0.848), (0.075, -0.81, 0.855)]
+# (kept just above the jaw cut, so the whole line lies on the head part)
+LIP = [(0.0, -0.935, 0.888), (0.0, -0.928, 0.872), (0.02, -0.915, 0.868), (0.04, -0.89, 0.864),
+       (0.06, -0.85, 0.862), (0.075, -0.81, 0.866)]
 # the jaw: the lip plane through the mouth and the hinge plane behind it
 LIP_PLANE = ((0.0, -0.85, 0.856), (0.0, 0.083, 0.997))
 HINGE_Y = -0.765
