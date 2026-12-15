@@ -35,6 +35,19 @@ The original download is kept in `source/animals/tiger/candidates/a_vavtrudner/`
   crest added, new UVs and new hand-painted textures (white and rufous plumage, mask; the source texture is not used),
   new armature and clips, ribbon tail feathers added as lines.
 
+## American black bear (`export/animals/bear.glb`, `export/animals/bear_mask.png`)
+
+- Source: "American Black Bear" by ucdavisterc (UC Davis TERC), https://sketchfab.com/3d-models/american-black-bear-7c304db470dc4b9f801acf587962f1e5
+- Author: ucdavisterc (https://sketchfab.com/ucdavisterc)
+- License: CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
+- Credit line: This work is based on "American Black Bear" (https://sketchfab.com/3d-models/american-black-bear-7c304db470dc4b9f801acf587962f1e5)
+  by ucdavisterc (https://sketchfab.com/ucdavisterc) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
+- Changes (scripts in `source/animals/bear/`): bind-pose mesh only (the source rig and clip are not used), turned and
+  scaled to a 1.5 m body, ears enlarged and rounded, head enlarged 10%, legs lengthened below the belly line,
+  subdivided and decimated to a new topology with new UVs, jaw cut free with closed mouth surfaces, split into ten
+  parts; colour baked from the source texture and recoloured from black to cinnamon with a tan muzzle and darker paws;
+  normal, roughness and specular maps dropped; new armature, weights and 16 clips; new mask texture.
+
 ## Abert's squirrel (`export/animals/squirrel.glb`), Jungle and Philmont layouts
 
 Made from scratch in Blender for Galley (scripts in `source/animals/squirrel/`, `source/places/jungle/`,
