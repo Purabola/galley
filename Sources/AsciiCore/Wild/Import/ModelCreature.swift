@@ -60,8 +60,12 @@ open class ModelCreature: Creature {
                 about: "An imported model animal.", realms: [.ground], home: [], size: 1, most: 1, parts: 8, heft: 1)
     }
 
-    /// The asset key: the file name without its extension, `<key>.glb`.
+    /// The model key: the species' own key unless a subclass overrides it.
     open class var modelKey: String { species.key }
+
+    /// The asset file key: the file name without its extension, `<key>.glb`, and the `<key>_mask.png` beside it.
+    /// Defaults to the species key; a species that imports an asset exported under another name overrides this.
+    open class var assetKey: String { modelKey }
 
     // MARK: loading
 
@@ -385,7 +389,7 @@ open class ModelCreature: Creature {
     // MARK: life
 
     public required init(_ birth: Birth) {
-        compiled = ModelCreature.compiledModel(Self.modelKey)
+        compiled = ModelCreature.compiledModel(Self.assetKey)
         size = birth.size
         id = birth.id
         dice = birth.dice
