@@ -1,0 +1,13 @@
+# Blender backups and Python caches
+*.blend1
+__pycache__/
+# intermediate build files: every one of these is rebuilt by the scripts in source/
+source/animals/*/work/look/
+source/animals/*/work/ref/
+source/animals/*/work/prep.blend
+source/animals/*/work/mesh.blend
+source/animals/*/work/rig.blend
+source/animals/*/candidates/look/
+source/animals/*/candidates/*.blend
+# a candidate model that was not used
+source/animals/tiger/candidates/b_psk98077/
