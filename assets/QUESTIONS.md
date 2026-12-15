@@ -5,14 +5,7 @@ owner decides.
 
 ## Open
 
-24. **A mark on a black area.** The jay's whole hood (head, crest, throat) is red in the mask, as the contract lists
-    "the jay's head and crest". With the default ModelLook a mark draws as base x 0.28, so a black hood becomes
-    near-black marks on the black canvas. The hood base colour was lifted to (34, 36, 46). Should red hold only the
-    wing and tail bars, with the hood left as dark base colour, or will the jay get its own mark colour?
-25. **Bill dots.** The jay's nose dot is at the nostril bristles on top of the bill base, the mouth dot at the gape
-    near the bill tip. Fine?
-26. **Loops for birds.** The jay's `scold` and `dig` are loops, and `hop` loops with speed 0.3 m/s. One-shots for any
-    of these instead?
+None.
 
 ## Done
 
@@ -54,5 +47,12 @@ Third round:
 22. **Alarm on a branch.** On a branch the alarm starts from and ends in the perch pose with feet and seat on the
     top line. Where one clip cannot serve both, add `alarm.perch` and keep `alarm` for the ground.
 23. **Head caricature.** A 1.3x head inside a real-size file is fine; overall size stays real.
+
+Fourth round:
+
+24. **A mark on a black area.** Red holds only the jay's dark wing and tail bars; the hood stays dark-slate base
+    colour (the engine lights its rim against the canvas), and the jay sets its own mark colour.
+25. **Bill dots.** Fine as placed.
+26. **Loops for birds.** Loops are right for `scold`, `dig` and `hop`; the engine holds a loop as long as it wants.
 
 Scale: the engine uses the file's metres as they are (the tiger is 1.9 m nose to rump at file scale).
