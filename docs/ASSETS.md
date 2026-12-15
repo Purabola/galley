@@ -60,7 +60,8 @@ that order, and part numbers are what give a leg in front of the body its own ou
 | langur, squirrel | also `climb`, `perch.idle`, `leap`, `groom`, `alarm` |
 | flycatcher, jay | also `perch.idle`, `fly`, `hop`, `scold` (jay), `sally` (flycatcher) |
 
-Missing clips are allowed while the asset is in progress. The engine falls back to `idle`.
+A one-shot clip may carry `{"galley": {"loop": false, "fadeIn": 0.2, "fadeOut": 0.3}}` (seconds of cross-fade;
+defaults 0.25 each). Missing clips are allowed while the asset is in progress. The engine falls back to `idle`.
 
 ### Textures
 
@@ -74,7 +75,9 @@ Missing clips are allowed while the asset is in progress. The engine falls back 
   The engine turns red into stripe marks with hard contrast, green into the pale fill, and blue into dots. Keep
   marks bold: at the default Detail (6 pt) a stripe must come out at least 2 to 3 cells wide.
 - Thin things (whiskers, ribbon tails, ear tufts) are loose edges, exported as glTF lines, with the part name of
-  what they hang from plus `.thread`, for example `head.thread`.
+  what they hang from plus `.thread`, for example `head.thread`. A flat material colour is fine for them.
+- Scale: model at real size in metres. The engine uses the file's metres as they are and scales only when the user
+  changes the size option.
 
 ## Places
 
@@ -83,12 +86,22 @@ One layout file per place:
 - `terrain`: the ground mesh.
 - Scenery meshes are named `<material>.<n>`, where material is one of `ground`, `rock`, `water`, `trunk`,
   `foliage`, `grass`, `prop`. Thin scenery (bamboo culms, grass blades, twigs, the bear cable) is loose edges, exported
-  as glTF lines, named the same way.
+  as glTF lines, named the same way. Bamboo culms are `trunk`, bamboo leaves `foliage`.
+- A variant goes between the material and the number: `<material>.<variant>.<n>`, for example `trunk.aspen.3`,
+  `trunk.scar.1` (aspen eye scars), `prop.log.1`, `prop.snag.1`, `ground.bed.1` (the stream bed, apart from the forest
+  floor). The engine reads the variant by mesh name, never by glTF material name, so the place can draw each its own
+  way. The variant `far` is special: `rock.far.1` is distant skyline (the Tooth of Time), drawn as a silhouette that
+  fog does not hide.
 - Landmarks are empties, named `lm.<kind>.<n>`:
   - `lm.start.ground`, `lm.start.trees`, `lm.start.air`
   - `lm.water`: at the surface height. Its scale gives half the width and depth.
   - `lm.trunk.<n>` and `lm.perch.<n>`: segments. The empty is one end, and a child empty named `b` is the other.
-  - `lm.dig.<n>`, `lm.cache.<n>`, `lm.scratch.<n>`, `lm.lookout.<n>`
+    `extras.galley.radius` gives the radius in metres.
+  - `lm.scratch.<n>`: a point, its scale giving radius, half height, radius.
+  - `lm.cache.<n>`: something hung up, out of reach (the bear bag) only.
+  - `lm.dig.<n>`: a spot on the ground to dig or forage at: a log or rock to turn over, a squirrel's or jay's cache.
+  - `lm.lookout.<n>`: `lm.lookout.0` is the main hero's close spot, where it fills about half of the frame height
+    and looks at the viewer. Place it by that framing, not by a set distance. Other numbers are ordinary lookouts.
 - `camera.hero`: the camera the scene is framed from (perspective, vertical field of view). Its height and angle
   set the eye.
 - `sun`: a directional light for midday. The engine swings the light with the clock from there.
