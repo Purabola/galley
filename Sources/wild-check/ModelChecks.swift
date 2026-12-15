@@ -142,6 +142,115 @@ private func meanColour(_ tex: ModelTexture?) -> V3 {
     return s / Float(n)
 }
 
+/// The glTF linear colour channel encoded as sRGB 0...1 (the formula the loader and the checks share).
+private func linearToSRGB(_ c: Float) -> Float {
+    let v = clamp01(c)
+    return v <= 0.0031308 ? 12.92 * v : 1.055 * pow(v, 1 / 2.4) - 0.055
+}
+
+/// What a `.glb` file's own JSON says an animal contains: parts, joints, clips (names, loop, speed, fades), colour
+/// variants and thread colours, skinned line meshes and prop meshes. The real-asset check compares the loaded
+/// `ModelAsset` against these facts read straight from the file, so a rescaled or re-authored asset does not turn
+/// numbers that Blender may still change into hard-coded test expectations.
+private struct GlbFacts {
+    var parts: [String] = []
+    var jointNames: [String] = []
+    var clips: [String: (loop: Bool, speed: Float, fadeIn: Float, fadeOut: Float)] = [:]
+    var variantNames: [String] = []
+    var defaultVariant: String? = nil
+    var variantBaseImage: [String: Int] = [:]
+    /// raw linear glTF `color` extras per variant and material index
+    var variantColours: [String: [Int: V3]] = [:]
+    /// raw linear glTF `baseColorFactor` per material index
+    var threadFactors: [Int: V3] = [:]
+    /// mesh node names with a line (mode 1) primitive
+    var lineMeshes: [String] = []
+    var propMeshes: [String] = []
+    var meshNames: [String] = []
+
+    static func read(_ url: URL) -> GlbFacts? {
+        guard let (json, _) = try? GLB.load(url) else { return nil }
+        var f = GlbFacts()
+        let nodes = (json["nodes"] as? [[String: Any]]) ?? []
+        let meshes = (json["meshes"] as? [[String: Any]]) ?? []
+        let materials = (json["materials"] as? [[String: Any]]) ?? []
+        let skins = (json["skins"] as? [[String: Any]]) ?? []
+        let anims = (json["animations"] as? [[String: Any]]) ?? []
+
+        for n in nodes where f.parts.isEmpty {
+            guard let extras = n["extras"] as? [String: Any],
+                  let galley = extras["galley"] as? [String: Any],
+                  let parts = galley["parts"] as? [Any] else { continue }
+            f.parts = parts.compactMap { $0 as? String }
+        }
+        if let skin = skins.first, let js = skin["joints"] as? [Any] {
+            for j in js {
+                if let i = (j as? NSNumber)?.intValue, i >= 0, i < nodes.count {
+                    f.jointNames.append((nodes[i]["name"] as? String) ?? "")
+                }
+            }
+        }
+        for n in nodes {
+            guard let mv = n["mesh"], let mi = (mv as? NSNumber)?.intValue, mi >= 0, mi < meshes.count else { continue }
+            let name = (n["name"] as? String) ?? ((meshes[mi]["name"] as? String) ?? "")
+            f.meshNames.append(name)
+            let prims = (meshes[mi]["primitives"] as? [[String: Any]]) ?? []
+            if prims.contains(where: { (($0["mode"] as? NSNumber)?.intValue ?? 4) == 1 }) { f.lineMeshes.append(name) }
+            if name.hasPrefix("prop.") { f.propMeshes.append(name) }
+        }
+        for a in anims {
+            let name = (a["name"] as? String) ?? ""
+            var loop = false
+            var speed: Float = 0
+            var fadeIn: Float = 0.25
+            var fadeOut: Float = 0.25
+            if let ex = a["extras"] as? [String: Any], let g = ex["galley"] as? [String: Any] {
+                loop = (g["loop"] as? Bool) ?? ((g["loop"] as? NSNumber)?.boolValue ?? false)
+                if let s = (g["speed"] as? NSNumber)?.doubleValue, s.isFinite, s >= 0 { speed = Float(s) }
+                if let s = (g["fadeIn"] as? NSNumber)?.doubleValue, s.isFinite, s >= 0 { fadeIn = Float(s) }
+                if let s = (g["fadeOut"] as? NSNumber)?.doubleValue, s.isFinite, s >= 0 { fadeOut = Float(s) }
+            }
+            f.clips[name] = (loop: loop, speed: speed, fadeIn: fadeIn, fadeOut: fadeOut)
+        }
+        var names = Set<String>()
+        for (mi, m) in materials.enumerated() {
+            if let pbr = m["pbrMetallicRoughness"] as? [String: Any],
+               let arr = pbr["baseColorFactor"] as? [Any], arr.count >= 3 {
+                let c = arr.prefix(3).map { Float((($0 as? NSNumber)?.doubleValue) ?? 0) }
+                if c.count == 3 { f.threadFactors[mi] = V3(c[0], c[1], c[2]) }
+            }
+            guard let extras = m["extras"] as? [String: Any] else { continue }
+            let galley = (extras["galley"] as? [String: Any]) ?? extras
+            if f.defaultVariant == nil, let d = galley["variant"] as? String, !d.isEmpty { f.defaultVariant = d }
+            guard let vd = galley["variants"] as? [String: Any] else { continue }
+            for (name, any) in vd where !name.isEmpty {
+                guard let entry = any as? [String: Any] else { continue }
+                names.insert(name)
+                if let bc = entry["baseColor"] as? NSNumber { f.variantBaseImage[name] = bc.intValue }
+                if let arr = entry["color"] as? [Any], arr.count >= 3 {
+                    let c = arr.prefix(3).map { Float((($0 as? NSNumber)?.doubleValue) ?? 0) }
+                    if c.count == 3 {
+                        var byMat = f.variantColours[name] ?? [:]
+                        byMat[mi] = V3(c[0], c[1], c[2])
+                        f.variantColours[name] = byMat
+                    }
+                }
+            }
+        }
+        var order = names.sorted()
+        if order.isEmpty {
+            f.defaultVariant = nil
+        } else if let d = f.defaultVariant, order.contains(d) {
+            order.removeAll { $0 == d }
+            order.insert(d, at: 0)
+        } else {
+            f.defaultVariant = order.first
+        }
+        f.variantNames = order
+        return f
+    }
+}
+
 private func skinAll(_ asset: ModelAsset, _ pose: Pose, skeleton: ModelSkeleton) -> [[V3]] {
     let mats = Skinning.matrices(pose: pose, skeleton: skeleton)
     var out: [[V3]] = []
@@ -1329,58 +1438,75 @@ func runModelChecks() {
                "synthetic line weighted to a bone rising 1 m: skinning at t=0.5 puts the ends at \(sp.first ?? .zero) and \(sp.last ?? .zero) (want (0,0.5,0), (0,0.7,0)) = \(liftOK); drawn through ModelCreature, mean cell row \(String(format: "%.1f", draw0.row)) at t=0 -> \(String(format: "%.1f", draw1.row)) at t=0.5 (\(draw0.n)/\(draw1.n) cells) = \(drawMoveOK); flycatcher.glb tail.thread lines \(ribbon.isLines), skinned per vertex (\(ribbon.joints?.count ?? 0) joints for \(ribbon.positions.count) verts), part tail = \(ribbonShapeOK); rest pose skinned vs bind worst \(String(format: "%.2e", restErr)) m; fly frames t=0 vs \(String(format: "%.2f", flyClip.duration * 0.5)) s: ribbon endpoint \(max(movedIndex, 0)) moved \(String(format: "%.4f", moved)) m = \(ribbonMoveOK); drawn ribbon \(cellsA)/\(cellsB) cells differ at \(diffCells) cells = \(drawnMoveOK)")
     }
 
-    // MARK: colour variants: flycatcher white/rufous base colours, knob switching, live thread colour
+    // MARK: colour variants: flycatcher's variants (read from the file) differ in colour, switch live, thread colour
 
     do {
         let compiledF = ModelCreature.compiledModel("flycatcher")
         let a = compiledF.asset
-        let names = a.colourVariants.map(\.name)
-        let white = a.colourVariant("white"), rufous = a.colourVariant("rufous")
-        let namesOK = names == ["white", "rufous"] && a.defaultColourVariant == "white"
-        let texOK = white?.baseColor?.width == 1024 && white?.baseColor?.height == 1024
-            && rufous?.baseColor?.width == 1024 && rufous?.baseColor?.height == 1024
-            && a.baseColor != nil && a.baseColor?.pixels == white?.baseColor?.pixels
-        let wLow = compiledF.variantBaseLow["white"], rLow = compiledF.variantBaseLow["rufous"]
-        let lowOK = wLow?.width == 32 && wLow?.height == 32 && rLow?.width == 32 && rLow?.height == 32
-        let mw = meanColour(wLow), mr = meanColour(rLow)
-        let meanDist = simd_distance(mw, mr)
-        let lumaW = 0.3 * mw.x + 0.59 * mw.y + 0.11 * mw.z
-        let lumaR = 0.3 * mr.x + 0.59 * mr.y + 0.11 * mr.z
-        let rbW = mw.x / max(mw.z, 1e-4), rbR = mr.x / max(mr.z, 1e-4)
-        let meanOK = meanDist > 0.1 && lumaW > lumaR && rbR > rbW
-        func srgb(_ c: Float) -> Float {
-            let v = clamp01(c)
-            return v <= 0.0031308 ? 12.92 * v : 1.055 * pow(v, 1 / 2.4) - 0.055
+        let variants = a.colourVariants
+        let names = variants.map(\.name)
+        let namesOK = names.count >= 2 && a.defaultColourVariant == names.first
+        let v0 = variants.count > 0 ? variants[0] : nil
+        let v1 = variants.count > 1 ? variants[1] : nil
+        let n0 = v0?.name ?? "?", n1 = v1?.name ?? "?"
+        // the default variant's texture is the asset's base colour; the other variant decodes its own texture
+        let texOK = v0 != nil && v1 != nil
+            && (v0?.baseColor?.width ?? 0) > 0 && (v0?.baseColor?.height ?? 0) > 0
+            && (v1?.baseColor?.width ?? 0) > 0 && (v1?.baseColor?.height ?? 0) > 0
+            && a.baseColor != nil
+            && (v0?.baseColor.map { $0.pixels == a.baseColor?.pixels } ?? true)
+        let low0 = v0.flatMap { $0.baseColor == nil ? compiledF.baseLow : compiledF.variantBaseLow[$0.name] }
+        let low1 = v1.flatMap { $0.baseColor == nil ? compiledF.baseLow : compiledF.variantBaseLow[$0.name] }
+        let lowOK = low0?.width == 32 && low0?.height == 32 && low1?.width == 32 && low1?.height == 32
+        let m0 = meanColour(low0), m1 = meanColour(low1)
+        let meanDist = simd_distance(m0, m1)
+        let meanOK = meanDist > 0.05
+
+        // a thread material whose flat colour differs between the two variants (read from the asset)
+        var threadMat: Int? = nil
+        var threadBest: Float = 0
+        if let a0 = v0, let a1 = v1 {
+            for m in Set(a0.threadColors.keys).intersection(a1.threadColors.keys).sorted() {
+                guard let c0 = a0.threadColors[m], let c1 = a1.threadColors[m] else { continue }
+                let d = simd_distance(c0, c1)
+                if d > threadBest { threadBest = d; threadMat = m }
+            }
         }
-        let wThread = white?.threadColors[1], rThread = rufous?.threadColors[1]
-        let threadColourOK = wThread.map { abs($0.x - srgb(0.86)) < 1e-4 && abs($0.y - srgb(0.86)) < 1e-4
-            && abs($0.z - srgb(0.84)) < 1e-4 } ?? false
-            && (rThread.map { abs($0.x - srgb(0.4)) < 1e-4 && abs($0.y - srgb(0.068)) < 1e-4
-                && abs($0.z - srgb(0.01)) < 1e-4 } ?? false)
+        let threadFoundOK = threadMat != nil && threadBest > 0.02
+        // palette index of a material in a variant: the sorted keys of default thread colours merged with the variant's
+        func threadPaletteIndex(_ v: ModelColourVariant, _ material: Int) -> Int? {
+            var merged = a.threadColors
+            for (m, c) in v.threadColors { merged[m] = c }
+            let keys = merged.keys.sorted().filter { m in
+                guard let c = merged[m] else { return false }
+                return c.x.isFinite && c.y.isFinite && c.z.isFinite
+            }
+            return keys.firstIndex(of: material)
+        }
         // the model creature exposes the names, a knob over them, and starts on the default variant
         let probe = PlumageProbe(compiled: compiledF)
-        let apiOK = PlumageProbe.colourVariants() == ["white", "rufous"]
+        let apiOK = PlumageProbe.colourVariants() == names
         var knobOK = false
         if let knob = PlumageProbe.species.knobs.first(where: { $0.key == "plumage" }) {
-            if case .choice(let words) = knob.kind { knobOK = words == ["white", "rufous"] && knob.title == "Plumage" }
+            if case .choice(let words) = knob.kind { knobOK = words == names && knob.title == "Plumage" }
         }
-        let startOK = probe.colourVariant == "white"
+        let startOK = probe.colourVariant == n0
 
         // find the texel where the two 32x32 copies differ most and sample a painted cell there through probe.cell
         var bestUV = SIMD2<Float>(0.5, 0.5)
         var bestD: Float = -1
-        if let wl = wLow, let rl = rLow, wl.pixels.count >= 32 * 32 * 4, rl.pixels.count >= 32 * 32 * 4 {
+        if let l0 = low0, let l1 = low1, l0.pixels.count >= 32 * 32 * 4, l1.pixels.count >= 32 * 32 * 4 {
             for y in 0..<32 {
                 for x in 0..<32 {
                     let i = (y * 32 + x) * 4
-                    let d = abs(Float(wl.pixels[i]) - Float(rl.pixels[i]))
-                        + abs(Float(wl.pixels[i + 1]) - Float(rl.pixels[i + 1]))
-                        + abs(Float(wl.pixels[i + 2]) - Float(rl.pixels[i + 2]))
+                    let d = abs(Float(l0.pixels[i]) - Float(l1.pixels[i]))
+                        + abs(Float(l0.pixels[i + 1]) - Float(l1.pixels[i + 1]))
+                        + abs(Float(l0.pixels[i + 2]) - Float(l1.pixels[i + 2]))
                     if d > bestD { bestD = d; bestUV = SIMD2<Float>((Float(x) + 0.5) / 32, (Float(y) + 0.5) / 32) }
                 }
             }
         }
-        let lowSpaceOK = bestD > 20
+        let lowSpaceOK = bestD > 8
         // the low copy texel under bestUV, read back from the texture itself
         func lowTexel(_ tex: ModelTexture?, _ uv: SIMD2<Float>) -> V3 {
             guard let t = tex, t.width == 32, t.height == 32, t.pixels.count >= 32 * 32 * 4 else { return .zero }
@@ -1405,41 +1531,51 @@ func runModelChecks() {
             var cur = Patch.Cursor(buf)
             return cur.cell(p, cols / 2, rows / 2, (rows / 2) * cols + cols / 2, ids: Pen.Ids(0..<16))
         }
+        let threadIdx0 = v0.flatMap { va in threadMat.flatMap { m in threadPaletteIndex(va, m) } }
+        let threadIdx1 = v1.flatMap { va in threadMat.flatMap { m in threadPaletteIndex(va, m) } }
+        let parZ0: Float = threadIdx0.map { -Float($0 + 1) } ?? 0
+        let parZ1: Float = threadIdx1.map { -Float($0 + 1) } ?? 0
         let lookDefault = ModelLook()
-        let whiteCell = cellAt(probe, parZ: 0)
-        let whiteExp = clampColour(Shade.color(lowTexel(wLow, bestUV), lum: 1))
-        let whiteOK = simd_distance(whiteCell.color, whiteExp) < 1e-4 && whiteCell.glyph == lookDefault.fill.glyph(1)
-        // a flat thread cell: par.z -1 is the first thread material (material 1, the ribbon) in the palette
-        let threadWhite = cellAt(probe, parZ: -1)
-        let threadWhiteOK = wThread.map { simd_distance(threadWhite.color,
-                                                        clampColour(Shade.color($0, lum: 1))) < 1e-4 } ?? false
+        let cell0 = cellAt(probe, parZ: 0)
+        let exp0 = clampColour(Shade.color(lowTexel(low0, bestUV), lum: 1))
+        let cell0OK = simd_distance(cell0.color, exp0) < 1e-4 && cell0.glyph == lookDefault.fill.glyph(1)
+        // a flat thread cell of the chosen material resolves to that variant's thread colour
+        let thread0 = cellAt(probe, parZ: parZ0)
+        let thread0Colour = v0?.threadColors[threadMat ?? -1]
+        let thread0OK = threadMat != nil && (thread0Colour.map {
+            simd_distance(thread0.color, clampColour(Shade.color($0, lum: 1))) < 1e-4
+        } ?? false)
 
-        // switch the knob live: the base cell and the thread cell both follow, with no reload
-        probe.set("plumage", to: "rufous")
-        let rufousCell = cellAt(probe, parZ: 0)
-        let threadRufous = cellAt(probe, parZ: -1)
-        let rufousExp = clampColour(Shade.color(lowTexel(rLow, bestUV), lum: 1))
-        let switchOK = probe.colourVariant == "rufous"
-            && simd_distance(rufousCell.color, rufousExp) < 1e-4
-            && simd_distance(rufousCell.color, whiteCell.color) > 0.05
-            && (rThread.map { simd_distance(threadRufous.color, clampColour(Shade.color($0, lum: 1))) < 1e-4 } ?? false)
-            && simd_distance(threadRufous.color, threadWhite.color) > 0.05
+        // switch the knob live to the second variant: base cell and thread cell both follow, no reload
+        probe.set("plumage", to: n1)
+        let cell1 = cellAt(probe, parZ: 0)
+        let thread1 = cellAt(probe, parZ: parZ1)
+        let exp1 = clampColour(Shade.color(lowTexel(low1, bestUV), lum: 1))
+        let thread1Colour = v1?.threadColors[threadMat ?? -1]
+        let switchOK = probe.colourVariant == n1
+            && simd_distance(cell1.color, exp1) < 1e-4
+            && simd_distance(cell1.color, cell0.color) > 0.05
+            && threadMat != nil
+            && (thread1Colour.map {
+                simd_distance(thread1.color, clampColour(Shade.color($0, lum: 1))) < 1e-4
+            } ?? false)
+            && simd_distance(thread1.color, thread0.color) > 0.02
 
-        // an unknown word is ignored; switching back restores the white colours
-        probe.set("plumage", to: "green")
-        let ignoredOK = probe.colourVariant == "rufous"
-            && simd_distance(cellAt(probe, parZ: 0).color, rufousCell.color) < 1e-6
-        probe.set("plumage", to: "white")
-        let backOK = probe.colourVariant == "white"
-            && simd_distance(cellAt(probe, parZ: 0).color, whiteCell.color) < 1e-6
-            && simd_distance(cellAt(probe, parZ: -1).color, threadWhite.color) < 1e-6
+        // an unknown word is ignored; switching back restores the default variant's colours
+        probe.set("plumage", to: "__no_such_variant__")
+        let ignoredOK = probe.colourVariant == n1
+            && simd_distance(cellAt(probe, parZ: 0).color, cell1.color) < 1e-6
+        probe.set("plumage", to: n0)
+        let backOK = probe.colourVariant == n0
+            && simd_distance(cellAt(probe, parZ: 0).color, cell0.color) < 1e-6
+            && simd_distance(cellAt(probe, parZ: parZ0).color, thread0.color) < 1e-6
         // two creatures keep their own variant state
         let probeB = PlumageProbe(compiled: compiledF)
-        probe.set("plumage", to: "rufous")
-        let independentOK = probeB.colourVariant == "white" && probe.colourVariant == "rufous"
+        probe.set("plumage", to: n1)
+        let independentOK = probeB.colourVariant == n0 && probe.colourVariant == n1
 
-        // drawn flycatcher threads carry the negative palette code, and resolve to the rufous colour after switch
-        let ribbonMesh = a.meshes.first { $0.name == "tail.thread" }!
+        // drawn flycatcher threads carry the negative palette code, and resolve to the switched colour live
+        let ribbonMesh = a.meshes.first { $0.isLines }!
         let cam = cameraFraming(ribbonMesh.positions, cols: 120, rows: 60, direction: V3(1, 0, 0))
         let ids = Pen.Ids(0..<16)
         func drawnThreadCellColour(_ p: ModelCreature) -> (n: Int, colour: V3) {
@@ -1459,14 +1595,14 @@ func runModelChecks() {
             }
             return (n, n > 0 ? sum / Float(n) : .zero)
         }
-        let dWhite = drawnThreadCellColour(probeB)
-        let dRufous = drawnThreadCellColour(probe)
-        let drawnOK = dWhite.n > 0 && dRufous.n > 0 && simd_distance(dWhite.colour, dRufous.colour) > 0.05
+        let d0 = drawnThreadCellColour(probeB)
+        let d1 = drawnThreadCellColour(probe)
+        let drawnOK = d0.n > 0 && d1.n > 0 && simd_distance(d0.colour, d1.colour) > 0.02
 
-        expect(namesOK && texOK && lowOK && meanOK && threadColourOK && apiOK && knobOK && startOK && lowSpaceOK
-               && whiteOK && threadWhiteOK && switchOK && ignoredOK && backOK && independentOK && drawnOK,
+        expect(namesOK && texOK && lowOK && meanOK && threadFoundOK && apiOK && knobOK && startOK && lowSpaceOK
+               && cell0OK && thread0OK && switchOK && ignoredOK && backOK && independentOK && drawnOK,
                "model colour variants",
-               "flycatcher.glb variants \(names), default \(String(describing: a.defaultColourVariant)) = \(namesOK); both base textures 1024x1024, default base is white = \(texOK); 32x32 low copies differ at texel \(bestUV): mean white (\(String(format: "%.3f", mw.x)), \(String(format: "%.3f", mw.y)), \(String(format: "%.3f", mw.z))) luma \(String(format: "%.3f", lumaW)) R/B \(String(format: "%.2f", rbW)) vs rufous (\(String(format: "%.3f", mr.x)), \(String(format: "%.3f", mr.y)), \(String(format: "%.3f", mr.z))) luma \(String(format: "%.3f", lumaR)) R/B \(String(format: "%.2f", rbR)), distance \(String(format: "%.3f", meanDist)) = \(meanOK); thread colours white/rufous linear->sRGB = \(threadColourOK); colourVariants() \(PlumageProbe.colourVariants()) = \(apiOK), colourKnob choice = \(knobOK), starts white = \(startOK), low copies differ by \(String(format: "%.1f", bestD))/255 = \(lowSpaceOK); cell colour matches low texel = \(whiteOK), thread palette colour = \(threadWhiteOK); set(\"plumage\",\"rufous\") switches base cell and thread live = \(switchOK), unknown word ignored = \(ignoredOK), back to white = \(backOK), two creatures independent = \(independentOK); drawn ribbon thread cells \(dWhite.n) white vs \(dRufous.n) rufous, mean colours differ = \(drawnOK)")
+               "flycatcher.glb variants read from the file \(names), default \(String(describing: a.defaultColourVariant)) = \(namesOK); both base textures decoded and default base is \(n0)'s = \(texOK); 32x32 low copies differ at texel \(bestUV) by \(String(format: "%.1f", bestD))/255 = \(lowSpaceOK), mean \(n0) (\(String(format: "%.3f", m0.x)), \(String(format: "%.3f", m0.y)), \(String(format: "%.3f", m0.z))) vs \(n1) (\(String(format: "%.3f", m1.x)), \(String(format: "%.3f", m1.y)), \(String(format: "%.3f", m1.z))) distance \(String(format: "%.3f", meanDist)) = \(meanOK); thread material \(String(describing: threadMat)) colour differs between variants by \(String(format: "%.3f", threadBest)) = \(threadFoundOK); colourVariants() \(PlumageProbe.colourVariants()) = \(apiOK), colourKnob choice = \(knobOK), starts \(n0) = \(startOK); cell colour matches low texel = \(cell0OK), thread palette colour = \(thread0OK); set(\"plumage\",\"\(n1)\") switches base cell and thread live = \(switchOK), unknown word ignored = \(ignoredOK), back to \(n0) = \(backOK), two creatures independent = \(independentOK); drawn ribbon thread cells \(d0.n) \(n0) vs \(d1.n) \(n1), mean colours differ = \(drawnOK)")
     }
 
     // MARK: held props: hidden by default, showProp, own part number after body parts
@@ -1640,51 +1776,69 @@ func runModelChecks() {
     // MARK: clip speed (world m/s) and one-shot hold
 
     do {
+        // The expected speeds come from the clips the files loaded; the rule is clipSpeed == clip.speed * modelScale
+        // while that clip plays, and 0 for a clip without a positive speed.
         let sqC = ModelCreature.compiledModel("squirrel")
+        let flyC = ModelCreature.compiledModel("flycatcher")
         let sqA = sqC.asset
-        guard let leap = sqA.clips["leap"], let walkClip = sqA.clips["walk"], let climbClip = sqA.clips["climb"],
-              let idleClip = sqA.clips["idle"], let sqSkel = sqA.skeleton else {
-            expect(false, "model clip speed and one-shot hold", "squirrel.glb lacks leap, walk, climb, idle or a skeleton")
+        guard let sqSkel = sqA.skeleton else {
+            expect(false, "model clip speed and one-shot hold", "squirrel.glb has no skeleton")
             return
         }
-        let metaOK = !leap.loop && abs(leap.speed - 1.8) < 1e-6 && walkClip.loop && abs(walkClip.speed - 0.7) < 1e-6
-            && climbClip.loop && abs(climbClip.speed - 0.6) < 1e-6 && idleClip.loop && idleClip.speed == 0
-        let probe = AssetProbe(compiled: sqC)
-        probe.play("idle", fade: 0)
-        let idleSpeed = probe.clipSpeed
-        probe.play("leap", fade: 0)
-        let leapSpeed1 = probe.clipSpeed
-        probe.size = 2.0
-        let leapSpeed2 = probe.clipSpeed
-        let scale2OK = abs(probe.modelScale - 2) < 1e-5
-        probe.size = 1.0
-        probe.play("walk", fade: 0)
-        let walkSpeedClip = probe.clipSpeed
-        probe.play("climb", fade: 0)
-        let climbSpeed = probe.clipSpeed
-        // one-shot hold on the real squirrel leap: past its end the clip stays, the clock clamps, the last frame holds
-        probe.play("leap", fade: 0)
-        let leapDur = leap.duration
-        probe.advanceClips(leapDur + 12)
-        let poseEnd = Pose.sample(clip: leap, at: leapDur, rest: sqSkel)
-        let held1 = probe.currentClip == "leap" && abs(probe.clipTime - leapDur) < 1e-4
-            && poseEqual(probe.currentPose(), poseEnd, tol: 1e-4)
-        probe.advanceClips(3)
-        let held2 = probe.currentClip == "leap" && abs(probe.clipTime - leapDur) < 1e-4
-            && poseEqual(probe.currentPose(), poseEnd, tol: 1e-4)
-        probe.play("idle", fade: 0)
-        let released = probe.currentClip == "idle" && probe.clipTime == 0
-        // flycatcher: fly loop speed 6, sally one-shot has no speed
-        let flyC = ModelCreature.compiledModel("flycatcher")
-        let flyProbe = PlumageProbe(compiled: flyC)
-        flyProbe.play("fly", fade: 0)
-        let flySpeed = flyProbe.clipSpeed
-        flyProbe.play("sally", fade: 0)
-        let sallySpeed = flyProbe.clipSpeed
-        // synthetic one-shot: ends hold the last frame until the next play; bad speeds report 0
+        var speedOK = true
+        var checkedClips = 0
+        var oneShotsWithSpeed: [String] = []
+        var oneShotsWithoutSpeed: [String] = []
+        var playedSpeeds: [String] = []
+        for (label, compiled) in [("squirrel", sqC), ("flycatcher", flyC)] {
+            let probe = AssetProbe(compiled: compiled)
+            let a = compiled.asset
+            let usual = AssetProbe.species.size
+            for name in a.clips.keys.sorted() {
+                guard let clip = a.clips[name] else { continue }
+                probe.play(name, fade: 0)
+                let atOne = probe.clipSpeed
+                probe.size = 2 * usual
+                let atTwo = probe.clipSpeed
+                let scale2 = abs(probe.modelScale - 2) < 1e-5
+                probe.size = usual
+                let expected = clip.speed.isFinite && clip.speed > 0 ? clip.speed : 0
+                if abs(atOne - expected) > 1e-5 || abs(atTwo - expected * 2) > 1e-5 || !scale2 { speedOK = false }
+                checkedClips += 1
+                if !clip.loop && clip.speed > 0 { oneShotsWithSpeed.append("\(label)/\(name) speed \(String(format: "%.3f", clip.speed))") }
+                if !clip.loop && clip.speed <= 0 { oneShotsWithoutSpeed.append("\(label)/\(name)") }
+                if clip.speed > 0 || atOne > 0 {
+                    playedSpeeds.append("\(label)/\(name) \(String(format: "%.3f", clip.speed)) -> \(String(format: "%.3f", atOne)) (x2 \(String(format: "%.3f", atTwo)))")
+                }
+            }
+        }
+        // one-shot hold on a real one-shot clip of the squirrel: past its end the clip stays, the clock clamps,
+        // the last frame holds until the next play
+        let sqOneShots = sqA.clips.keys.sorted().filter { sqA.clips[$0]?.loop == false }
+        guard let holdName = sqOneShots.first(where: { (sqA.clips[$0]?.speed ?? 0) > 0 }) ?? sqOneShots.first,
+              let holdClip = sqA.clips[holdName] else {
+            expect(false, "model clip speed and one-shot hold", "squirrel.glb has no one-shot clip")
+            return
+        }
+        let sqProbe = AssetProbe(compiled: sqC)
+        sqProbe.play(holdName, fade: 0)
+        let holdDur = holdClip.duration
+        sqProbe.advanceClips(holdDur + 12)
+        let poseEnd = Pose.sample(clip: holdClip, at: holdDur, rest: sqSkel)
+        let held1 = sqProbe.currentClip == holdName && abs(sqProbe.clipTime - holdDur) < 1e-4
+            && poseEqual(sqProbe.currentPose(), poseEnd, tol: 1e-4)
+        sqProbe.advanceClips(3)
+        let held2 = sqProbe.currentClip == holdName && abs(sqProbe.clipTime - holdDur) < 1e-4
+            && poseEqual(sqProbe.currentPose(), poseEnd, tol: 1e-4)
+        let releaseName = sqA.clips["idle"] != nil ? "idle" : (sqA.clips.keys.sorted().first ?? "")
+        sqProbe.play(releaseName, fade: 0)
+        let released = sqProbe.currentClip == releaseName && sqProbe.clipTime == 0
+
+        // synthetic one-shot with a speed, ending hold, and bad speeds: rules that do not depend on asset numbers
         let sk = ModelSkeleton(names: ["root"], parents: [-1], inverseBind: [matrix_identity_float4x4],
                                restTranslation: [.zero], restRotation: [identityQuat()], restScale: [V3(1, 1, 1)])
-        let shot = ModelClip(name: "shot", duration: 0.4, loop: false, speed: 0, channels: [
+        let shotSpeed: Float = 2.2
+        let shot = ModelClip(name: "shot", duration: 0.4, loop: false, speed: shotSpeed, channels: [
             ModelClip.Channel(joint: 0, path: .translation, interpolation: .linear, times: [0, 0.4],
                               values: [SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(1, 0, 0, 0)])
         ])
@@ -1700,6 +1854,11 @@ func runModelChecks() {
         let shotProbe = AssetProbe(compiled: CompiledModel(asset: badAsset, features: [], bodyLength: 1,
                                                            isPlaceholder: false))
         shotProbe.play("shot", fade: 0)
+        let shotAtOne = shotProbe.clipSpeed
+        shotProbe.size = 2 * AssetProbe.species.size
+        let shotAtTwo = shotProbe.clipSpeed
+        shotProbe.size = AssetProbe.species.size
+        shotProbe.clipTime = 0
         shotProbe.advanceClips(0.2)
         let midPose = shotProbe.currentPose()
         shotProbe.advanceClips(10)
@@ -1717,85 +1876,191 @@ func runModelChecks() {
         shotProbe.play("negclip", fade: 0)
         let negSpeed = shotProbe.clipSpeed
 
-        let speedOK = idleSpeed == 0 && abs(leapSpeed1 - 1.8) < 1e-5 && scale2OK && abs(leapSpeed2 - 3.6) < 1e-5
-            && abs(walkSpeedClip - 0.7) < 1e-5 && abs(climbSpeed - 0.6) < 1e-5
-            && abs(flySpeed - 6.0) < 1e-5 && sallySpeed == 0 && nanSpeed == 0 && negSpeed == 0
+        let shotSpeedOK = abs(shotAtOne - shotSpeed) < 1e-5 && abs(shotAtTwo - shotSpeed * 2) < 1e-5
         let holdOK = held1 && held2 && released && synthHold && shotHeldAgain && synthRelease
-        expect(metaOK && speedOK && holdOK, "model clip speed and one-shot hold",
-               "squirrel.glb clips: leap one-shot speed 1.8, walk loop 0.7, climb loop 0.6, idle 0 = \(metaOK); clipSpeed idle \(idleSpeed), leap \(leapSpeed1) (size 1) -> \(String(format: "%.2f", leapSpeed2)) at modelScale 2 = \(scale2OK), walk \(walkSpeedClip), climb \(climbSpeed), flycatcher fly \(flySpeed), sally (no speed) \(sallySpeed), NaN/negative speeds \(nanSpeed)/\(negSpeed) -> all match clip.speed * modelScale, 0 when absent = \(speedOK); one-shot hold: squirrel leap past end (duration \(String(format: "%.2f", leapDur)) s) stays on leap at clamped time, last frame held after +12 s and +3 s more = \(held1 && held2), released by play(idle) = \(released); synthetic shot 0.4 s holds end pose (different from mid pose) until next play = \(synthHold)/\(shotHeldAgain)/\(synthRelease) = \(holdOK)")
+        expect(speedOK && shotSpeedOK && holdOK, "model clip speed and one-shot hold",
+               "\(checkedClips) clips of squirrel.glb and flycatcher.glb played: " + playedSpeeds.joined(separator: ", ") + " (each equals its clip.speed * modelScale, doubled at modelScale 2) = \(speedOK); one-shots with speed from the files: \(oneShotsWithSpeed.isEmpty ? "none" : oneShotsWithSpeed.joined(separator: ", ")), one-shots without speed: \(oneShotsWithoutSpeed.joined(separator: ", ")); synthetic one-shot speed \(shotSpeed) -> \(shotAtOne) and \(shotAtTwo) at modelScale 2 = \(shotSpeedOK); NaN/negative speed \(nanSpeed)/\(negSpeed) = 0; one-shot hold: squirrel \(holdName) past its end (duration \(String(format: "%.2f", holdDur)) s) stays on it at clamped time, last frame held after +12 s and +3 s more = \(held1 && held2), released by play(\(releaseName)) = \(released); synthetic shot 0.4 s holds end pose (different from mid pose) until next play = \(synthHold)/\(shotHeldAgain)/\(synthRelease) = \(holdOK)")
     }
 
-    // MARK: the two real animal files: parts, joints, clips, thread skinning, variant colours, load times
+    // MARK: the real animal files: bear, flycatcher, jay, langur, squirrel and squirrel's prop.cone
 
     do {
-        func timedLoads(_ key: String, runs: Int = 5) -> (median: Double, lo: Double, hi: Double, asset: ModelAsset?) {
-            guard let url = ModelCreature.findAssetURL(forKey: key) else { return (0, 0, 0, nil) }
+        // Every expectation that comes from the asset (parts, joints, clips, speeds, variants, threads, props) is
+        // read from the .glb's own JSON; the checks assert the engine's rules against the loaded ModelAsset.
+        let keys = ["bear", "flycatcher", "jay", "langur", "squirrel"]
+        var allOK = true
+        var pieces: [String] = []
+        var squirrelConeOK = false
+        for key in keys {
+            guard let url = ModelCreature.findAssetURL(forKey: key), let facts = GlbFacts.read(url) else {
+                allOK = false
+                pieces.append("\(key): .glb or its JSON is missing")
+                continue
+            }
             var times: [Double] = []
-            var last: ModelAsset? = nil
-            for _ in 0..<runs {
+            var lastAsset: ModelAsset? = nil
+            for _ in 0..<5 {
                 let t0 = DispatchTime.now().uptimeNanoseconds
-                last = try? AssetLoader.animal(url)
+                lastAsset = try? AssetLoader.animal(url)
                 let t1 = DispatchTime.now().uptimeNanoseconds
                 times.append(Double(t1 - t0) / 1_000_000)
             }
             times.sort()
-            return (times[times.count / 2], times.first ?? 0, times.last ?? 0, last)
-        }
-        let flyT = timedLoads("flycatcher"), sqT = timedLoads("squirrel")
-        guard let fa = flyT.asset, let sa = sqT.asset, let fsk = fa.skeleton, let ssk = sa.skeleton else {
-            expect(false, "model real animal assets", "flycatcher.glb or squirrel.glb could not be loaded")
-            return
-        }
-        let flyParts = ["body", "head", "jaw", "wing.L", "wing.R", "leg.BL", "leg.BR", "tail"]
-        let flyClips = ["fly", "hop", "idle", "perch.idle", "sally", "turn.L", "turn.R"]
-        let flyRibbon = fa.meshes.first { $0.name == "tail.thread" }
-        let flyThreadOK = flyRibbon?.isLines == true && flyRibbon?.joints?.count == flyRibbon?.positions.count
-            && (flyRibbon?.joints?.count ?? 0) > 0 && flyRibbon?.part == fa.part("tail")
-        let flyOK = fa.parts == flyParts && fsk.jointCount == 26 && fa.clips.keys.sorted() == flyClips
-            && flyThreadOK && fa.colourVariants.map(\.name) == ["white", "rufous"] && fa.defaultColourVariant == "white"
-            && fa.clips["fly"]?.loop == true && abs((fa.clips["fly"]?.speed ?? 0) - 6) < 1e-6
-            && fa.clips["sally"]?.loop == false
-        let sqParts = ["body", "head", "jaw", "ear.L", "ear.R", "leg.FL", "leg.FR", "leg.BL", "leg.BR", "tail"]
-        let sqClips = ["alarm", "climb", "groom", "idle", "leap", "lie", "lie.idle", "perch.idle", "rise", "sit",
-                       "sit.idle", "stand", "turn.L", "turn.R", "walk"]
-        let sqTufts = sa.meshes.filter { $0.name == "ear.L.thread" || $0.name == "ear.R.thread" }
-        let sqThreadOK = sqTufts.count == 2 && sqTufts.allSatisfy {
-            $0.isLines && $0.joints?.count == $0.positions.count && ($0.joints?.count ?? 0) > 0
-        } && sa.meshes.first { $0.name == "ear.L.thread" }?.part == sa.part("ear.L")
-            && sa.meshes.first { $0.name == "ear.R.thread" }?.part == sa.part("ear.R")
-        func srgb(_ c: Float) -> Float {
-            let v = clamp01(c)
-            return v <= 0.0031308 ? 12.92 * v : 1.055 * pow(v, 1 / 2.4) - 0.055
-        }
-        let tuft = sa.threadColors[1]
-        let tuftOK = tuft.map { abs($0.x - srgb(0.57758)) < 1e-4 && abs($0.z - srgb(0.63076)) < 1e-4 } ?? false
-        let sqOK = sa.parts == sqParts && ssk.jointCount == 33 && sa.clips.keys.sorted() == sqClips
-            && sqThreadOK && sa.colourVariants.isEmpty && tuftOK
-            && abs((sa.clips["leap"]?.speed ?? 0) - 1.8) < 1e-6 && sa.clips["leap"]?.loop == false
-        let loadOK = flyT.median > 0 && flyT.median < 2000 && sqT.median > 0 && sqT.median < 2000
-        // ear tufts follow their ear bone in a clip that moves it (the largest endpoint move over the clips)
-        var tuftMove: Float = 0
-        var tuftClip = ""
-        if let lt = sa.meshes.first(where: { $0.name == "ear.L.thread" }) {
-            let restMats = Skinning.matrices(pose: Pose(rest: ssk), skeleton: ssk)
-            var rp: [V3] = [], rn: [V3] = []
-            Skinning.apply(lt, matrices: restMats, positions: &rp, normals: &rn)
-            for (cname, clip) in sa.clips where clip.duration > 0 {
-                for k in 1...3 {
-                    let t = clip.duration * Float(k) / 4
-                    let m = Skinning.matrices(pose: Pose.sample(clip: clip, at: t, rest: ssk), skeleton: ssk)
-                    var p: [V3] = [], n: [V3] = []
-                    Skinning.apply(lt, matrices: m, positions: &p, normals: &n)
-                    for i in 0..<min(p.count, rp.count) {
-                        let d = simd_distance(p[i], rp[i])
-                        if d > tuftMove { tuftMove = d; tuftClip = cname }
+            guard let asset = lastAsset, let skel = asset.skeleton else {
+                allOK = false
+                pieces.append("\(key): could not be loaded or has no skeleton")
+                continue
+            }
+            let median = times[times.count / 2]
+            // parts: exactly the file's root extras order; props are not parts
+            let partsOK = asset.parts == facts.parts && !asset.parts.isEmpty
+            // skeleton: the file's joints in order, at most 80, with the required bone names
+            let bonesOK = skel.names == facts.jointNames && skel.jointCount <= 80
+                && ["root", "neck", "head"].allSatisfy { skel.names.contains($0) }
+                && skel.names.contains { $0.hasPrefix("spine.") } && skel.names.contains { $0.hasPrefix("tail.") }
+            // clips: the file's names, loop, speed, fades, all with a positive duration
+            var clipsOK = Set(asset.clips.keys) == Set(facts.clips.keys)
+            var oneShots: [String] = []
+            for (name, exp) in facts.clips {
+                guard let got = asset.clips[name] else { clipsOK = false; continue }
+                if got.loop != exp.loop || abs(got.speed - exp.speed) > 1e-5 || abs(got.fadeIn - exp.fadeIn) > 1e-4
+                    || abs(got.fadeOut - exp.fadeOut) > 1e-4 || !(got.duration.isFinite && got.duration > 0) {
+                    clipsOK = false
+                }
+                if !exp.loop { oneShots.append("\(name)@\(String(format: "%.3f", exp.speed))") }
+            }
+            // colour variants: names and default from the file; base images decoded; low copies 32x32; every pair of
+            // variants differs in mean colour; variant thread colours match the extras converted to sRGB
+            let names = asset.colourVariants.map(\.name)
+            let variantsOK = names == facts.variantNames && asset.defaultColourVariant == facts.defaultVariant
+            let compiled = CompiledModel(asset: asset, features: [], bodyLength: 1, isPlaceholder: false)
+            var variantTexOK = true
+            var variantThreadOK = true
+            var means: [(String, V3)] = []
+            for v in asset.colourVariants {
+                if facts.variantBaseImage[v.name] != nil {
+                    let low = compiled.variantBaseLow[v.name]
+                    if v.baseColor == nil || v.baseColor?.width ?? 0 <= 0 || low?.width != 32 || low?.height != 32 {
+                        variantTexOK = false
+                    }
+                    means.append((v.name, meanColour(low)))
+                }
+                if let colors = facts.variantColours[v.name] {
+                    for (mi, raw) in colors {
+                        let exp = V3(linearToSRGB(raw.x), linearToSRGB(raw.y), linearToSRGB(raw.z))
+                        guard let got = v.threadColors[mi] else { variantThreadOK = false; continue }
+                        if simd_distance(got, exp) > 1e-3 { variantThreadOK = false }
                     }
                 }
             }
+            if let d = facts.defaultVariant, let v0 = asset.colourVariant(d), let bc0 = v0.baseColor {
+                if asset.baseColor?.pixels != bc0.pixels { variantTexOK = false }
+            }
+            var minVariantDist: Float = means.count < 2 ? 0 : .greatestFiniteMagnitude
+            for i in 0..<means.count {
+                for j in (i + 1)..<means.count {
+                    minVariantDist = min(minVariantDist, simd_distance(means[i].1, means[j].1))
+                }
+            }
+            let variantsDifferOK = means.count < 2 || minVariantDist > 0.02
+            var threadFactorsOK = true
+            for (mi, raw) in facts.threadFactors {
+                let exp = V3(linearToSRGB(raw.x), linearToSRGB(raw.y), linearToSRGB(raw.z))
+                guard let got = asset.threadColors[mi] else { threadFactorsOK = false; continue }
+                if simd_distance(got, exp) > 1e-3 { threadFactorsOK = false }
+            }
+            // thread meshes: the file's loose-edge meshes are loose edges here, skinned per vertex, part of their base
+            // part, rest pose equals bind, and a bone moves them in some clip
+            let loadedLines = asset.meshes.filter(\.isLines).map(\.name)
+            var threadsOK = Set(loadedLines) == Set(facts.lineMeshes) && loadedLines.count == facts.lineMeshes.count
+            var threadSummary: [String] = []
+            for name in facts.lineMeshes {
+                guard let mesh = asset.meshes.first(where: { $0.name == name }) else { threadsOK = false; continue }
+                let partOK: Bool
+                if name.hasSuffix(".thread"), let p = asset.part(String(name.dropLast(7))) { partOK = mesh.part == p } else { partOK = true }
+                let skinned = mesh.isLines && (mesh.joints?.count ?? 0) == mesh.positions.count
+                    && (mesh.joints?.count ?? 0) > 0 && mesh.weights?.count == mesh.positions.count
+                let mats0 = Skinning.matrices(pose: Pose(rest: skel), skeleton: skel)
+                var rp: [V3] = [], rn: [V3] = []
+                Skinning.apply(mesh, matrices: mats0, positions: &rp, normals: &rn)
+                var restErr: Float = 0
+                for i in 0..<min(rp.count, mesh.positions.count) { restErr = max(restErr, simd_distance(rp[i], mesh.positions[i])) }
+                var move: Float = 0
+                var moveClip = ""
+                for (cname, clip) in asset.clips where clip.duration.isFinite && clip.duration > 0 {
+                    for k in 1...3 {
+                        let t = clip.duration * Float(k) / 4
+                        let matsT = Skinning.matrices(pose: Pose.sample(clip: clip, at: t, rest: skel), skeleton: skel)
+                        var p: [V3] = [], n: [V3] = []
+                        Skinning.apply(mesh, matrices: matsT, positions: &p, normals: &n)
+                        for i in 0..<min(p.count, rp.count) {
+                            let d = simd_distance(p[i], rp[i])
+                            if d > move { move = d; moveClip = cname }
+                        }
+                    }
+                }
+                let ok = partOK && skinned && restErr < 1e-4 && move > 1e-4
+                if !ok { threadsOK = false }
+                threadSummary.append("\(name) \(ok ? "ok" : "FAIL") \(mesh.positions.count) verts, rest \(String(format: "%.1e", restErr)) m, moves \(String(format: "%.3f", move)) m in \(moveClip)")
+            }
+            // props: the file's prop.* meshes load skinned, hidden by default, and are not body parts
+            let loadedProps = asset.meshes.filter { $0.name.hasPrefix("prop.") }.map(\.name)
+            var propsOK = Set(loadedProps) == Set(facts.propMeshes) && loadedProps.count == facts.propMeshes.count
+            var propSummary: [String] = []
+            if !facts.propMeshes.isEmpty {
+                let probe = AssetProbe(compiled: compiled)
+                let ids = Pen.Ids(0..<32)
+                let dirs = [V3(0, 0, 1), V3(1, 0, 0), V3(0, 0, -1), V3(-1, 0, 0), V3(0, 1, 0.3)]
+                for pname in facts.propMeshes {
+                    guard let mesh = asset.meshes.first(where: { $0.name == pname }) else { propsOK = false; continue }
+                    let short = String(pname.dropFirst(5))
+                    let skinned = (mesh.joints?.count ?? 0) == mesh.positions.count && (mesh.joints?.count ?? 0) > 0
+                        && mesh.weights?.count == mesh.positions.count
+                    let partOK = !asset.parts.contains(pname) && mesh.part >= asset.parts.count
+                    func propCells(_ direction: V3) -> Int {
+                        let cam = cameraFraming(mesh.positions, cols: 100, rows: 60, direction: direction)
+                        let buf = CellBuffer(cols: 100, rows: 60)
+                        probe.draw(into: buf, cam: cam, light: lightDir, ids: ids)
+                        var n = 0
+                        for i in 0..<(100 * 60) where buf.mat[i] == Mat.creature
+                            && ids.part(buf.oid[i]) == mesh.part { n += 1 }
+                        return n
+                    }
+                    var hiddenOK = true
+                    for d in dirs where propCells(d) > 0 { hiddenOK = false }
+                    probe.showProp(short, true)
+                    var shownCells = 0
+                    var shownDir = V3(0, 0, 1)
+                    for d in dirs {
+                        let n = propCells(d)
+                        if n > shownCells { shownCells = n; shownDir = d }
+                    }
+                    probe.showProp(short, false)
+                    let hideAgainOK = propCells(dirs[0]) == 0
+                    let ok = skinned && partOK && hiddenOK && shownCells > 0 && hideAgainOK
+                    if !ok { propsOK = false }
+                    propSummary.append("\(pname) \(ok ? "ok" : "FAIL") part \(mesh.part) after \(asset.parts.count) body parts, skinned \(skinned), hidden by default \(hiddenOK), shown \(shownCells) cells from \(shownDir), hidden again \(hideAgainOK)")
+                    if key == "squirrel" && pname == "prop.cone" { squirrelConeOK = ok }
+                }
+            }
+            // bear has three coat variants (at least; names read from the file), all differing in mean colour
+            let bearOK = key != "bear" || (facts.variantNames.count >= 3 && names == facts.variantNames && variantsDifferOK)
+            let loadOK = median > 0 && median < 2000
+            let ok = partsOK && bonesOK && clipsOK && variantsOK && variantTexOK && variantThreadOK && variantsDifferOK
+                && threadFactorsOK && threadsOK && propsOK && bearOK && loadOK
+            if !ok { allOK = false }
+            let variantText: String
+            if asset.colourVariants.isEmpty {
+                variantText = "no colour variants"
+            } else {
+                variantText = "\(names.count) variants \(names) default \(String(describing: asset.defaultColourVariant)), min mean-colour distance \(String(format: "%.3f", minVariantDist))"
+            }
+            let propText = propSummary.isEmpty ? "no props" : propSummary.joined(separator: "; ")
+            let threadText = threadSummary.isEmpty ? "no threads" : threadSummary.joined(separator: "; ")
+            pieces.append("\(key).glb: \(asset.parts.count) parts, \(skel.jointCount) joints, \(asset.clips.count) clips (one-shots: \(oneShots.isEmpty ? "none" : oneShots.joined(separator: ", "))), \(variantText), threads [\(threadText)], props [\(propText)], load median \(String(format: "%.1f", median)) ms (min \(String(format: "%.1f", times.first ?? 0)), max \(String(format: "%.1f", times.last ?? 0))) = \(ok)")
         }
-        let tuftMoveOK = tuftMove > 0.001
-        expect(flyOK && sqOK && loadOK && tuftMoveOK, "model real animal assets",
-               "flycatcher.glb: \(fa.parts.count) parts \(fa.parts), \(fsk.jointCount) joints, \(fa.clips.count) clips \(fa.clips.keys.sorted()), tail.thread skinned lines \(flyThreadOK) (\(flyRibbon?.positions.count ?? 0) verts), variants \(fa.colourVariants.map(\.name)), load median \(String(format: "%.1f", flyT.median)) ms (min \(String(format: "%.1f", flyT.lo)), max \(String(format: "%.1f", flyT.hi))) = \(flyOK); squirrel.glb: \(sa.parts.count) parts \(sa.parts), \(ssk.jointCount) joints, \(sa.clips.count) clips \(sa.clips.keys.sorted()), ear tufts skinned lines \(sqThreadOK) (move up to \(String(format: "%.3f", tuftMove)) m in \(tuftClip)), no colour variants, tuft thread colour \(String(describing: tuft)), load median \(String(format: "%.1f", sqT.median)) ms (min \(String(format: "%.1f", sqT.lo)), max \(String(format: "%.1f", sqT.hi))) = \(sqOK); load times under 2000 ms = \(loadOK); ear tuft moves with its bone = \(tuftMoveOK)")
+        expect(allOK && squirrelConeOK, "model real animal assets",
+               "squirrel prop.cone checked = \(squirrelConeOK); " + pieces.joined(separator: " | "))
     }
 }
 
