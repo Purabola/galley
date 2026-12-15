@@ -5,16 +5,17 @@ import AsciiCore
 
 func usage() -> Never {
     print("""
-    galley-render — render one still frame, or read a scene as text
+    galley-render — render one still frame, a sheet or a sequence, read a scene as text, or measure it
 
-      --scene <id>      reef | understory | rooftop
-      --time <seconds>  scene time (default 12)
+      --scene <id>      reef | understory | rooftop (V1) | test | stage (V2)
+      --time <seconds>  scene time (default 12; 0 for --frames)
       --width <pt>      logical width (default 1512)
       --height <pt>     logical height (default 982)
       --scale <n>       pixels per point (default 2)
       --cell <pt>       glyph cell height in points (default 13)
-      --ramp <name>     engraving | raster | blocks (default engraving)
-      --out <path>      output PNG (default frame.png)
+      --detail <pt>     same as --cell (V2)
+      --ramp <name>     engraving | raster | blocks (V1 override; V2 uses the plate's own ramp)
+      --out <path>      output PNG, sheet, or folder for --frames (default frame.png)
       --gpu             render through the live Metal path
       --list            list scenes
       --ascii           print the glyph grid as text instead of writing a PNG
@@ -22,24 +23,50 @@ func usage() -> Never {
       --cols <n>        grid columns for --ascii / --bench (default from width/cell)
       --rows <n>        grid rows for --ascii / --bench (default from height/cell)
       --bench           time plate.draw over 300 frames (default 300x110) and exit
+
+    V2 scene tools (need a V2 scene; a V1 scene prints an error and exits 2):
+      --seed <n>        scene seed (default 0x5EED0001)
+      --hour <h>        hour of day 0..<24, sets the plate's clock
+      --set <key>=<v>   repeatable: drift=F, <species>.on=true|false, <species>.count=N,
+                        <species>.size=F, <species>.spread=F, <species>.<knob>=F|word
+      --only <species>  turn every other species off
+      --shots <t1,t2…>  one run, PNGs at those times laid out 2 columns, half size, time under each
+      --frames <n> --fps <f>  n PNGs frame-000.png… into the --out folder, starting at --time
+      --mesh            view the frame through the mesh debug view
+      --depth           view the frame through the depth debug view
+      --metrics         print fill, material counts, chars and per-species step/render cost, then exit
     """)
     exit(2)
 }
 
 var sceneID = "reef"
 var time = 12.0
+var timeGiven = false
 var width = 1512
 var height = 982
 var scale = 2.0
 var cell = 12.0
 var rampName = "engraving"
 var out = "frame.png"
+var outGiven = false
 var useGPU = false
 var ascii = false
 var inkmap = false
 var bench = false
 var colsOverride: Int? = nil
 var rowsOverride: Int? = nil
+
+// V2 tool flags
+var seed: UInt64 = 0x5EED_0001
+var hour: Float? = nil
+var options = SceneOptions()
+var v2Flags: [String] = []
+var shots: [Double]? = nil
+var frameCount: Int? = nil
+var fps: Double? = nil
+var mesh = false
+var depth = false
+var metrics = false
 
 var args = Array(CommandLine.arguments.dropFirst())
 var i = 0
@@ -52,13 +79,18 @@ while i < args.count {
     }
     switch a {
     case "--scene": sceneID = value()
-    case "--time": time = Double(value()) ?? time
+    case "--time":
+        let v = value()
+        time = Double(v) ?? time
+        timeGiven = true
     case "--width": width = Int(value()) ?? width
     case "--height": height = Int(value()) ?? height
     case "--scale": scale = Double(value()) ?? scale
     case "--cell": cell = Double(value()) ?? cell
     case "--ramp": rampName = value()
-    case "--out": out = value()
+    case "--out":
+        out = value()
+        outGiven = true
     case "--gpu": useGPU = true
     case "--ascii": ascii = true
     case "--inkmap": inkmap = true
@@ -70,24 +102,100 @@ while i < args.count {
             print("\(s.id)\t\(s.title)\t\(s.subtitle)")
         }
         exit(0)
+    case "--seed":
+        let v = value()
+        guard let n = UInt64(v) else { failUsage("--seed must be a whole number, got '\(v)'") }
+        seed = n
+        v2Flags.append("--seed")
+    case "--hour":
+        let v = value()
+        guard let h = Double(v), h.isFinite, h >= 0, h < 24 else {
+            failUsage("--hour must be 0..<24, got '\(v)'")
+        }
+        hour = Float(h)
+        v2Flags.append("--hour")
+    case "--detail":
+        let v = value()
+        guard let d = Double(v), d.isFinite, d > 0 else {
+            failUsage("--detail must be above 0, got '\(v)'")
+        }
+        cell = d
+        v2Flags.append("--detail")
+    case "--set":
+        applySet(value(), to: &options)
+        v2Flags.append("--set")
+    case "--only":
+        applyOnly(value(), to: &options)
+        v2Flags.append("--only")
+    case "--shots":
+        shots = parseShots(value())
+        v2Flags.append("--shots")
+    case "--frames":
+        let v = value()
+        guard let n = Int(v), n >= 1, n <= 10_000 else {
+            failUsage("--frames must be 1...10000, got '\(v)'")
+        }
+        frameCount = n
+        v2Flags.append("--frames")
+    case "--fps":
+        let v = value()
+        guard let f = Double(v), f.isFinite, f > 0, f <= 240 else {
+            failUsage("--fps must be above 0 and at most 240, got '\(v)'")
+        }
+        fps = f
+        v2Flags.append("--fps")
+    case "--mesh":
+        mesh = true
+        depth = false
+        v2Flags.append("--mesh")
+    case "--depth":
+        depth = true
+        mesh = false
+        v2Flags.append("--depth")
+    case "--metrics":
+        metrics = true
+        v2Flags.append("--metrics")
     default: usage()
     }
     i += 1
 }
+
+if shots != nil && frameCount != nil {
+    failUsage("--shots and --frames cannot be used together")
+}
+if frameCount != nil && fps == nil {
+    failUsage("--frames needs --fps F")
+}
+if fps != nil && frameCount == nil {
+    failUsage("--fps needs --frames N")
+}
+if shots != nil && !outGiven { out = "shots.png" }
+if frameCount != nil && !outGiven { out = "frames" }
 
 guard let sceneType = PlateCatalog.named(sceneID) else {
     FileHandle.standardError.write("unknown scene: \(sceneID)\n".data(using: .utf8)!)
     usage()
 }
 
-let ramp = GlyphRamp.named(rampName) ?? .engraving
+let plate = sceneType.make(seed)
+let isV2 = plate is WildPlateProtocol
+if !isV2, let flag = v2Flags.first {
+    failUsage("\(flag) needs a V2 scene")
+}
+
+// The canvas and atlas come from the plate's own ramp; --ramp stays as an override for V1 only.
+let ramp: GlyphRamp = isV2 ? plate.glyphRamp : (GlyphRamp.named(rampName) ?? .engraving)
 let atlas = GlyphAtlas(ramp: ramp, pointSize: cell, scale: scale)
 let pxW = Int(Double(width) * scale)
 let pxH = Int(Double(height) * scale)
 
 let renderer = StillRenderer(atlas: atlas, ramp: ramp)
 let lay = renderer.layout(width: pxW, height: pxH)
-let plate = sceneType.make(0x5EED_0001)
+let wild = plate as? WildPlateProtocol
+if let h = hour, var w = wild {
+    w.clockOverride = Clock(hour: h, day: 172)
+}
+plate.apply(options: options)
 
 // Same cell shape the PNG path uses, so text and image grids agree.
 let cellAspect = Double(atlas.cellW) / Double(atlas.cellH)
@@ -117,6 +225,17 @@ func hexString(_ ink: Ink) -> String {
     return String(format: "#%02X%02X%02X", byte(ink.r), byte(ink.g), byte(ink.b))
 }
 
+// MARK: --metrics
+
+if metrics {
+    guard let wild else { failUsage("--metrics needs a V2 scene") }
+    let status = runMetrics(plate: plate, wild: wild, info: sceneType, seed: seed, hour: hour, options: options,
+                            cols: lay.cols, rows: lay.rows, cellAspect: cellAspect, ramp: ramp, time: time)
+    exit(status)
+}
+
+// MARK: --bench
+
 if bench {
     let cols = max(1, colsOverride ?? 300)
     let rows = max(1, rowsOverride ?? 110)
@@ -133,6 +252,8 @@ if bench {
     ))
     exit(0)
 }
+
+// MARK: --ascii
 
 if ascii {
     let cols = max(1, colsOverride ?? lay.cols)
@@ -199,10 +320,104 @@ if ascii {
     exit(0)
 }
 
+/// Draws one frame of a V2 run into a fresh canvas and, for the mesh or depth view, rebuilds it from the scene's
+/// debug cells.
+func captureCanvas(driver: V2Driver, wild: WildPlateProtocol, time t: Double, cols: Int, rows: Int) -> GlyphCanvas {
+    var canvas = makeCanvas(cols: cols, rows: rows)
+    driver.draw(time: t, into: &canvas)
+    if mesh || depth {
+        let view: DebugView = mesh ? .mesh : .depth
+        return debugCanvas(wild.scene, view: view, cols: cols, rows: rows, cellAspect: cellAspect)
+    }
+    return canvas
+}
+
+// MARK: --shots (contact sheet)
+
+if let times = shots {
+    guard let wild else { failUsage("--shots needs a V2 scene") }
+    let halfW = max(1, width / 2)
+    let halfH = max(1, height / 2)
+    let shotW = Int(Double(halfW) * scale)
+    let shotH = Int(Double(halfH) * scale)
+    let slot = renderer.layout(width: shotW, height: shotH)
+    let driver = V2Driver(wild)
+    var tiles: [(image: CGImage, label: String)] = []
+    for t in times {
+        let canvas = captureCanvas(driver: driver, wild: wild, time: t, cols: slot.cols, rows: slot.rows)
+        let frozen = FrozenPlate(plate: plate, canvas: canvas)
+        guard let image = renderer.image(plate: frozen, width: shotW, height: shotH, time: 0) else {
+            FileHandle.standardError.write("render failed: shot at \(t) s\n".data(using: .utf8)!)
+            exit(1)
+        }
+        tiles.append((image, String(format: "%.2f s", t)))
+    }
+    guard let sheet = makeContactSheet(tiles: tiles, columns: 2) else {
+        FileHandle.standardError.write("contact sheet failed\n".data(using: .utf8)!)
+        exit(1)
+    }
+    let url = URL(fileURLWithPath: out)
+    do {
+        try ensureParentDirectory(url)
+        try writePNGImage(sheet, to: url)
+    } catch {
+        FileHandle.standardError.write("render failed: \(error)\n".data(using: .utf8)!)
+        exit(1)
+    }
+    print("\(sceneType.id) · \(times.count) shots · \(slot.cols)×\(slot.rows) cells each · sheet \(sheet.width)×\(sheet.height) px")
+    print(url.path)
+    exit(0)
+}
+
+// MARK: --frames N --fps F
+
+if let n = frameCount, let fps {
+    guard let wild else { failUsage("--frames needs a V2 scene") }
+    let startTime = timeGiven ? time : 0
+    let dirURL = URL(fileURLWithPath: out)
+    do {
+        try FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+    } catch {
+        FileHandle.standardError.write("render failed: \(error)\n".data(using: .utf8)!)
+        exit(1)
+    }
+    let driver = V2Driver(wild)
+    let started = Date()
+    for f in 0..<n {
+        let t = startTime + Double(f) / fps
+        let canvas = captureCanvas(driver: driver, wild: wild, time: t, cols: lay.cols, rows: lay.rows)
+        let frozen = FrozenPlate(plate: plate, canvas: canvas)
+        let url = dirURL.appendingPathComponent(String(format: "frame-%03d.png", f))
+        do {
+            try grWritePlate(frozen, renderer: renderer, useGPU: useGPU, ramp: ramp, cell: cell, scale: scale,
+                             width: pxW, height: pxH, time: 0, to: url)
+        } catch {
+            FileHandle.standardError.write("render failed: \(error)\n".data(using: .utf8)!)
+            exit(1)
+        }
+    }
+    let ms = Date().timeIntervalSince(started) * 1000
+    print("\(sceneType.id) · \(n) frames at \(String(format: "%g", fps)) fps from \(String(format: "%g", startTime)) s · \(lay.cols)×\(lay.rows) cells · \(pxW)×\(pxH) · \(String(format: "%.0f", ms)) ms")
+    print(dirURL.appendingPathComponent("frame-000.png").path)
+    exit(0)
+}
+
+// MARK: single still
+
 let start = Date()
 let url = URL(fileURLWithPath: out)
 do {
-    if useGPU {
+    if let wild, mesh || depth {
+        var canvas = makeCanvas(cols: lay.cols, rows: lay.rows)
+        let driver = V2Driver(wild)
+        driver.draw(time: time, into: &canvas)
+        let view: DebugView = mesh ? .mesh : .depth
+        let viewCanvas = debugCanvas(wild.scene, view: view, cols: lay.cols, rows: lay.rows, cellAspect: cellAspect)
+        let frozen = FrozenPlate(plate: plate, canvas: viewCanvas)
+        try grWritePlate(frozen, renderer: renderer, useGPU: useGPU, ramp: ramp, cell: cell, scale: scale,
+                         width: pxW, height: pxH, time: time, to: url)
+    } else if useGPU {
+        try ensureParentDirectory(url)
         guard let device = MTLCreateSystemDefaultDevice(),
               let live = LiveRenderer(device: device, ramp: ramp, cellPoints: cell, scale: scale),
               let image = live.snapshot(plate: plate, time: time, glowScale: 1, width: pxW, height: pxH)
@@ -212,6 +427,7 @@ do {
         }
         try writePNGImage(image, to: url)
     } else {
+        try ensureParentDirectory(url)
         try renderer.writePNG(plate: plate, width: pxW, height: pxH, time: time, to: url)
     }
 } catch {
