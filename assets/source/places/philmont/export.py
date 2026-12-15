@@ -2,7 +2,7 @@
 
     /Applications/Blender.app/Contents/MacOS/Blender -b --factory-startup --python export.py
 
-Exports every contract object (terrain, <material>.<n> scenery, lm.* empties and their `b.<n>` children,
+Exports every contract object (terrain, <material>.<n> and <material>.<variant>.<n> scenery, lm.* empties and their `b.<n>` children,
 camera.hero, sun), then finishes the file with glb_tool: the segment ends `b.<n>` are renamed to `b` (Blender forbids
 duplicate names) and Blender's custom-property extras are dropped. Checks the result and exits non-zero on a break of
 the contract.
@@ -22,7 +22,7 @@ bpy.ops.wm.open_mainfile(filepath=os.path.join(HERE, "philmont.blend"))
 sc = bpy.context.scene
 sc.render.resolution_x, sc.render.resolution_y = 1600, 1000   # the camera's aspect ratio (16:10) goes into the glTF
 
-SCENERY = re.compile(r"^(ground|rock|water|trunk|foliage|grass|prop)\.\d+$")
+SCENERY = re.compile(r"^(ground|rock|water|trunk|foliage|grass|prop)(\.[a-z]+)?\.\d+$")
 LANDMARK = re.compile(r"^lm\.(start\.(ground|trees|air)|(trunk|perch|dig|cache|scratch|lookout|water)\.\d+)$")
 SEGMENT_END = re.compile(r"^b\.\d+$")
 
@@ -58,6 +58,14 @@ bpy.ops.export_scene.gltf(
 
 doc = glb_tool.patch(PATH, rename=[(r"^b\.\d+$", "b")])
 
+# extras.galley.radius on every trunk and perch segment: the radius is the empty's uniform scale
+doc, bn = glb_tool.read(PATH)
+for n in doc["nodes"]:
+    nm = n.get("name", "")
+    if nm.startswith("lm.trunk.") or nm.startswith("lm.perch."):
+        glb_tool.galley_extras(n, radius=round(float(n.get("scale", [0.1])[0]), 4))
+glb_tool.write(PATH, doc, bn)
+
 # ---------------------------------------------------------------- checks
 doc, info = glb_tool.info(PATH)
 names = [n.get("name") for n in doc["nodes"]]
@@ -73,6 +81,11 @@ for i, n in enumerate(doc["nodes"]):
         kids = [doc["nodes"][k].get("name") for k in n.get("children", [])]
         if kids != ["b"]:
             errors.append(f"{nm} children {kids}")
+        r = n.get("extras", {}).get("galley", {}).get("radius")
+        if not (isinstance(r, (int, float)) and 0 < r < 1):
+            errors.append(f"{nm} has no extras.galley.radius")
+    if nm.startswith("lm.cache.") and nm != "lm.cache.0":
+        errors.append(f"{nm}: lm.cache is only the bear bag")
     if "mesh" in n:
         m = doc["meshes"][n["mesh"]]
         modes = {p.get("mode", 4) for p in m["primitives"]}

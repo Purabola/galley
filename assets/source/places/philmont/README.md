@@ -10,7 +10,7 @@ Run in order with `/Applications/Blender.app/Contents/MacOS/Blender -b --factory
 
 1. `build.py`: builds the scene and saves `philmont.blend` (in this folder).
 2. `export.py`: writes `assets/export/places/philmont.glb`. It renames the segment ends `b.<n>` to `b` with
-   `glb_tool`, and it checks the contract. It stops with an error if a name, mode, transform or count is wrong.
+   `glb_tool`, adds `extras.galley.radius` to every trunk and perch landmark, and checks the contract. It stops with an error if a name, mode, transform or count is wrong.
 3. `preview.py`: renders `assets/previews/philmont_hero_colour.png` (Eevee) and `philmont_hero_grey.png`
    (Workbench, flat grey, outlines) from `camera.hero` at 1600 x 1000. It also prints a coverage estimate.
 
@@ -27,34 +27,35 @@ Check the file: `python3 assets/source/lib/glb_tool.py info assets/export/places
 
 ## Contents
 
+Scenery is named `<material>.<n>` or `<material>.<variant>.<n>` (docs/ASSETS.md). The engine reads the variant
+from the mesh name only. The glTF material names are for the Blender previews.
+
 | Node | What |
 | --- | --- |
 | `terrain` | The meadow and the hillside behind it, from 2.5 m behind the eye to 46 m in front |
-| `ground.0` | The far ridge, about 150 m away (scaled for its apparent size, not real size) |
-| `rock.0` | The Tooth of Time: a granite fin on the ridge, 64% of the frame width from the left |
-| `rock.1`..`rock.6` | Granite boulders. `rock.1` is the rock that the bear turns over (`lm.dig.1`) |
-| `trunk.0`, `trunk.1` | The cable pines: A on the left (scratch tree), B on the right (squirrel tree) |
+| `ground.far.0` | The far ridge, about 150 m away (scaled for its apparent size, not real size) |
+| `rock.far.0` | The Tooth of Time: a granite fin on the ridge, 64% of the frame width from the left |
+| `rock.0`..`rock.5` | Granite boulders. `rock.0` is the rock that the bear turns over (`lm.dig.1`) |
+| `trunk.0`, `trunk.1` | Ponderosas: the cable pines. A is on the left (scratch tree), B on the right (squirrel tree) |
 | `trunk.2`, `trunk.3` | Two thin ponderosas in the middle distance |
 | `trunk.4`..`trunk.6` | Far ponderosas |
-| `trunk.7` | The snag at the upper left: a dead ponderosa with bare branches, for the jay |
-| `trunk.8` | Twigs (loose edges) on the snag and the pines |
-| `trunk.9`..`trunk.17` | Aspens (material `bark_aspen`). Their eye scars are separate meshes (material `aspen_scar`) |
-| `trunk.18` | The fallen log that the bear flips (`lm.dig.0`) |
+| `trunk.7` | Twigs (loose edges) on the snag and the pines |
+| `trunk.aspen.0`..`trunk.aspen.4` | Aspens |
+| `trunk.scar.0`..`trunk.scar.3` | Dark eye scars on the four nearer aspens |
+| `prop.snag.0` | The snag at the upper left: a dead ponderosa with bare branches, for the jay |
+| `prop.log.0` | The fallen log that the bear flips (`lm.dig.0`) |
 | `foliage.0`..`foliage.6` | Ponderosa needle clumps. Most are above the frame, so the sky stays clear |
-| `foliage.7`..`foliage.11` | Aspen crowns |
-| `foliage.12` | Gambel oak scrub |
+| `foliage.7` | Gambel oak scrub |
+| `foliage.aspen.0`..`foliage.aspen.4` | Aspen crowns |
 | `grass.0`..`grass.2` | Grass tufts (loose edges) in three depth bands |
 | `prop.0` | The bear cable, its wraps round the two trunks, and the cord to the bag (loose edges) |
 | `prop.1` | The bear bag |
 
-The glTF material names tell the parts apart: `bark_ponderosa`, `snag`, `log`, `bark_aspen`, `aspen_scar`,
-`needles`, `aspen_leaves`, `gambel_oak`, `grass`, `ground`, `ridge`, `granite`, `bag`, `cable`. The colours are
-the mockup palette.
-
 ## Landmarks
 
-Positions are in engine coordinates. The scale of an empty gives the size: the radius for `trunk` and `perch`;
-for the others, x and z are the half width and depth, and y is the height.
+Positions are in engine coordinates. `lm.trunk.*` and `lm.perch.*` carry `extras.galley.radius`, and their uniform
+scale is the same radius. For `lm.scratch.*` the scale is (radius, half height, radius). For the other kinds, x and z
+are the half width and depth, and y is the height.
 
 - `lm.trunk.0` to `lm.trunk.4`: pine B, pine A, the two middle pines, the snag. Each runs from the ground to the
   base of the crown.
@@ -62,8 +63,10 @@ for the others, x and z are the half width and depth, and y is the height.
   to the bag, the top of the log.
 - `lm.start.ground` is in the meadow. `lm.start.trees` is on the branch of pine B. `lm.start.air` is beside the
   snag, at 4 m.
-- `lm.dig.0` is the log. `lm.dig.1` is the rock.
-- `lm.cache.0` is the bear bag. `lm.cache.1` and `lm.cache.2` are seed caches at the feet of pine A and the snag.
-- `lm.scratch.0` is pine A, and `lm.scratch.1` is the left middle pine.
+- `lm.dig.0` is the log. `lm.dig.1` is the rock. `lm.dig.2` and `lm.dig.3` are seed caches of the jay and the
+  squirrel, at the feet of pine A and the snag.
+- `lm.cache.0` is the bear bag, the only thing hung out of reach.
+- `lm.scratch.0` is pine A, and `lm.scratch.1` is the left middle pine. Each covers the trunk from the ground to
+  1.3 m.
 - `lm.lookout.0` is the close spot, 4 m in front of the eye, left of centre. There, a reared bear (1.75 m) fills
   60% of the frame height. `lm.lookout.1` is under the bag, where the bear rears to sniff.

@@ -10,8 +10,8 @@ Everything is made here from code: no downloaded models or textures. Blender is 
 glTF/engine coordinates are (x, y, z)_engine = (x, -y, z)_blender swapped, i.e. engine (x, y, z) = blender (x, -z, y)
 read the other way: blender (x, y, z) -> engine (x, z, -y).
 
-Naming follows docs/ASSETS.md (Places): `terrain`, scenery `<material>.<n>` (ground, rock, water, trunk, foliage,
-grass, prop), thin things as loose-edge meshes with the same names, landmarks as empties `lm.<kind>.<n>`, trunk and
+Naming follows docs/ASSETS.md (Places): `terrain`, scenery `<material>.<n>` or `<material>.<variant>.<n>` (ground,
+rock, water, trunk, foliage, grass, prop; variants aspen, scar, snag, log, far), thin things as loose-edge meshes with the same names, landmarks as empties `lm.<kind>.<n>`, trunk and
 perch segments with a child empty that export.py renames to `b`, `camera.hero` and `sun`.
 """
 import bpy, bmesh, math, os, random
@@ -96,10 +96,12 @@ M_CABLE = lambda: mat("cable", "9A9CA0", 0.5)
 COUNT = {}
 
 
-def next_name(material):
-    n = COUNT.get(material, 0)
-    COUNT[material] = n + 1
-    return f"{material}.{n}"
+def next_name(material, variant=None):
+    """`<material>.<n>`, or `<material>.<variant>.<n>` (docs/ASSETS.md): numbered per name group."""
+    stem = f"{material}.{variant}" if variant else material
+    n = COUNT.get(stem, 0)
+    COUNT[stem] = n + 1
+    return f"{stem}.{n}"
 
 
 def make_obj(name, verts, faces=(), edges=(), material=None, smooth=True):
@@ -325,7 +327,7 @@ def build_ridge():
     for j in range(NY - 1):
         for i in range(NX - 1):
             g.f.append((rows[j][i], rows[j][i + 1], rows[j + 1][i + 1], rows[j + 1][i]))
-    return g.emit(next_name("ground"), M_RIDGE())
+    return g.emit(next_name("ground", "far"), M_RIDGE())
 
 
 def build_tooth():
@@ -360,7 +362,7 @@ def build_tooth():
     c = g.add_v((TOOTH_X - 0.7, cy, top_z + 0.2))
     for k in range(NS):
         g.f.append((rings[-1][k], rings[-1][(k + 1) % NS], c))
-    return g.emit(next_name("rock"), M_GRANITE())
+    return g.emit(next_name("rock", "far"), M_GRANITE())
 
 
 # ---------------------------------------------------------------- trees
@@ -442,9 +444,9 @@ def ponderosa(key, s, d, r, h, sides=8, crown_base=0.5, lean=(0.0, 0.0), clumps=
     return TREES[key]
 
 
-def finish_tree(key, trunk_mat=None):
+def finish_tree(key, trunk_mat=None, material="trunk", variant=None):
     t = TREES[key]
-    t["trunk_obj"] = t["tg"].emit(next_name("trunk"), trunk_mat or M_BARK())
+    t["trunk_obj"] = t["tg"].emit(next_name(material, variant), trunk_mat or M_BARK())
     if t["fg"].f:
         t["foliage_obj"] = t["fg"].emit(next_name("foliage"), M_NEEDLES())
     return t
@@ -495,7 +497,7 @@ def aspen(s, d, r, h, scars=True, lean=(0.0, 0.0), crown=True):
         radii.append(r * (1.0 - 0.7 * t) + 0.01)
     tg = Geo()
     tg.tube(pts, radii, 8, cap_top=True)
-    t_obj = tg.emit(next_name("trunk"), M_ASPEN())
+    t_obj = tg.emit(next_name("trunk", "aspen"), M_ASPEN())
     if scars:
         sg = Geo()
         # eye scars where lower branches fell: dark almonds facing the eye, on the visible side
@@ -532,7 +534,7 @@ def aspen(s, d, r, h, scars=True, lean=(0.0, 0.0), crown=True):
             sg.f.append((a, b2, b))
             sg.f.append((b, b2, c))
         # the dark base where the bark goes black
-        sg_obj = sg.emit(next_name("trunk"), M_SCAR(), smooth=False)
+        sg_obj = sg.emit(next_name("trunk", "scar"), M_SCAR(), smooth=False)
     if crown:
         fg = Geo()
         cb = max(g0 + h * 0.62, frame_top(d) + 0.2)
@@ -544,7 +546,7 @@ def aspen(s, d, r, h, scars=True, lean=(0.0, 0.0), crown=True):
             off = Vector((math.cos(az), math.sin(az), 0)) * rng.uniform(0.2, 0.6)
             cr = rng.uniform(0.6, 0.95) * (1.0 - 0.3 * k / 4)
             fg.blob(ax + off, (cr, cr, cr * 1.25), ICO1 if d < 25 else LOW, 0.25, rng.random() * 50)
-        fg.emit(next_name("foliage"), M_ASPLEAF())
+        fg.emit(next_name("foliage", "aspen"), M_ASPLEAF())
     return dict(x=x, y=y, g=g0, r=r, h=h, base=base, top=top)
 
 
@@ -594,7 +596,7 @@ def fallen_log(s, d, length, r, az):
         p = pts[int(t * N)]
         d2 = Vector((math.cos(az2), math.sin(az2), up)).normalized()
         g.tube([p, p + d2 * (r + 0.32)], [0.045, 0.03], 5, cap_top=True)
-    ob = g.emit(next_name("trunk"), M_LOG())
+    ob = g.emit(next_name("prop", "log"), M_LOG())
     return dict(x=x, y=y, g=g0, centre=Vector((x, y, g0)), obj=ob, dir=dr, length=length)
 
 
@@ -754,7 +756,7 @@ def build():
         s0, tip = side_branch(S, S["g"] + z, az, L, up, 0.05, twigs=3, lines=twig_lines)
         if z < 5.0:
             perches.append((s0, tip, 0.04))
-    finish_tree("S", M_SNAG())
+    finish_tree("S", M_SNAG(), "prop", "snag")
     twig_obj = twig_lines.emit(next_name("trunk"), M_SNAG())
 
     # the aspen stand, right of the meadow, and a few stems on the left
@@ -815,16 +817,18 @@ def build():
     mark("lm.dig.0", Vector((log["x"], log["y"], log["g"])), (1.1, 0.45), 0.35)
     mark("lm.dig.1", Vector((dig_rock["x"], dig_rock["y"], dig_rock["g"])), (0.45, 0.4), dig_rock["top"] - dig_rock["g"])
 
-    # caches: 0 is the bear bag (hung up), 1 and 2 are where the jay and the squirrel bury seeds
+    # ground caches where the jay and the squirrel bury seeds: dig spots too
+    mark("lm.dig.2", gpt(0.19, 7.2), (0.35, 0.35), 0.05)       # needle litter at the foot of pine A
+    mark("lm.dig.3", gpt(0.29, 10.0), (0.3, 0.3), 0.05)        # at the foot of the snag
+    # the one thing hung up out of reach: the bear bag
     mark("lm.cache.0", bb["bag_centre"], (0.17, 0.17), bb["bag_centre"].z - ground_at(bb["bag_centre"].x, bb["bag_centre"].y))
-    mark("lm.cache.1", gpt(0.19, 7.2), (0.35, 0.35), 0.05)       # needle litter at the foot of pine A
-    mark("lm.cache.2", gpt(0.29, 10.0), (0.3, 0.3), 0.05)        # at the foot of the snag
 
     # the ponderosa the bear rubs its back on (pine A), on the side that faces the meadow
-    sa = Vector((A["x"], A["y"], A["g"] + 0.6))
-    mark("lm.scratch.0", sa, (A["r"] + 0.05, A["r"] + 0.05), 1.3)
+    # a point, its scale (radius, half height, radius): the rub covers the trunk from the ground to 1.3 m
+    sa = Vector((A["x"], A["y"], A["g"] + 0.65))
+    mark("lm.scratch.0", sa, (A["r"] + 0.05, A["r"] + 0.05), 0.65)
     mid1 = TREES["M1"]
-    mark("lm.scratch.1", Vector((mid1["x"], mid1["y"], mid1["g"] + 0.6)), (mid1["r"] + 0.05, mid1["r"] + 0.05), 1.3)
+    mark("lm.scratch.1", Vector((mid1["x"], mid1["y"], mid1["g"] + 0.65)), (mid1["r"] + 0.05, mid1["r"] + 0.05), 0.65)
 
     # lookouts: 0 is the close spot where the bear turns and looks at you, 1 is under the bag where it rears
     mark("lm.lookout.0", gpt(0.37, 4.0), (0.45, 0.35), 0.4)

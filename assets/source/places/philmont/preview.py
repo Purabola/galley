@@ -211,7 +211,7 @@ for o in sc.objects:
         o.color = (0.22, 0.22, 0.22, 1)
     elif n.startswith("foliage"):
         o.color = (0.42, 0.42, 0.42, 1)
-    elif n.startswith("prop"):
+    elif n.startswith("prop") and ".snag." not in n and ".log." not in n:
         o.color = (0.8, 0.8, 0.8, 1)
     else:
         o.color = (0.6, 0.6, 0.6, 1)
