@@ -33,10 +33,15 @@ final class ImportedTiger: ModelCreature {
         restDice = RNG(UInt64(truncatingIfNeeded: birth.id) &* 0x9E37_79B9_7F4A_7C15
                        &+ UInt64(truncatingIfNeeded: birth.index) &* 0x2545_F491)
         super.init(birth)
-        // the stripes are the hand-coded tiger's stripe colour: marks capped at Tiger.stripe
+        // the hand-coded tiger's colours and light: orange fill, white/cream pale areas, the stripe colour for the
+        // mask's red marks, the averaged texture only as a tint, and Tiger.shade's light weights
         var striped = ModelLook()
-        striped.stripeCap = Tiger.stripe
-        striped.stripeGain = 1
+        striped.palette = ModelLookPalette(fill: Tiger.orange, pale: Tiger.white, stripe: Tiger.stripe)
+        striped.textureMix = 0.2
+        striped.lumAmbient = 0.32
+        striped.lumSun = 0.45
+        striped.lumFacing = 0.4
+        striped.partGap = 0.04
         look = striped
     }
 
