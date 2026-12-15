@@ -1,0 +1,32 @@
+{
+ "frame": 1,
+ "height": 160,
+ "passes": {
+  "Depth": {
+   "channels": 1,
+   "file": "0001.depth.f32"
+  },
+  "DiffCol": {
+   "channels": 3,
+   "file": "0001.diffcol.f32"
+  },
+  "DiffDir": {
+   "channels": 3,
+   "file": "0001.diffdir.f32"
+  },
+  "IndexOB": {
+   "channels": 1,
+   "file": "0001.indexob.f32"
+  },
+  "Normal": {
+   "channels": 3,
+   "file": "0001.normal.f32"
+  },
+  "galley_mask": {
+   "channels": 3,
+   "file": "0001.galley_mask.f32"
+  }
+ },
+ "rowOrder": "top-left",
+ "width": 240
+}
