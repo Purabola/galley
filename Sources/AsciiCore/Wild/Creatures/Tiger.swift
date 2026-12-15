@@ -34,15 +34,13 @@ final class Tiger: Creature {
     static let deep = rgb(196, 84, 20)
     static let cream = rgb(246, 206, 150)
     static let white = rgb(238, 232, 220)
-    static let stripe = rgb(66, 36, 22)
+    static let stripe = rgb(80, 40, 22)
     static let earBack = rgb(52, 34, 26)
     static let eyeDay = rgb(250, 214, 96)
     static let eyeNight = rgb(170, 246, 160)
-    static let nose = rgb(206, 120, 104)
+    static let nose = rgb(160, 64, 64)
     static let mouthTint = rgb(150, 52, 56)
     static let whiskerTint = rgb(232, 228, 216)
-    /// the fur, light to heavy
-    static let fur: [UInt8] = Array(":=+*x%#&8".utf8)
 
     // MARK: state
 
@@ -99,7 +97,7 @@ final class Tiger: Creature {
     private var night: Float = 0
 
     enum Leg: String { case walk, look, stand, sit, lie, sniff, soak }
-    private enum Plan { case patrol, sniff, pool, out }
+    private enum Plan { case patrol, sniff, pool, out, near }
     private var leg = Leg.walk
     private var plan = Plan.patrol
     private var goal = V3.zero
@@ -110,6 +108,10 @@ final class Tiger: Creature {
     private var lastRest = Leg.walk
     private var sinceSniff = 1
     private var sincePool = 1
+    /// picks since it last came up close to the eye
+    private var sinceNear = 3
+    /// the heading it stands at up close: three-quarter on to the eye
+    private var nearYaw: Float = 0
 
     var mood: String { leg.rawValue }
     var facing: V3 { axis() }
@@ -229,7 +231,7 @@ final class Tiger: Creature {
                 arrive(world)
             } else if world.scene != .stage {
                 gazeIn -= dt
-                if gazeIn <= 0 && speed > 0.25 * k && alarmLeft <= 0 {
+                if gazeIn <= 0 && speed > 0.25 * k && alarmLeft <= 0 && plan != .near {
                     // it stops in its tracks and looks at you
                     leg = .look
                     holdLeft = dice.range(3.5, 6)
@@ -240,8 +242,14 @@ final class Tiger: Creature {
         case .look:
             holdLeft -= dt
             if holdLeft <= 0 {
-                leg = .walk
-                legTime = 0
+                if plan == .near {
+                    // done looking at you from close by: off about its business
+                    plan = .out
+                    pickNext(room)
+                } else {
+                    leg = .walk
+                    legTime = 0
+                }
             }
         case .stand, .sit, .lie, .sniff, .soak:
             holdLeft -= dt
@@ -270,6 +278,16 @@ final class Tiger: Creature {
             leg = .sniff
             holdLeft = dice.range(3.5, 6.5)
             lookLeft = 0
+        case .near:
+            if !waypoints.isEmpty {
+                goal = waypoints.removeFirst()
+                leg = .walk
+                return
+            }
+            // close to the eye, three-quarter on: it stops and looks at you
+            leg = .look
+            holdLeft = dice.range(7, 10)
+            gazeLeft = holdLeft - dice.range(0.8, 1.6)
         case .pool:
             if !waypoints.isEmpty {
                 goal = waypoints.removeFirst()
@@ -296,6 +314,11 @@ final class Tiger: Creature {
         let trunks = room.landmarks(.scratch) + room.landmarks(.trunk)
         sinceSniff += 1
         sincePool += 1
+        sinceNear += 1
+        if sinceNear >= 4 && room.depth.upperBound - room.depth.lowerBound > 5 && dice.uni() < 0.4 {
+            goNear(room)
+            return
+        }
         var tries = 0
         while tries < 6 {
             tries += 1
@@ -372,7 +395,7 @@ final class Tiger: Creature {
         sincePool = 0
         let hx = max(w.across.x, 0.3), hz = max(w.across.y, 0.2)
         let spot = V3(w.at.x + dice.range(-0.25, 0.25) * hx, 0, w.at.z - dice.range(0.05, 0.3) * hz)
-        // into the water along its length, so it lies side-on to the eye
+        // into the water along its length; it then turns three-quarter on to lie down
         let fromLeft: Float = front.x < spot.x ? 1 : -1
         let entry = V3(spot.x - fromLeft * min(1.6 * k, 1.1 * hx), 0, spot.z)
         let past = V3(spot.x + fromLeft * 0.4 * k, 0, spot.z)
@@ -381,6 +404,27 @@ final class Tiger: Creature {
         plan = .pool
         leg = .walk
         walkSpeed = dice.range(0.36, 0.46)
+    }
+
+    /// Up close to the eye at the front of the room, beside the pool, coming on three-quarter: the moment where it
+    /// fills half the picture and looks at you.
+    private func goNear(_ room: Room) {
+        sinceNear = 0
+        let zF = room.depth.upperBound - 0.42 * k
+        let hw = room.halfWidth(zF)
+        // from the side away from the pool, its forefeet in the shallows, the body across the left of the picture
+        var sx: Float = front.x < 0 ? -1 : 1
+        if let w = room.landmarks(.water).first { sx = w.at.x > 0 ? -1 : 1 }
+        // its heading, about 55 degrees off the line to the eye, turned in towards the middle
+        let dir = norm(V3(-sx * 0.92, 0, 0.4))
+        let spot = room.stand(V3(sx * 0.08 * hw, 0, zF))
+        let entry = room.stand(spot - dir * (1.5 * k))
+        goal = entry
+        waypoints = [spot]
+        plan = .near
+        nearYaw = atan2(dir.z, dir.x)
+        leg = .walk
+        walkSpeed = dice.range(0.4, 0.5)
     }
 
     /// Somewhere on the low ground ahead of the trees, in view with its tail and all.
@@ -444,11 +488,25 @@ final class Tiger: Creature {
             want = walkSpeed * k * smooth(0, 0.9 * k, d) * (1 - 0.65 * min(turn / 1.6, 1))
             want = max(want, turn > 0.3 ? 0.12 * k : 0)
         }
-        // in the pool it turns side-on before it lies down, the hips swinging round
+        // up close it settles three-quarter on to the eye, the hips swinging round
+        if leg == .look && plan == .near {
+            let ax = axis()
+            var cur = atan2(ax.z, ax.x)
+            let d = wrapAngle(nearYaw - cur)
+            if abs(d) > 0.03 {
+                cur = wrapAngle(cur + clampf(d * 1.8, -0.8, 0.8) * dt)
+                let now = V3(cos(cur), 0, sin(cur))
+                let mid = (front + rear) * 0.5
+                front = mid + now * (0.5 * L)
+                rear = mid - now * (0.5 * L)
+                yaw = cur
+            }
+        }
+        // in the pool it turns three-quarter on before it lies down, its head towards the eye, the hips swinging round
         if leg == .soak && holdLeft > 0 && lieR < 0.05 {
             let ax = axis()
             var cur = atan2(ax.z, ax.x)
-            let side: Float = cos(cur) >= 0 ? 0 : .pi
+            let side: Float = cos(cur) >= 0 ? 0.5 : .pi - 0.5
             let d = wrapAngle(side - cur)
             if abs(d) > 0.08 {
                 lieGoal = 0
@@ -585,7 +643,11 @@ final class Tiger: Creature {
             case .walk: lookYaw = dice.range(-0.35, 0.35); lookPitch = dice.range(-0.28, -0.08)
             case .stand, .look: lookYaw = dice.range(-1.1, 1.1); lookPitch = dice.range(-0.15, 0.1)
             case .sit: lookYaw = dice.range(-0.9, 0.9); lookPitch = dice.range(-0.05, 0.2)
-            case .lie, .soak:
+            case .soak:
+                // lying in the water it keeps an eye on you, its head turned three-quarter to the eye
+                lookYaw = dice.uni() < 0.7 ? aim(room.eye).yaw * dice.range(0.55, 0.8) : dice.range(-0.8, 0.8)
+                lookPitch = dice.range(0.05, 0.2)
+            case .lie:
                 lookYaw = dice.range(-0.8, 0.8)
                 // now and then it rests its chin
                 lookPitch = leg == .lie && dice.uni() < 0.25 ? -0.55 : dice.range(0.0, 0.18)
@@ -724,7 +786,8 @@ final class Tiger: Creature {
         let ph = gait * TAU
         let gR = rear.y, gF = front.y
         var hipH = lerp(0.7, 0.23 - 0.09 * wet, lieR)
-        var chestH = lerp(0.68, 0.28 - 0.04 * wet, lieF)
+        // in the pool it lies on its forelegs, the shoulders and the head well up out of the water
+        var chestH = lerp(0.68, 0.28 + 0.26 * wet, lieF)
         hipH = lerp(hipH, 0.24, sitW)
         chestH = lerp(chestH, 0.84, sitW)
         hipH += moving * 0.014 * cos(2 * ph + 0.6 + .pi)
@@ -755,7 +818,8 @@ final class Tiger: Creature {
                      moving: moving)
     }
 
-    static let headScale: Float = 1.32
+    /// the head larger than life: ASCII rewards a little caricature, and the head is what is judged first
+    static let headScale: Float = 1.5
 
     /// The joint of a limb of two bones from `a` to `b`, bent towards `bend`.
     private func joint(_ a: V3, _ b: V3, _ la: Float, _ lb: Float, bend: V3) -> V3 {
@@ -767,20 +831,20 @@ final class Tiger: Creature {
         return a + dir * along + norm(bend - dir * simd_dot(bend, dir), V3(0, 1, 0)) * out
     }
 
+
     // MARK: drawing
 
-    @inline(__always) private func shade(_ n: V3, _ p: V3, _ cam: Camera, _ light: V3) -> Float {
-        let toCam = norm(cam.pos - p)
-        let h = max(0, simd_dot(n, toCam))
-        let d = max(0, simd_dot(n, light))
-        return min(0.24 + 0.62 * d + 0.24 * h * h, 1)
+    /// The light of a point of the hide: the shared recipe, the side that faces the eye brightest. `lit` dims the far
+    /// legs, which stand in the shade of the body.
+    @inline(__always) private func shade(_ n: V3, _ p: V3, _ cam: Camera, _ light: V3, _ lit: Float = 1) -> Float {
+        Shade.lum(normal: n, at: p, cam: cam, light: light, ambient: 0.32, sun: 0.45, facing: 0.4) * lit
     }
 
     private static let around = 18
     private static let cosA: [Float] = (0..<around).map { cos(Float($0) / Float(around) * TAU) }
     private static let sinA: [Float] = (0..<around).map { sin(Float($0) / Float(around) * TAU) }
 
-    /// A closed surface of rings, `around` points each, with a pole at either end.
+    /// A closed surface of rings, `m` points each, with a pole at either end.
     private func rings(_ pen: Pen, _ P: [V3], _ LP: [V3], _ C: [V3], count n: Int, around m: Int, part: Int,
                        light: V3, lit: Float = 1, poles: (V3, V3)?, polePar: (V3, V3) = (.zero, .zero)) {
         let cam = pen.cam
@@ -793,8 +857,7 @@ final class Tiger: Creature {
                 let out = P[q] - C[i]
                 var nrm = norm(simd_cross(P[i * m + jb] - P[i * m + ja], P[ib * m + j] - P[ia * m + j]), norm(out))
                 if simd_dot(nrm, out) < 0 { nrm = -nrm }
-                let sp = cam.project(P[q])
-                V[q] = Vtx(s: sp, lum: shade(nrm, P[q], cam, light) * lit * (0.45 + 0.55 * cam.fog(sp.z)), p: LP[q])
+                V[q] = Vtx(s: cam.project(P[q]), lum: shade(nrm, P[q], cam, light, lit), p: LP[q])
             }
         }
         for i in 0..<(n - 1) {
@@ -808,9 +871,8 @@ final class Tiger: Creature {
         }
         if let (p0, p1) = poles {
             for (end, p, par) in [(0, p0, polePar.0), (n - 1, p1, polePar.1)] {
-                let sp = cam.project(p)
                 let out = norm(p - C[end])
-                let v = Vtx(s: sp, lum: shade(out, p, cam, light) * lit * (0.45 + 0.55 * cam.fog(sp.z)), p: par)
+                let v = Vtx(s: cam.project(p), lum: shade(out, p, cam, light, lit), p: par)
                 for j in 0..<m {
                     pen.surface(v, V[end * m + j], V[end * m + (j + 1) % m], part: part)
                 }
@@ -838,8 +900,7 @@ final class Tiger: Creature {
             let T = norm(pts[min(q + 1, n - 1)] - pts[max(q - 1, 0)])
             let e1 = norm(simd_cross(T, norm(cam.pos - pts[q])), V3(1, 0, 0))
             let e2 = simd_cross(e1, T)
-            let dim = lit * (0.45 + 0.55 * cam.fog(sc[q].z))
-            mid[q] = shade(e2, pts[q], cam, light) * dim
+            mid[q] = shade(norm(cam.pos - pts[q]), pts[q], cam, light, lit)
             for j in 0..<m {
                 let ang = Float(j) / Float(m) * TAU
                 let nrm = e1 * cos(ang) + e2 * sin(ang)
@@ -850,7 +911,7 @@ final class Tiger: Creature {
                 } else {
                     par = V3(tone[q], dirs[q].x, dirs[q].y)
                 }
-                ring[q * m + j] = Vtx(s: cam.project(p), lum: shade(nrm, p, cam, light) * dim, p: par)
+                ring[q * m + j] = Vtx(s: cam.project(p), lum: shade(nrm, p, cam, light, lit), p: par)
             }
         }
         for q in 0..<(n - 1) {
@@ -869,8 +930,8 @@ final class Tiger: Creature {
     }
 
     // spine: rump end, hip, middle, chest, neck, back of the head; half height and half width at each
-    private static let profH: [Float] = [0.11, 0.215, 0.215, 0.3, 0.18, 0.13]
-    private static let profW: [Float] = [0.09, 0.17, 0.18, 0.2, 0.145, 0.12]
+    private static let profH: [Float] = [0.11, 0.215, 0.215, 0.3, 0.19, 0.14]
+    private static let profW: [Float] = [0.09, 0.17, 0.18, 0.2, 0.15, 0.13]
 
     @inline(__always) private static func catmull(_ p0: V3, _ p1: V3, _ p2: V3, _ p3: V3, _ t: Float) -> V3 {
         let t2 = t * t, t3 = t2 * t
@@ -908,13 +969,31 @@ final class Tiger: Creature {
             lerp(b.hip, b.chest, 0.5) + up * (-0.01 * kk),
             b.chest,
             b.neck,
-            b.head - b.Fh * (0.1 * kk * Tiger.headScale) - b.Uh * (0.02 * kk),
+            b.head - b.Fh * (0.12 * kk * Tiger.headScale) - b.Uh * (0.02 * kk),
         ]
         let nc = ctrl.count
         let NS = 28, m = Tiger.around
         var P = [V3](repeating: .zero, count: NS * m)
         var LP = P
         var C = [V3](repeating: .zero, count: NS)
+        var arc = [Float](repeating: 0, count: NS)
+        var Tn = [V3](repeating: .zero, count: NS)
+        var HH = [Float](repeating: 0, count: NS), HW = HH, U0 = HH
+        // the centre line first, and how far along it each ring is: the stripes are spaced by length, not by ring
+        for i in 0..<NS {
+            let u = Float(i) / Float(NS - 1) * Float(nc - 1)
+            let seg = min(Int(u), nc - 2)
+            let t = u - Float(seg)
+            let i0 = max(seg - 1, 0), i3 = min(seg + 2, nc - 1)
+            C[i] = Tiger.catmull(ctrl[i0], ctrl[seg], ctrl[seg + 1], ctrl[i3], t)
+            let ahead = Tiger.catmull(ctrl[i0], ctrl[seg], ctrl[seg + 1], ctrl[i3], min(t + 0.05, 1.0))
+            Tn[i] = norm(ahead - C[i], b.F)
+            if i > 0 { arc[i] = arc[i - 1] + simd_length(C[i] - C[i - 1]) }
+            HH[i] = Tiger.catmull(Tiger.profH[i0], Tiger.profH[seg], Tiger.profH[seg + 1], Tiger.profH[i3], t) * kk
+            HW[i] = Tiger.catmull(Tiger.profW[i0], Tiger.profW[seg], Tiger.profW[seg + 1], Tiger.profW[i3], t) * kk
+            U0[i] = u
+        }
+        let total = max(arc[NS - 1], 1e-4)
         // the shoulder blade over a foreleg that bears the weight stands up
         let swingFrac = 1 - Tiger.duty
         var blade: [Float] = [0, 0]
@@ -923,32 +1002,21 @@ final class Tiger: Creature {
             let w = p < swingFrac ? 0 : 0.5 + 0.5 * cos(TAU * (p - (swingFrac + Tiger.duty / 2)) / Tiger.duty)
             blade[i] = (0.035 + b.moving * w * 0.04) * kk
         }
-        var prevC = ctrl[0]
         for i in 0..<NS {
-            let u = Float(i) / Float(NS - 1) * Float(nc - 1)
-            let seg = min(Int(u), nc - 2)
-            let t = u - Float(seg)
-            let p0 = ctrl[max(seg - 1, 0)], p1 = ctrl[seg], p2 = ctrl[seg + 1], p3 = ctrl[min(seg + 2, nc - 1)]
-            let c = Tiger.catmull(p0, p1, p2, p3, t)
-            let h0 = Tiger.profH[max(seg - 1, 0)], h1 = Tiger.profH[seg], h2 = Tiger.profH[seg + 1], h3 = Tiger.profH[min(seg + 2, nc - 1)]
-            let w0 = Tiger.profW[max(seg - 1, 0)], w1 = Tiger.profW[seg], w2 = Tiger.profW[seg + 1], w3 = Tiger.profW[min(seg + 2, nc - 1)]
-            var hh = Tiger.catmull(h0, h1, h2, h3, t) * kk
-            let hw = Tiger.catmull(w0, w1, w2, w3, t) * kk
+            let u = U0[i]
+            var hh = HH[i]
+            let hw = HW[i]
             if u > 2.4 && u < 3.6 { hh *= 1 + 0.012 * sin(time * 1.4) }
-            let ahead = Tiger.catmull(p0, p1, p2, p3, min(t + 0.05, 1.0))
-            var T = norm(i == 0 ? ahead - c : c - prevC, b.F)
-            if i == 0 { T = norm(ahead - c, b.F) }
-            prevC = c
+            let T = Tn[i]
             let S = norm(simd_cross(T, up), b.S)
             let U = simd_cross(S, T)
-            C[i] = c
-            let s = Float(i) / Float(NS - 1)
+            let s = arc[i] / total
             let bladeW = smooth(2.5, 3.0, u) * smooth(3.7, 3.15, u)
             for j in 0..<m {
                 let ca = Tiger.cosA[j], sa = Tiger.sinA[j]
                 // a little narrower along the spine than lower down
                 let wide = hw * (1 - 0.16 * max(sa, 0))
-                var p = c + U * (hh * sa) + S * (wide * ca)
+                var p = C[i] + U * (hh * sa) + S * (wide * ca)
                 let side = ca >= 0 ? 1 : 0
                 if sa > 0.2 && bladeW > 0 { p += U * (blade[side] * bladeW * (sa - 0.2) * abs(ca) * 1.6) }
                 P[i * m + j] = p
@@ -960,32 +1028,42 @@ final class Tiger: Creature {
               polePar: (V3(0, 0, 0), V3(1, 0, 0)))
     }
 
-    /// The head as seen along its length: back of the skull 0 to the nose 1.
-    private static let headT: [Float] = [0, 0.07, 0.18, 0.32, 0.46, 0.58, 0.68, 0.78, 0.88, 0.96, 1.0]
-    private static let headH: [Float] = [0.03, 0.095, 0.125, 0.135, 0.125, 0.105, 0.088, 0.078, 0.068, 0.05, 0.02]
-    private static let headW: [Float] = [0.03, 0.1, 0.13, 0.145, 0.14, 0.115, 0.092, 0.082, 0.072, 0.052, 0.02]
-    private static let headY: [Float] = [0.02, 0.025, 0.02, 0.012, 0.0, -0.016, -0.03, -0.042, -0.05, -0.053, -0.055]
-    private static let headLen: Float = 0.37
+    /// The head as seen along its length: back of the skull 0 to the nose 1. Highest over the brow, then a clear step
+    /// down at the eyes to a boxy muzzle; the jaw line stays level under it.
+    private static let headT: [Float] = [0, 0.08, 0.2, 0.34, 0.47, 0.53, 0.6, 0.7, 0.8, 0.9, 0.97, 1.0]
+    private static let headH: [Float] = [0.03, 0.1, 0.125, 0.135, 0.13, 0.115, 0.092, 0.084, 0.08, 0.074, 0.058, 0.02]
+    private static let headW: [Float] = [0.03, 0.11, 0.14, 0.15, 0.145, 0.13, 0.1, 0.092, 0.088, 0.08, 0.062, 0.025]
+    private static let headY: [Float] = [0.0, 0.01, 0.015, 0.013, 0.01, -0.005, -0.03, -0.038, -0.042, -0.046, -0.05, -0.052]
+    private static let headLen: Float = 0.36
+    /// where the eyes sit along the head: at the step under the brow
+    private static let eyeRing = 5
 
-    private func headPoint(_ b: Bones, _ i: Int, _ sa: Float, _ ca: Float, _ kk: Float, side: Float = 0) -> V3 {
+    private func headPoint(_ b: Bones, _ i: Int, _ sa: Float, _ ca: Float, _ kk: Float) -> V3 {
         let hs = Tiger.headScale * kk
         let t = Tiger.headT[i]
         var hh = Tiger.headH[i], hw = Tiger.headW[i]
-        // the ruff: the cheeks flare out and down
-        let ruff = smooth(0.18, 0.4, t) * smooth(0.72, 0.5, t)
-        let low = max(0.15 - sa, 0)
-        hw += 0.06 * ruff * min(low * 1.6, 1)
-        if sa < 0 { hh *= 1 + 0.35 * ruff }
+        // the ruff: the cheeks flare out and down behind the eyes
+        let ruff = smooth(0.12, 0.32, t) * smooth(0.62, 0.42, t)
+        let low = max(0.25 - sa, 0)
+        hw += 0.075 * ruff * min(low * 1.4, 1)
+        if sa < 0 { hh *= 1 + 0.4 * ruff }
+        // the muzzle is boxy, not round
+        var ys = sa, zs = ca
+        let box = smooth(0.55, 0.7, t) * 0.45
+        if box > 0 {
+            ys = (sa < 0 ? -1 : 1) * pow(abs(sa), 1 - box)
+            zs = (ca < 0 ? -1 : 1) * pow(abs(ca), 1 - box)
+        }
         let x = (t - 0.45) * Tiger.headLen
-        let y = Tiger.headY[i] + hh * sa
-        let z = hw * ca
+        let y = Tiger.headY[i] + hh * ys
+        let z = hw * zs
         return b.head + (b.Fh * x + b.Uh * y + b.Sh * z) * hs
     }
 
     private func drawHead(_ pen: Pen, _ b: Bones, _ light: V3, _ kk: Float) {
         let cam = pen.cam
         let hs = Tiger.headScale * kk
-        let n = Tiger.headT.count, m = 16
+        let n = Tiger.headT.count, m = 18
         var P = [V3](repeating: .zero, count: n * m)
         var LP = P
         var C = [V3](repeating: .zero, count: n)
@@ -1032,29 +1110,28 @@ final class Tiger: Creature {
             }
         }
 
-        // eyes: one dot each, where the eye looks towards the eye that sees it
+        // eyes: one dot each, at the step under the brow, where the eye faces the eye that sees it
         let shut = blinkLeft > 0 || jaw > 0.5
-        let ei = 6
         for side: Float in [-1, 1] {
-            let sa: Float = 0.5, ca: Float = 0.82 * side
-            let p = headPoint(b, ei, sa, ca, kk) + b.Fh * (0.004 * hs)
-            let nrm = norm(b.Sh * (side * 0.75) + b.Fh * 0.6 + b.Uh * 0.3)
+            let sa: Float = 0.42, ca: Float = 0.78 * side
+            let p = headPoint(b, Tiger.eyeRing, sa, ca, kk) + b.Fh * (0.006 * hs)
+            let nrm = norm(b.Sh * (side * 0.7) + b.Fh * 0.65 + b.Uh * 0.25)
             let toCam = norm(cam.pos - p)
             if simd_dot(nrm, toCam) > 0.05 {
                 pen.dot(cam.project(p), lum: 1, par: V3(0, 0, shut ? Tiger.dShut : Tiger.dEye), part: Tiger.pDot)
             }
         }
 
-        // the nose
-        let noseP = b.head + (b.Fh * (0.56 * Tiger.headLen) + b.Uh * (-0.045)) * hs
-        if simd_dot(norm(cam.pos - noseP), b.Fh) > 0.35 {
+        // the nose, which shows in profile too, at the tip of the muzzle
+        let noseP = b.head + (b.Fh * (0.56 * Tiger.headLen) + b.Uh * (-0.042)) * hs
+        if simd_dot(norm(cam.pos - noseP), b.Fh) > -0.15 {
             pen.dot(cam.project(noseP), lum: 1, par: V3(0, 0, Tiger.dNose), part: Tiger.pDot)
         }
 
-        // whiskers: three a side, from the pads of the muzzle
+        // whiskers: two a side, from the pads of the muzzle
         let wl = 0.075 * hs
         for side: Float in [-1, 1] {
-            let pad = headPoint(b, 8, -0.35, 0.9 * side, kk)
+            let pad = headPoint(b, 9, -0.35, 0.9 * side, kk)
             for w in 0..<2 {
                 let dy = Float(w) * 0.3 - 0.15
                 let dir = norm(b.Sh * side + b.Fh * (-0.15) + b.Uh * (dy - 0.08))
@@ -1067,12 +1144,12 @@ final class Tiger: Creature {
 
         // ears: short round half-domes on top, their backs black with a white spot
         for (e, side) in [Float(-1), 1].enumerated() {
-            let base = headPoint(b, 2, 0.82, 0.55 * side, kk)
+            let base = headPoint(b, 2, 0.8, 0.58 * side, kk)
             let turn = ears[e]
-            let face = norm(b.Fh * cos(turn) + b.Sh * (side * sin(turn)) * 0.9 - b.Fh * 0.0)
-            let eu = norm(b.Uh + b.Sh * (side * 0.35))
+            let face = norm(b.Fh * cos(turn) + b.Sh * (side * sin(turn)) * 0.9)
+            let eu = norm(b.Uh + b.Sh * (side * 0.4))
             let across = norm(simd_cross(eu, face))
-            let ra = 0.058 * hs, ru = 0.062 * hs, rd = 0.026 * hs
+            let ra = 0.062 * hs, ru = 0.07 * hs, rd = 0.028 * hs
             let R = 4, M = 10
             var Q = [V3](repeating: .zero, count: R * M)
             var LQ = Q
@@ -1152,7 +1229,7 @@ final class Tiger: Creature {
             let tone: [Float] = [0, 0.08, 0.3, 0.5, 0.65, 0.8, 0.92, 1]
             // the legs on the far side stand in the shade of the body
             let nearSide = simd_dot(b.S * sd, cam.pos - b.chest) > 0
-            let lit: Float = nearSide ? 1 : 0.62
+            let lit: Float = nearSide ? 1 : 0.7
             tube(pen, pts, rad, tone, part: Tiger.pLeg + i, light: light, lit: lit, inward: -b.S * sd)
         }
     }
@@ -1170,7 +1247,7 @@ final class Tiger: Creature {
         let side = Tiger.sideOf(b.flat)
         var p = b.hip - b.F * (0.24 * kk) + b.U * (0.1 * kk)
         var pts: [V3] = [p]
-        var rad: [Float] = [0.05 * kk]
+        var rad: [Float] = [0.055 * kk]
         var tone: [Float] = [0]
         let gaitSway = moving * 0.25 * sin(gait * TAU + 0.8)
         for i in 1..<n {
@@ -1183,7 +1260,7 @@ final class Tiger: Creature {
             let g = room.ground(p.x, p.z) + 0.035 * kk
             if p.y < g { p.y = g }
             pts.append(p)
-            rad.append((0.05 - 0.016 * q + 0.006 * smooth(0.8, 1, q)) * kk)
+            rad.append((0.055 - 0.016 * q + 0.006 * smooth(0.8, 1, q)) * kk)
             tone.append(q)
         }
         tube(pen, pts, rad, tone, part: Tiger.pTail, light: light, lit: 1, inward: nil)
@@ -1191,85 +1268,106 @@ final class Tiger: Creature {
 
     // MARK: characters
 
-    /// The stripes of the body: a coordinate that goes up by one from each stripe to the next, round the body.
+    /// The stripes of the body: a coordinate that goes up by one from each stripe to the next along the body, by
+    /// length. Over the haunch the stripes sweep back, over the shoulder they stand up; each wavers a little.
     @inline(__always) private static func bodyCoord(_ p: V3) -> Float {
-        let s = p.x, v = p.y, w = p.z
-        // over the haunch the stripes sweep back, over the shoulder they stand up; each one wavers
-        let lean = 1.3 * (0.5 - s) * (1 - v) * (1 - v) * 0.5
-        return s * 11.5 + lean + 0.45 * sin(v * 2.7 + s * 13) + 0.2 * sin(v * 6.1 + s * 31) + 0.18 * w
+        let s = p.x, v = p.y
+        let lean = 0.9 * (0.42 - s) * (1 - v)
+        return s * Tiger.stripeCount + lean + 0.22 * sin(v * 2.3 + s * 9)
     }
+
+    /// stripes along the whole body, rump to the back of the head; about nine of them fall on the flank
+    static let stripeCount: Float = 12.5
 
     private static func bodyStripe(_ p: V3) -> Bool {
         let s = p.x, v = p.y
-        guard s > 0.05, s < 0.9 else { return false }
+        guard s > 0.07, s < 0.88 else { return false }
         let g = bodyCoord(p)
-        let i = Int(g.rounded(.down))
-        let f = g - Float(i) - 0.5
-        let h1 = hash01(i, 11), h2 = hash01(i, 23), h3 = hash01(i, 37)
-        let end = -0.58 + 0.75 * h1 * h1
-        if v < end { return false }
-        let taper = smooth(end, end + 0.55, v)
-        var half = (0.17 + 0.1 * h2) * (0.25 + 0.75 * taper)
-        half *= 1 - 0.3 * smooth(0.72, 0.9, s)
-        if h3 > 0.62 && v < 0.3 && v > end + 0.1 {
-            return abs(abs(f) - 0.16) < half * 0.5
-        }
-        return abs(f) < half
+        let i = g.rounded(.down)
+        let f = g - i
+        let h1 = hash01(Int(i), 11), h2 = hash01(Int(i), 23)
+        // how far down the side it comes: the long ones nearly to the belly
+        let end = -0.05 - 0.45 * h1
+        guard v > end else { return false }
+        let taper = smooth(end, end + 0.65, v)
+        var duty = (0.42 + 0.08 * h2) * (0.25 + 0.75 * taper)
+        duty *= 1 - 0.3 * smooth(0.74, 0.88, s)
+        return abs(f - 0.5) < duty * 0.5
     }
 
     private static func bodySkin(_ p: V3) -> V3 {
         let s = p.x, v = p.y
-        var c = lerp(Tiger.deep, Tiger.orange, smooth(0.95, 0.15, v))
-        c = lerp(c, Tiger.cream, smooth(-0.55, -0.78, v))
-        c = lerp(c, Tiger.white, smooth(-0.78, -0.94, v))
-        let throat = smooth(0.82, 0.97, s) * smooth(-0.35, -0.75, v)
+        var c = lerp(Tiger.deep, Tiger.orange, smooth(0.95, 0.35, v))
+        // a big clean white belly, and the chest and throat white well up the front
+        c = lerp(c, Tiger.cream, smooth(-0.36, -0.48, v))
+        c = lerp(c, Tiger.white, smooth(-0.48, -0.62, v))
+        let throat = smooth(0.62, 0.74, s) * smooth(0.05, -0.2, v)
         return lerp(c, Tiger.white, throat)
     }
 
+    /// The head's colour and whether a cell is a dark mark: big white areas on the muzzle, the chin, the cheek ruff
+    /// and over the eyes; a dark socket round each eye with a line running back from it; three bold bars up the
+    /// forehead and two across each cheek.
     private static func headSkin(_ p: V3) -> (V3, Bool) {
-        let t = p.x, sa = p.y, ca = p.z
-        if t > 0.95 && sa > -0.35 { return (Tiger.nose, false) }
+        let t = p.x, sa = p.y, aca = abs(p.z)
+        // the nose: a broad dark-pink pad on the front of the muzzle
+        if t > 0.92 && sa > -0.3 && sa < 0.55 && aca < 0.75 { return (Tiger.nose, false) }
+        // the split of the lip under it
+        if t > 0.84 && aca < 0.14 && sa < -0.2 && sa > -0.75 { return (Tiger.stripe, true) }
+        // the eye: a dark almond round it, and a line running back from its outer corner
+        let ex = (t - 0.53) / 0.085, ey = (sa - 0.42) / 0.2
+        if aca > 0.45 && ex * ex + ey * ey < 1 { return (Tiger.stripe, true) }
+        if aca > 0.62 && t > 0.36 && t < 0.5 && abs(sa - (0.36 - (0.5 - t) * 0.9)) < 0.07 { return (Tiger.stripe, true) }
         var white: Float = 0
-        white = max(white, smooth(-0.5, -0.7, sa))
-        white = max(white, smooth(0.22, 0.32, t) * smooth(0.0, -0.2, sa))
-        white = max(white, smooth(0.66, 0.74, t) * smooth(0.4, 0.2, sa))
-        let brow = smooth(0.07, 0.0, abs(t - 0.57)) * smooth(0.12, 0.0, abs(sa - 0.68)) * smooth(0.2, 0.35, abs(ca))
+        // chin and throat
+        white = max(white, smooth(-0.42, -0.55, sa))
+        // the cheek ruff, under the eyes and back to behind them
+        white = max(white, smooth(0.1, 0.18, t) * smooth(0.66, 0.6, t) * smooth(0.05, -0.08, sa))
+        // the muzzle, but the bridge of the nose
+        white = max(white, smooth(0.6, 0.65, t) * smooth(0.3, 0.2, sa))
+        // the patches over the eyes
+        let brow = smooth(0.43, 0.47, t) * smooth(0.58, 0.54, t) * smooth(0.6, 0.66, sa) * smooth(0.86, 0.8, sa)
+            * smooth(0.36, 0.42, aca) * smooth(0.8, 0.72, aca)
         white = max(white, brow)
-        var c = lerp(Tiger.deep, Tiger.orange, smooth(1, 0.4, sa))
+        var c = lerp(Tiger.deep, Tiger.orange, smooth(1, 0.55, sa))
         c = lerp(c, Tiger.white, white)
-        // dark marks: lines up the forehead, and two over the white of each cheek
+        if white > 0.5 && !(sa < 0.25 && t > 0.12 && t < 0.42 && aca > 0.55) { return (c, false) }
         var mark = false
-        if sa > 0.55 && t > 0.12 && t < 0.6 {
-            let g = ca * 5.5 + (t - 0.3) * 1.5 * ca
-            let f = g - g.rounded()
-            mark = abs(f) < 0.16 && abs(ca) < 0.75
-        } else if sa < -0.05 && sa > -0.62 && t > 0.24 && t < 0.58 && abs(ca) > 0.45 {
-            let g = sa * 4.2 + (t - 0.4) * 2.2
-            let f = g - g.rounded(.down) - 0.5
-            mark = abs(f) < 0.15
+        if sa > 0.5 && t > 0.1 && t < 0.5 && aca < 0.5 {
+            // three bold bars up the forehead, between the ears and down between the eyes
+            let g = p.z * 3.1 + 0.5
+            let f = g - g.rounded(.down)
+            mark = abs(f - 0.5) < 0.2 * smooth(0.1, 0.2, t) * smooth(0.52, 0.4, t) + 0.03
+        } else if sa > -0.4 && sa < 0.3 && t > 0.1 && t < 0.42 && aca > 0.55 {
+            // two bars sweep down and back across each cheek
+            let g = sa * 1.2 + (t - 0.1) * 5.6
+            let f = g - g.rounded(.down)
+            mark = abs(f - 0.5) < 0.2
         }
         return (c, mark)
     }
 
     private static func headCoord(_ p: V3) -> Float {
-        let t = p.x, sa = p.y, ca = p.z
-        if sa > 0.4 { return ca * 5.5 + (t - 0.3) * 1.5 * ca }
-        return sa * 4.2 + (t - 0.4) * 2.2
+        let t = p.x, sa = p.y
+        if sa > 0.5 && t < 0.5 && abs(p.z) < 0.5 { return p.z * 3.1 }
+        if t > 0.8 { return p.z * 8 }
+        if t > 0.36 && t < 0.62 && sa > 0.15 { return sa * 3 - (0.5 - t) * 2.7 }
+        return sa * 1.2 + (t - 0.1) * 5.6
     }
 
-    private static func legCoord(_ p: V3, fore: Bool) -> Float { p.x * (fore ? 8 : 9.5) + 0.35 * p.y }
+    private static func legCoord(_ p: V3, fore: Bool) -> Float { p.x * (fore ? 7 : 8) + 0.3 * p.y }
 
     private static func legStripe(_ p: V3, fore: Bool) -> Bool {
         let t = p.x, inner = p.y
-        if inner > (fore ? 0.05 : 0.2) { return false }
+        if inner > 0.1 { return false }
         if fore {
-            guard t > 0.18, t < 0.62 else { return false }
+            guard t > 0.2, t < 0.62 else { return false }
         } else {
-            guard t > 0.04, t < 0.5 else { return false }
+            guard t > 0.06, t < 0.55 else { return false }
         }
         let g = legCoord(p, fore: fore)
-        let f = g - g.rounded(.down) - 0.5
-        return abs(f) < (fore ? 0.12 : 0.15)
+        let f = g - g.rounded(.down)
+        return abs(f - 0.5) < 0.2 * (1 - 0.6 * smooth(-0.3, 0.1, inner))
     }
 
     private func nightTint(_ c: V3) -> V3 {
@@ -1279,7 +1377,7 @@ final class Tiger: Creature {
         return lerp(c, cool, 0.5 * night) * (1 - 0.22 * night)
     }
 
-    /// The way a mark runs on screen, from the coordinate it is a line of, at this cell and its neighbours.
+    /// The way a mark runs on screen, from the coordinate it is a band of, at this cell and its neighbours.
     private func markGlyph(_ patch: Patch, _ coord: (V3) -> Float) -> UInt8 {
         let gL = coord(patch.near(-1, 0)), gR = coord(patch.near(1, 0))
         let gU = coord(patch.near(0, -1)), gD = coord(patch.near(0, 1))
@@ -1287,6 +1385,9 @@ final class Tiger: Creature {
         if abs(gx) + abs(gy) < 1e-5 { return ch("|") }
         return strokeGlyph(-gy, gx)
     }
+
+    /// the fur, light to heavy: a short ramp, so that two or three of its glyphs show across a flank
+    static let fur = Ramp(":=+x#%8", gamma: 0.85)
 
     func cell(_ patch: Patch) -> (glyph: UInt8, color: V3) {
         let l = patch.lum.isFinite ? clamp01(patch.lum) : 0
@@ -1299,11 +1400,11 @@ final class Tiger: Creature {
             case Tiger.dShut: return (ch("-"), nightTint(Tiger.stripe * 1.6))
             case Tiger.dSpot: return (ch("o"), nightTint(Tiger.white))
             case Tiger.dFang: return (ch("v"), nightTint(Tiger.white))
-            case Tiger.dNose: return (ch("v"), nightTint(Tiger.nose * 0.9))
+            case Tiger.dNose: return (ch("v"), nightTint(Tiger.nose))
             default: return (ch("."), nightTint(Tiger.white))
             }
         case Tiger.pWhisker:
-            return (strokeGlyph(p.x, p.y), nightTint(Tiger.whiskerTint * (0.22 + 0.25 * l)))
+            return (strokeGlyph(p.x, p.y), nightTint(Tiger.whiskerTint * (0.3 + 0.3 * l)))
         case Tiger.pMouth:
             return (ch("="), nightTint(Tiger.mouthTint * (0.6 + 0.3 * p.y)))
         default:
@@ -1316,7 +1417,7 @@ final class Tiger: Creature {
         switch part {
         case Tiger.pBody:
             base = Tiger.bodySkin(p)
-            if Tiger.bodyStripe(p) && simd_dot(base, V3(0, 0, 1)) < 0.75 {
+            if Tiger.bodyStripe(p) && base.z < 0.6 {
                 mark = true
                 coord = Tiger.bodyCoord
             }
@@ -1333,19 +1434,18 @@ final class Tiger: Creature {
             base = p.y > 0.5 ? Tiger.earBack : lerp(Tiger.orange, Tiger.cream, smooth(0.5, 0.1, p.x))
         case Tiger.pTail:
             let q = p.x
-            base = lerp(Tiger.orange, Tiger.cream, 0.15)
-            let band = q * 10.5 - (q * 10.5).rounded(.down)
-            if q > 0.86 || (q > 0.22 && band < 0.34) {
+            base = lerp(Tiger.orange, Tiger.cream, 0.1)
+            let band = q * 7 - (q * 7).rounded(.down)
+            if q > 0.88 || (q > 0.18 && band < 0.45) {
                 mark = true
                 // a ring runs across the tail
                 stroke = strokeGlyph(-p.z, p.y)
             }
         case Tiger.pLeg ..< Tiger.pLeg + 4:
             let fore = part < Tiger.pLeg + 2
-            let inner = p.y
-            base = lerp(Tiger.orange, Tiger.cream, smooth(0.7, 0.95, p.x) * 0.7)
+            base = lerp(Tiger.orange, Tiger.cream, smooth(0.7, 0.95, p.x) * 0.6)
             if p.y > -0.9 {
-                base = lerp(base, Tiger.white, smooth(0.3, 0.7, inner))
+                base = lerp(base, Tiger.white, smooth(0.2, 0.6, p.y))
                 if Tiger.legStripe(p, fore: fore) {
                     mark = true
                     coord = { Tiger.legCoord($0, fore: fore) }
@@ -1358,14 +1458,13 @@ final class Tiger: Creature {
             var g = stroke
             if g == 0, let c = coord { g = markGlyph(patch, c) }
             if g == 0 { g = ch("|") }
-            return (g, nightTint(Tiger.stripe * (0.75 + 0.6 * l)))
+            return (g, nightTint(Tiger.stripe * (0.7 + 0.6 * l)))
         }
-        let e = patch.rim()
-        if e.edge {
-            return (rimGlyph(e.gx, e.gy, round: true), nightTint(base * (0.3 + 0.42 * l)))
+        // white fur keeps more of its light in the shade, so the white areas read as white, not grey
+        let w = clamp01((base.z - 0.3) / 0.5)
+        if let g = Shade.rim(patch, lum: l) {
+            return (g, nightTint(Shade.color(base, lum: l, floor: 0.3 + 0.15 * w, k: 0.6)))
         }
-        let ramp = Tiger.fur
-        let idx = min(Int((0.28 + 0.72 * l) * Float(ramp.count)), ramp.count - 1)
-        return (ramp[idx], nightTint(base * (0.42 + 0.62 * l)))
+        return (Tiger.fur.glyph(l), nightTint(Shade.color(base, lum: l, floor: 0.36 + 0.22 * w, k: 0.7 - 0.1 * w)))
     }
 }
