@@ -36,6 +36,14 @@ c = tuple(int("C8C8D0"[i:i + 2], 16) / 255 for i in (0, 2, 4))
 c = tuple(x / 12.92 if x <= 0.04045 else ((x + 0.055) / 1.055) ** 2.4 for x in c)
 tmat.node_tree.nodes["Principled BSDF"].inputs["Base Color"].default_value = c + (1,)
 tmat.node_tree.nodes["Principled BSDF"].inputs["Roughness"].default_value = 1.0
+cmat = bpy.data.materials.new("cone")
+cmat.use_nodes = True
+c = tuple(int("7A5236"[i:i + 2], 16) / 255 for i in (0, 2, 4))      # ponderosa cone brown, flat
+c = tuple(x / 12.92 if x <= 0.04045 else ((x + 0.055) / 1.055) ** 2.4 for x in c)
+cmat.node_tree.nodes["Principled BSDF"].inputs["Base Color"].default_value = c + (1,)
+cmat.node_tree.nodes["Principled BSDF"].inputs["Roughness"].default_value = 1.0
+cone = bpy.data.objects["prop.cone"]
+cone.data.materials.clear(); cone.data.materials.append(cmat)
 for n in parts:
     ob = bpy.data.objects[n]
     ob.data.materials.clear(); ob.data.materials.append(mat)

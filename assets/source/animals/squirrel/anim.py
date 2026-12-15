@@ -620,6 +620,50 @@ for name in CLIPS:
     tr.name = name
     tr.strips.new(name, 0, act)
     tr.mute = True
+# ------------------------------------------------------------ prop.cone: a ponderosa cone held in the fore paws
+# Modelled in the sit.idle pose (crosswise in the paws, eaten like a cob), then moved back to rest space through
+# the left fore paw's pose, and skinned 100% to that paw. The engine shows it only when the behaviour wants it.
+CONE_BONE = "leg.FL.3"
+CONE_L, CONE_R = 0.076, 0.021                      # length, largest radius (m)
+apply(sit_idle(0.0))
+tipL, tipR = P["leg.FL.3"].tail.copy(), P["leg.FR.3"].tail.copy()
+Mh = P["head"].matrix @ B["head"].matrix_local.inverted()
+fwd = (Mh.to_3x3() @ V(0, -1, 0)).normalized()
+up = (Mh.to_3x3() @ V(0, 0, 1)).normalized()
+ctr = (tipL + tipR) / 2 + fwd * 0.016 + up * 0.004
+axis = (tipL - tipR).normalized()                   # across the body, left to right
+side2 = axis.cross(fwd).normalized(); fwd2 = side2.cross(axis).normalized()
+verts, faces = [], []
+NR, NS = 14, 16
+for i in range(NR + 1):
+    u = -1 + 2 * i / NR                             # -1 base, +1 tip
+    r = CONE_R * math.sqrt(max(0.0, 1 - u * u)) * (1 - 0.22 * max(0.0, u)) * (1 + 0.15 * (1 - abs(u)))
+    for j in range(NS):
+        a_ = 2 * math.pi * j / NS
+        bump = 1 + 0.10 * (0.5 + 0.5 * math.cos(4 * a_ + 9 * u + (i % 2) * math.pi))   # rows of scales
+        rr = r * bump if 0 < i < NR else 0.0
+        verts.append(ctr + axis * (u * CONE_L / 2) + (fwd2 * math.cos(a_) + side2 * math.sin(a_)) * rr)
+for i in range(NR):
+    for j in range(NS):
+        a0, a1 = i * NS + j, i * NS + (j + 1) % NS
+        b0, b1 = a0 + NS, a1 + NS
+        faces += [(a0, a1, b1), (a0, b1, b0)]
+Mp = P[CONE_BONE].matrix @ B[CONE_BONE].matrix_local.inverted()      # rest -> posed for the paw
+Mi = Mp.inverted()
+cme = bpy.data.meshes.new("prop.cone")
+cme.from_pydata([tuple(Mi @ v) for v in verts], [], faces)
+cme.validate(); cme.update()
+import bmesh as _bm
+bm_ = _bm.new(); bm_.from_mesh(cme); _bm.ops.remove_doubles(bm_, verts=bm_.verts, dist=1e-6)
+_bm.ops.recalc_face_normals(bm_, faces=bm_.faces); bm_.to_mesh(cme); bm_.free()
+for p_ in cme.polygons:
+    p_.use_smooth = True
+cone = bpy.data.objects.new("prop.cone", cme); sc.collection.objects.link(cone)
+cone.vertex_groups.new(name=CONE_BONE).add(list(range(len(cme.vertices))), 1.0, 'REPLACE')
+cone.parent = rig
+m_ = cone.modifiers.new("Armature", 'ARMATURE'); m_.object = rig
+print("CONE tris", len(cme.polygons), "centre (sit.idle)", [round(x, 3) for x in ctr], "paw gap", round((tipL - tipR).length, 3))
+
 apply(REST)
 rig["galley_clips"] = str(CLIPS)
 bpy.ops.wm.save_as_mainfile(filepath=os.path.join(WORK, "anim.blend"))

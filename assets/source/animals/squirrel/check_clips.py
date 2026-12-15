@@ -5,7 +5,7 @@ blender -b work/anim.blend --python check_clips.py
 import bpy, ast, numpy as np
 sc = bpy.context.scene; rig = bpy.data.objects["squirrel"]
 clips = ast.literal_eval(rig["galley_clips"])
-meshes = [o for o in sc.objects if o.type == 'MESH' and not o.name.endswith(".thread")]
+meshes = [o for o in sc.objects if o.type == 'MESH' and not o.name.endswith(".thread") and not o.name.startswith("prop.")]   # props are hidden outside their clips
 rest = {}
 for o in meshes:
     co = np.array([v.co[:] for v in o.data.vertices]); e = np.array([ed.vertices[:] for ed in o.data.edges])

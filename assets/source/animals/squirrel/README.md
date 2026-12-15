@@ -12,9 +12,11 @@ Run in order with `/Applications/Blender.app/Contents/MacOS/Blender -b --factory
 2. `build_rig.py`: armature from `spec.py` (33 deform joints, IK targets and poles as controls), skin weights,
    split into the contract's parts, and the ear tufts as loose edges (`ear.L.thread`, `ear.R.thread`).
    Writes `work/rig.blend`.
-3. `anim.py`: the 15 clips. Writes `work/anim.blend`.
+3. `anim.py`: the 15 clips, and `prop.cone` (a ponderosa cone, 7.6 cm, 416 triangles, skinned 100% to `leg.FL.3`,
+   modelled crosswise in the paws in the sit.idle pose). Writes `work/anim.blend`.
 4. `export.py`: writes `assets/export/animals/squirrel.glb` and `squirrel_mask.png`.
-5. `../preview_animal.py -- squirrel sit.idle:1 climb:0.3 alarm:0.5`: previews in `assets/previews/`.
+5. `preview.py -- squirrel sit.idle:1 climb:0.3 alarm:0.5`: previews in `assets/previews/`. It runs
+   `../preview_animal.py` with `prop.cone` hidden in the rest stills and the framing box, and shown in sit clips.
 
 Modules: `spec.py` (bones, joints, face points, plain Python), `shape.py` (fields and mesher, numpy only),
 `mask_fields.py` (mask and colour per surface point).
