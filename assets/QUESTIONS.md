@@ -21,3 +21,15 @@ owner decides.
    default) or `grass.<n>` (bamboo is a grass)? Bamboo leaves would be `foliage.<n>`.
 6. **The tiger's close "looks at you" spot.** The contract has no landmark kind for it. Should it be
    `lm.lookout.0`, or a new kind?
+7. **Close spot distance (Jungle).** With the real tiger.glb, half the frame height comes at 6.4 m from the eye, not
+   5.5 m (the asset is 1.23 m to the ear tips). `lm.lookout.0` is at 6.4 m. Which matters more?
+8. **`lm.scratch` shape.** Jungle and Philmont make it a point with scale (radius, half height, radius). Should it be a
+   segment like `lm.trunk`?
+9. **Landmark radius.** Jungle adds `extras.galley.radius` on `lm.trunk.*` and `lm.perch.*`. Wanted?
+10. **`lm.cache` meaning.** Philmont has `lm.cache.0` = the bear bag (as `Room.swift` describes cache) and
+    `lm.cache.1-2` = ground caches for the squirrel and jay. Both kinds under one name?
+11. **Secondary scenery materials.** Aspen eye scars (`aspen_scar`), the snag and the log are told apart only by glTF
+    material name, and the Jungle's forest floor and stream bed share one terrain material. Should the engine key on
+    material names, or should these get their own mesh names?
+12. **Distant skyline (Philmont).** The Tooth of Time is a 31 m fin 150 m away. With `hazeFrom` 6 the engine fog may
+    hide it. Should places mark skyline meshes to skip fog?
