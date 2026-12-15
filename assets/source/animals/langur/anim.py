@@ -7,8 +7,8 @@ elbow or knee points (a pole). Hands and feet are placed with IK, then the hand 
 Frames of reference for the clips that are not on the ground (contract questions, see README):
 - perch.idle, groom: a branch running left-right (glTF X), its top at the origin, about 5 cm in radius. The rump sits
   on the top; the feet grip the front of the branch; the tail hangs behind it.
-- climb: a vertical trunk whose surface is the plane 0.08 m in front of the origin (glTF z = +0.08); the langur
-  climbs up glTF +Y, its hips at the origin's height. Speed is upward.
+- climb: made in the body's own frame with the trunk as the ground plane (z = 0, glTF y = 0), facing up the trunk
+  (glTF +Z); the engine pitches the animal onto the trunk (docs/ASSETS.md). Speed is along the trunk.
 - leap: one jump in place. The body stays over the origin; the engine moves it along the arc.
 
 blender -b --factory-startup --python anim.py [-- poses <outdir>]   (poses: renders the key poses only)
@@ -34,7 +34,6 @@ for a in list(bpy.data.actions):
 
 LEGS = ("FL", "FR", "BL", "BR")
 SX = {"FL": 1, "BL": 1, "FR": -1, "BR": -1}
-TRUNK_Y = -0.08
 
 
 def V(*a):
@@ -352,25 +351,23 @@ for l in ("BL", "BR"):
     LIE.pole[l] = V(0.30 * SX[l], -0.45, 0.05)
 tail_to(LIE, [-30, -12, -3, 0, 0, 0, 0, 0, 0, 0], side=[0, 3, 5, 6, 6, 6, 5, 5, 4, 4])
 
-# CLIMB: body upright against the trunk (in front, -y), hips at the origin's height
+# CLIMB: in the body's own frame, the bark is the ground plane (z = 0) and "forward" (-y, glTF +Z) is up the trunk;
+# the engine pitches the whole animal onto the trunk (docs/ASSETS.md). Body low to the bark, hands and feet wide,
+# elbows and knees out to the sides, head raised to look up the trunk, the tail trailing down it.
 CLIMB = State()
-CLIMB.hp = 90
-CLIMB.s1 = [0, 0, 0]
-CLIMB.s2 = [0, 0, 0]
-CLIMB.neck = [6, 0, 0]
-CLIMB.head = [10, 0, 0]
-# the hip joint sits 0.075 forward and 0.035 down from the tail root; after 90 deg it is 0.075 up, 0.035 forward
-CLIMB.hip = V(0, -0.075 + 0.035 + 0.05, -0.445 - 0.075)
+CLIMB.hp = 2
+CLIMB.neck = [10, 0, 0]
+CLIMB.head = [6, 0, 0]
+CLIMB.hip = V(0, 0.0, -0.25)
 for l in ("FL", "FR"):
-    CLIMB.foot[l] = V(0.10 * SX[l], TRUNK_Y, 0.47)
-    CLIMB.fdir[l] = V(0.1 * SX[l], -0.25, 1).normalized()
-    CLIMB.pole[l] = V(0.40 * SX[l], 0.15, 0.25)
+    CLIMB.foot[l] = V(0.15 * SX[l], -0.42, 0.006)
+    CLIMB.fdir[l] = V(0.35 * SX[l], -1, -0.08).normalized()
+    CLIMB.pole[l] = V(0.45 * SX[l], 0.05, 0.25)
 for l in ("BL", "BR"):
-    CLIMB.foot[l] = V(0.11 * SX[l], TRUNK_Y, -0.05)
-    CLIMB.fdir[l] = V(0.1 * SX[l], -0.2, 1).normalized()
-    CLIMB.toe[l] = 25
-    CLIMB.pole[l] = V(0.45 * SX[l], 0.0, 0.25)
-tail_to(CLIMB, [-60, -72, -82, -88, -90, -90, -90, -88, -85, -80])
+    CLIMB.foot[l] = V(0.16 * SX[l], -0.02, 0.010)
+    CLIMB.fdir[l] = V(0.40 * SX[l], -1, -0.05).normalized()
+    CLIMB.pole[l] = V(0.50 * SX[l], -0.15, 0.30)
+tail_to(CLIMB, [-18, -8, -3, -1, 0, 0, 0, 0, 0, 0])
 
 # ALARM stance: on all fours, legs braced, head up, tail raised in a high arc over the back
 ALARM = State()
@@ -558,35 +555,77 @@ def alarm(t):
     return s
 
 
+# ALARM on the branch: from the seat of perch.idle, the langur leans forward onto its hands on the branch, raises the
+# tail, and bounces on the branch three times, barking (mouth open) at each; then it settles back into the seat.
+# Starts and ends exactly on perch.idle's first frame, so it loops and cuts in and out of perch.idle cleanly.
+APERCH_T = 3.0
+APERCH = PERCH.copy()
+APERCH.hp = PERCH.hp - 14              # lean forward over the branch
+APERCH.s2[0] -= 4
+APERCH.neck[0] += 22                   # head up, out
+APERCH.head[0] += 4
+for l in ("FL", "FR"):
+    APERCH.foot[l] = V(0.07 * SX[l], -0.10, 0.012)
+    APERCH.fdir[l] = V(0.1 * SX[l], -0.6, -0.8).normalized()
+    APERCH.pole[l] = V(0.30 * SX[l], 0.25, 0.25)
+tail_to(APERCH, [25, 45, 62, 76, 86, 92, 96, 99, 101, 103], side=[0] * NT)
+
+
+def alarm_perch(t):
+    env = smooth(t / 0.45) * (1 - smooth((t - (APERCH_T - 0.5)) / 0.5))
+    ph = ((t - 0.45) / 0.7) % 1.0 if 0.45 <= t < 0.45 + 3 * 0.7 else 0.0
+    up = math.sin(2 * math.pi * ph) if 0.45 <= t < 0.45 + 3 * 0.7 else 0.0
+    s = APERCH.copy()
+    s.hip = APERCH.hip + V(0, 0, 0.035 * max(0.0, up) - 0.012 * max(0.0, -up))
+    s.hp += 3 * up
+    bark = bump(ph, 0.05, 0.55)
+    s.jaw = 30 * bark
+    s.head[0] += 10 * bark
+    s.ears = [10 * bark] * 2
+    s.neck[1] = 10 * math.sin(2 * math.pi * t / APERCH_T)
+    for i in range(NT):
+        s.tside[i] = 3 * (0.2 + 0.1 * i) * math.sin(2 * math.pi * ph - 0.4 * i)
+    el = [e + 8 * up * (i / NT) for i, e in enumerate([25, 45, 62, 76, 86, 92, 96, 99, 101, 103])]
+    tail_to(s, el, side=s.tside)
+    return mix(perch_idle(0.0), s, env)
+
+
 def climb_gait(t):
-    T, duty = CLIMB_T, 0.6
+    # a diagonal-sequence clamber on the bark plane: each hand and foot grips and slides back (down the trunk) at
+    # the speed, then lifts off the bark and reaches forward (up); the body rolls and the spine waves a little
+    T, duty = CLIMB_T, 0.62
     sweep = CLIMB_SPEED * duty * T
     s = CLIMB.copy()
     u0 = (t / T) % 1.0
-    offs = {"FL": 0.0, "BR": 0.08, "FR": 0.5, "BL": 0.58}
+    offs = {"BL": 0.0, "FR": 0.25, "BR": 0.5, "FL": 0.75}
     for l in LEGS:
         u = (u0 + offs[l]) % 1.0
         base = CLIMB.foot[l].copy()
-        if u < duty:                                   # grip: slides down the trunk as the body goes up
+        if u < duty:
             k = u / duty
-            z = base.z + sweep / 2 - sweep * k
-            y = base.y
-            off = 0.0
-        else:                                          # reach: off the trunk, up
+            y = base.y - sweep / 2 + sweep * k
+            z = base.z
+            curl = 0.0
+        else:
             k = (u - duty) / (1 - duty)
-            z = base.z - sweep / 2 + sweep * ease(k)
-            off = 0.05 * math.sin(math.pi * k)
-            y = base.y + off
+            y = base.y + sweep / 2 - sweep * ease(k)
+            z = base.z + 0.06 * math.sin(math.pi * k)
+            curl = 45 * math.sin(math.pi * k)
         s.foot[l] = V(base.x, y, z)
-        s.fdir[l] = (Quaternion(AX_X, math.radians(-50 * off / 0.05)) @ CLIMB.fdir[l]).normalized()
+        s.fdir[l] = (Quaternion(AX_X, math.radians(curl)) @ CLIMB.fdir[l]).normalized()
+        if l[0] == "B":
+            s.toe[l] = 0.6 * curl
     ph = 2 * math.pi * u0
-    s.hip = CLIMB.hip + V(0, 0.008 * math.cos(2 * ph), 0.012 * math.cos(2 * ph))
-    s.hr = 5 * math.sin(ph)
-    s.s2[2] = -5 * math.sin(ph)
-    s.s1[1] = 3 * math.sin(ph)
-    s.neck[1] = 4 * math.sin(ph)
+    s.hip = CLIMB.hip + V(0, 0, 0.008 * math.cos(2 * ph))
+    s.hr = 4 * math.sin(ph)
+    s.hy = 3 * math.sin(ph)
+    s.s1[1] = -4 * math.sin(ph)
+    s.s2[1] = -3 * math.sin(ph)
+    s.s2[2] = -4 * math.sin(ph)
+    s.neck[1] = 3 * math.sin(ph)
+    s.head[1] = 2 * math.sin(ph)
     for i in range(NT):
-        s.tside[i] = 4 * (0.3 + 0.1 * i) * math.sin(ph - 0.4 * i)
+        s.tside[i] = 3 * (0.3 + 0.1 * i) * math.sin(ph - 0.45 * i)
     return s
 
 
@@ -631,11 +670,12 @@ POSES = {"rest": REST, "sit": SIT, "perch": PERCH, "lie": LIE, "climb": CLIMB, "
 settle(SIT, 0.004)
 settle(PERCH, 0.004)
 settle(LIE, 0.004, parts=("body", "head", "jaw"))
+settle(CLIMB, 0.03, parts=("body", "head", "jaw"))
 
 if ARGS and ARGS[0] == "poses":
     out = ARGS[1]; os.makedirs(out, exist_ok=True)
     extra = {"climb.0.2": lambda: climb_gait(0.2), "leap.0.3": lambda: leap(0.3), "leap.0.7": lambda: leap(0.7),
-             "groom.1": lambda: groom(1.0), "alarm.0.3": lambda: alarm(0.3), "walk.0.2": lambda: gait(0.2, 0.8, 0.6, WALK_OFFS, 0.384, 0.08, 0.01, 3)}
+             "groom.1": lambda: groom(1.0), "aperch.0.6": lambda: alarm_perch(0.6), "aperch.1.0": lambda: alarm_perch(1.0), "alarm.0.3": lambda: alarm(0.3), "walk.0.2": lambda: gait(0.2, 0.8, 0.6, WALK_OFFS, 0.384, 0.08, 0.01, 3)}
     WALK_OFFS = {"BL": 0.0, "FR": 0.25, "BR": 0.5, "FL": 0.75}
     sc.render.engine = 'BLENDER_WORKBENCH'
     sh = sc.display.shading; sh.light = 'STUDIO'; sh.color_type = 'TEXTURE'; sh.show_object_outline = True
@@ -652,21 +692,21 @@ if ARGS and ARGS[0] == "poses":
     g = bpy.data.objects.new("ground", me); sc.collection.objects.link(g)
     br = bpy.ops.mesh.primitive_cylinder_add(radius=0.05, depth=0.6, location=(0, 0, -0.05), rotation=(0, math.pi / 2, 0))
     branch = bpy.context.object
-    tr = bpy.ops.mesh.primitive_cube_add(size=1, location=(0, TRUNK_Y - 0.01, 0.2)); trunk = bpy.context.object
+    tr = bpy.ops.mesh.primitive_cube_add(size=1, location=(0, -0.09, 0.2)); trunk = bpy.context.object
     trunk.scale = (0.3, 0.02, 1.4)
     cam = bpy.data.objects.new('cam', bpy.data.cameras.new('cam')); sc.collection.objects.link(cam); sc.camera = cam
     cam.data.type = 'ORTHO'
     sc.view_settings.view_transform = 'Standard'
     for name, s in list(POSES.items()) + [(k, v()) for k, v in extra.items()]:
         apply(s)
-        g.hide_render = name.startswith(("perch", "groom", "climb"))
-        branch.hide_render = not name.startswith(("perch", "groom"))
-        trunk.hide_render = not name.startswith("climb")
-        q3 = (0.8, 0.9, 0.35) if name.startswith("climb") else (-0.8, -0.9, 0.35)
+        g.hide_render = name.startswith(("perch", "groom", "aperch"))
+        branch.hide_render = not name.startswith(("perch", "groom", "aperch"))
+        trunk.hide_render = True
+        q3 = (-0.8, -0.9, 0.35)
         for vname, d, tgt in (("side", (1, 0, 0.05), (0, -0.05, 0.25)), ("q3", q3, (0, -0.1, 0.25))):
             d = Vector(d).normalized(); cam.location = Vector(tgt) + d * 4
             cam.rotation_euler = (Vector(tgt) - cam.location).to_track_quat('-Z', 'Y').to_euler()
-            cam.data.ortho_scale = 1.6 if name.startswith(("perch", "climb", "groom")) else 1.3
+            cam.data.ortho_scale = 1.6 if name.startswith(("perch", "aperch", "groom")) else 1.3
             sc.render.resolution_x, sc.render.resolution_y = 600, 600
             sc.render.filepath = os.path.join(out, f"pose_{name}_{vname}.png"); bpy.ops.render.render(write_still=True)
     sys.exit(0)
@@ -689,6 +729,7 @@ clip("perch.idle", 6.0, perch_idle, loop=True)
 clip("leap", 1.5, leap)
 clip("groom", 6.0, groom, loop=True)
 clip("alarm", 2.4, alarm, loop=True)
+clip("alarm.perch", APERCH_T, alarm_perch, loop=True)
 
 rig.animation_data_create()
 for tr in list(rig.animation_data.nla_tracks):

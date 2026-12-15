@@ -237,6 +237,21 @@ for i in empty:
     dd = [seg_d(co[i:i + 1], names[j])[0] for j in cand]
     Wt[i, cand[int(np.argmin(dd))]] = 1
 Wt /= np.maximum(Wt.sum(1, keepdims=True), 1e-12)
+# groin, armpits and throat: smooth the weights over the surface there, so the inner thigh and the inner upper arm blend
+# from body to limb over a few centimetres instead of folding into a web when the limb swings far
+E = np.array([e.vertices[:] for e in me.edges])
+joints = [np.array(spec.BONES[f"leg.B{s_}.0"][0]) for s_ in "LR"] + [np.array(spec.BONES[f"leg.F{s_}.1"][0]) for s_ in "LR"] \
+    + [np.array(spec.BONES["head"][0])]          # and the throat under the head
+dj = np.min([np.linalg.norm(co - j, axis=1) for j in joints], axis=0)
+zone = (dj < 0.14) & ~jaw_v & ~cap_head_v & np.array([not (vp & {"head", "tail", "ear.L", "ear.R"}) for vp in vpart])
+deg = np.zeros(nv); np.add.at(deg, E[:, 0], 1); np.add.at(deg, E[:, 1], 1)
+for _ in range(14):
+    acc = np.zeros_like(Wt)
+    np.add.at(acc, E[:, 0], Wt[E[:, 1]]); np.add.at(acc, E[:, 1], Wt[E[:, 0]])
+    sm = 0.5 * Wt + 0.5 * acc / np.maximum(deg, 1)[:, None]
+    Wt[zone] = np.where(allowed[zone], sm[zone], 0)
+    Wt[zone] /= np.maximum(Wt[zone].sum(1, keepdims=True), 1e-12)
+print("WEIGHTS smoothed at groin, armpits and throat:", int(zone.sum()), "verts")
 # at most four joints a vertex
 order = np.argsort(-Wt, 1)
 for i in range(nv):
