@@ -394,6 +394,59 @@ do {
            "V1 first = \(v1First), listed wild places in all = \(hasListed), unlisted absent = \(hidden), all = \(allIDs)")
 }
 
+// MARK: (h2) WildPlate cell aspect: canvas gives width / height, the engine's grid wants height / width
+
+do {
+    guard let info = PlateCatalog.named("test") else {
+        expect(false, "cell aspect", "PlateCatalog.named(\"test\") found nothing")
+        exit(1)
+    }
+    func gridAspect(canvasAspect: Double) -> Float? {
+        let plate = info.make(0x5EED_0002)
+        guard var wild = plate as? WildPlateProtocol else { return nil }
+        wild.clockOverride = Clock(hour: 12, day: 172)
+        var canvas = GlyphCanvas(cols: 120, rows: 40, cellAspect: canvasAspect, ramp: GlyphRamp.ascii.characters)
+        wild.draw(time: 1, canvas: &canvas)
+        return wild.scene.grid.cellAspect
+    }
+    let ga = gridAspect(canvasAspect: 0.5) ?? 0
+    let gridOK = abs(ga - 2) < 1e-4
+
+    // A round object 1 world unit across, projected through the scene's own camera: columns / rows = cell aspect.
+    var ratio: Float = 0
+    var camAspect: Float = 0
+    do {
+        let plate = info.make(0x5EED_0002)
+        if var wild = plate as? WildPlateProtocol {
+            wild.clockOverride = Clock(hour: 12, day: 172)
+            var canvas = GlyphCanvas(cols: 120, rows: 40, cellAspect: 0.5, ramp: GlyphRamp.ascii.characters)
+            wild.draw(time: 1, canvas: &canvas)
+            let cam = wild.scene.cam
+            camAspect = cam.aspect
+            let centre = cam.pos + cam.fwd * 5
+            let r: Float = 0.5
+            let l = cam.project(centre - cam.right * r)
+            let rr = cam.project(centre + cam.right * r)
+            let t = cam.project(centre + cam.up * r)
+            let b = cam.project(centre - cam.up * r)
+            let colsSpan = abs(rr.x - l.x)
+            let rowsSpan = abs(b.y - t.y)
+            ratio = rowsSpan > 0 ? colsSpan / rowsSpan : 0
+        }
+    }
+    let roundOK = ratio >= 1.6 && ratio <= 2.4 && abs(camAspect - 2) < 1e-4
+
+    // bad canvas aspects fall back to the engine default of 2
+    let gZero = gridAspect(canvasAspect: 0) ?? 0
+    let gNeg = gridAspect(canvasAspect: -0.5) ?? 0
+    let gNaN = gridAspect(canvasAspect: .nan) ?? 0
+    let gInf = gridAspect(canvasAspect: .infinity) ?? 0
+    let fallbackOK = abs(gZero - 2) < 1e-4 && abs(gNeg - 2) < 1e-4 && abs(gNaN - 2) < 1e-4 && abs(gInf - 2) < 1e-4
+
+    expect(gridOK && roundOK && fallbackOK, "cell aspect",
+           "canvas cellAspect 0.5 -> grid cellAspect \(ga) (want 2), unit sphere projected through camera spans \(String(format: "%.3f", ratio)) columns per row (1.6..2.4), cam aspect \(camAspect); 0 -> \(gZero), -0.5 -> \(gNeg), NaN -> \(gNaN), inf -> \(gInf) (want 2)")
+}
+
 // MARK: (j) diagnostics
 
 do {

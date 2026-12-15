@@ -31,6 +31,8 @@ public struct Place {
 public struct Grid {
     public let cols: Int
     public let rows: Int
+    /// Cell height / cell width (about 1.8 for a text cell; the default is 2). Not width / height:
+    /// `GlyphCanvas.cellAspect` is the other way up, so a host must invert it before making a grid.
     public let cellAspect: Float
     /// Cells along a line for each one at the default character size. What a place measures in cells
     /// takes this many times more of them, to look the same.

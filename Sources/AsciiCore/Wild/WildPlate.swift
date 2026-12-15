@@ -38,7 +38,10 @@ public final class WildPlate<H: Habitat>: WildPlateProtocol {
 
     public func draw(time: Double, canvas: inout GlyphCanvas) {
         let t = time.isFinite ? max(time, 0) : 0
-        let grid = Grid(cols: canvas.cols, rows: canvas.rows, cellAspect: Float(canvas.cellAspect))
+        // Galley's canvas gives cell width / height (about 0.55); the engine's grid wants cell height / width (about
+        // 1.8). Convert once here, falling back to the engine default when the canvas gives no usable value.
+        let raw = canvas.cellAspect.isFinite && canvas.cellAspect > 0 ? Float(1 / canvas.cellAspect) : 2
+        let grid = Grid(cols: canvas.cols, rows: canvas.rows, cellAspect: raw.isFinite && raw > 0 ? raw : 2)
         if lastGrid == nil || grid.cols != scene.cols || grid.rows != scene.rows || grid.cellAspect != scene.grid.cellAspect {
             if hasDrawn {
                 scene.resize(grid)
