@@ -41,14 +41,23 @@ public struct CompiledModel {
     /// a box-downsampled 32x32 copy of the base colour texture, made once at load: a cell samples it for the gentle
     /// variation a palette's `textureMix` blends in, never the full-resolution fur streaks
     public let baseLow: ModelTexture?
+    /// the same 32x32 low copy of each colour variant's own base-colour texture, by variant name, made once at load
+    /// so that turning the species' variant knob swaps the copy live. A variant that keeps the default texture has
+    /// no entry here and uses `baseLow`.
+    public let variantBaseLow: [String: ModelTexture]
 
     public init(asset: ModelAsset, features: [ModelFeature], bodyLength: Float, isPlaceholder: Bool,
-                baseLow: ModelTexture? = nil) {
+                baseLow: ModelTexture? = nil, variantBaseLow: [String: ModelTexture] = [:]) {
         self.asset = asset
         self.features = features
         self.bodyLength = bodyLength
         self.isPlaceholder = isPlaceholder
         self.baseLow = baseLow ?? asset.baseColor.flatMap { ModelCreature.downsampled($0, size: 32) }
+        var lows = variantBaseLow
+        for v in asset.colourVariants where lows[v.name] == nil {
+            if let bc = v.baseColor, let low = ModelCreature.downsampled(bc, size: 32) { lows[v.name] = low }
+        }
+        self.variantBaseLow = lows
     }
 }
 
@@ -72,6 +81,21 @@ open class ModelCreature: Creature {
     /// The asset file key: the file name without its extension, `<key>.glb`, and the `<key>_mask.png` beside it.
     /// Defaults to the species key; a species that imports an asset exported under another name overrides this.
     open class var assetKey: String { modelKey }
+
+    /// The colour variant names of this species' asset, in knob order: the default variant first, then the rest by
+    /// name. Empty when the asset declares no colour variants (`galley.variant` / `galley.variants` in MATERIALS).
+    open class func colourVariants() -> [String] {
+        compiledModel(assetKey).asset.colourVariants.map(\.name)
+    }
+
+    /// A choice knob over this species' colour variants, for a species to put in its `Species.knobs`:
+    /// `colourKnob(key: "plumage", title: "Plumage", about: "...")` gives a knob whose words are this species'
+    /// `colourVariants()`, the default first. Call it on the species class (or `Self`) inside its own declarations,
+    /// so the names come from that species' asset. Turning it calls `set(_:to:)`, which switches the base colour
+    /// and the thread colour live.
+    open class func colourKnob(key: String, title: String, about: String) -> Species.Knob {
+        Species.Knob(key: key, title: title, about: about, kind: .choice(colourVariants()))
+    }
 
     // MARK: loading
 
@@ -290,7 +314,7 @@ open class ModelCreature: Creature {
     private static func locate(uv: SIMD2<Float>, in meshes: [ModelMesh]) -> FeatureHit? {
         var best: FeatureHit?
         var bestScore: Float = -Float.greatestFiniteMagnitude
-        for (mi, mesh) in meshes.enumerated() where !mesh.isLines {
+        for (mi, mesh) in meshes.enumerated() where !mesh.isLines && !mesh.name.hasPrefix("prop.") {
             let n = mesh.positions.count
             guard n > 0, mesh.uvs.count == n, mesh.indices.count >= 3 else { continue }
             var loU = Float.greatestFiniteMagnitude, hiU = -Float.greatestFiniteMagnitude
@@ -324,7 +348,7 @@ open class ModelCreature: Creature {
         if let b = best { return b }
         var near: FeatureHit?
         var nearD: Float = 0.02 * 0.02
-        for (mi, mesh) in meshes.enumerated() where !mesh.isLines {
+        for (mi, mesh) in meshes.enumerated() where !mesh.isLines && !mesh.name.hasPrefix("prop.") {
             let n = mesh.positions.count
             for (i, q) in mesh.uvs.enumerated() where i < n {
                 guard q.x.isFinite, q.y.isFinite else { continue }
@@ -394,6 +418,38 @@ open class ModelCreature: Creature {
     public var activity: Activity = .idle
     /// the speed knob, 1 as usual
     public var speedKnob: Float = 1
+
+    /// The colour variant chosen now: one of `colourVariants()`, or "" when the asset has no variants. Set by the
+    /// species' choice knob through `set(_:to:)`.
+    public private(set) var colourVariant: String = ""
+
+    /// Radians the model is pitched about its side axis (+X) around the model origin, before yaw: positive lifts the
+    /// model's front (+Z) towards up (+Y), so +π/2 stands the animal upright onto a trunk for `climb` (and maps the
+    /// model's +Z to world +Y before yaw). A species sets it per creature or overrides it; not a number is 0.
+    open var bodyPitch: Float = 0
+
+    /// How fast the current clip moves the body over the ground, world metres a second: the clip's own `speed`
+    /// (metres a second in the model's scale) times `modelScale`, 0 when it has none. A one-shot clip with a `speed`
+    /// (a leap) reports it here while it plays, so behaviour can move the body during it; a clip without one, or a
+    /// speed that is not a positive number, reports 0.
+    public var clipSpeed: Float {
+        let sp = compiled.asset.clips[currentClip]?.speed ?? 0
+        guard sp.isFinite, sp > 0 else { return 0 }
+        let v = sp * modelScale
+        return v.isFinite && v > 0 ? v : 0
+    }
+
+    /// the base-colour texture of the current colour variant (nil when the asset has none)
+    private var currentBase: ModelTexture? = nil
+    /// its 32x32 low copy, the one a cell samples
+    private var currentBaseLow: ModelTexture? = nil
+    /// the thread colour palette of the current variant: its material indices, and the colours they resolve to
+    private var threadIndex: [Int: Int] = [:]
+    private var threadPalette: [V3] = []
+    /// prop meshes by mesh index (`prop.<name>` gives `<name>`) and the prop names shown now; props start hidden
+    private var propKeyByMesh: [Int: String] = [:]
+    private var propNames: Set<String> = []
+    private var shownProps: Set<String> = []
 
     private var fadeTime: Float = 0
     private let id: Int
@@ -475,12 +531,117 @@ open class ModelCreature: Creature {
         previousClip = ""
         fade = 1
         clipTime = 0
+        setupVariantAndProps()
+    }
+
+    /// A model creature drawn from `model` with no scene around it, for tools and checks: it stands at the origin
+    /// facing +Z at its species' usual size, plays its `idle` clip from the start and has dice of its own seed.
+    public init(compiled model: CompiledModel) {
+        compiled = model
+        let usual = Self.species.size
+        let s = usual.isFinite && usual > 0 ? usual : 1
+        size = s
+        id = 0
+        dice = RNG(0)
+        pos = V3(0, 0.22 * s, 0)
+        faceDir = V3(0, 0, 1)
+        currentClip = resolveClip("idle")
+        setupVariantAndProps()
+    }
+
+    /// Finds the asset's prop meshes and applies the asset's default colour variant. Called once by each init.
+    private func setupVariantAndProps() {
+        propKeyByMesh.removeAll(keepingCapacity: true)
+        propNames.removeAll(keepingCapacity: true)
+        shownProps.removeAll(keepingCapacity: true)
+        for (mi, mesh) in compiled.asset.meshes.enumerated() where mesh.name.hasPrefix("prop.") {
+            let key = String(mesh.name.dropFirst(5))
+            if key.isEmpty { continue }
+            propKeyByMesh[mi] = key
+            propNames.insert(key)
+        }
+        applyVariant(defaultVariantName)
+    }
+
+    /// The variant the asset starts in: `galley.variant` when the asset names one it has, else its first variant.
+    private var defaultVariantName: String? {
+        let a = compiled.asset
+        if let d = a.defaultColourVariant, a.colourVariants.contains(where: { $0.name == d }) { return d }
+        return a.colourVariants.first?.name
+    }
+
+    /// Selects a colour variant for this creature: its base-colour texture, its 32x32 low copy and its thread
+    /// colours, all live. nil (or a name the asset does not have) restores the asset's default colours.
+    private func applyVariant(_ name: String?) {
+        let a = compiled.asset
+        if let n = name, let v = a.colourVariants.first(where: { $0.name == n }) {
+            colourVariant = v.name
+            if let bc = v.baseColor {
+                currentBase = bc
+                currentBaseLow = compiled.variantBaseLow[v.name] ?? ModelCreature.downsampled(bc, size: 32)
+            } else {
+                currentBase = a.baseColor
+                currentBaseLow = compiled.baseLow
+            }
+            var merged = a.threadColors
+            for (m, c) in v.threadColors { merged[m] = c }
+            setThreadColours(merged)
+        } else {
+            colourVariant = ""
+            currentBase = a.baseColor
+            currentBaseLow = compiled.baseLow
+            setThreadColours(a.threadColors)
+        }
+    }
+
+    /// Builds the current variant's thread palette from material index to flat colour, in sorted material order so a
+    /// cell's negative parameter code selects the same colour every time.
+    private func setThreadColours(_ colours: [Int: V3]) {
+        let keys = colours.keys.sorted()
+        var palette: [V3] = []
+        palette.reserveCapacity(keys.count)
+        var index: [Int: Int] = [:]
+        for (i, m) in keys.enumerated() {
+            if let c = colours[m], c.x.isFinite, c.y.isFinite, c.z.isFinite {
+                index[m] = palette.count
+                palette.append(c)
+            }
+        }
+        threadIndex = index
+        threadPalette = palette
     }
 
     open func set(_ knob: String, to value: Float) {
         if knob == "speed" {
             speedKnob = value.isFinite ? clampf(value, 0.05, 3) : 1
         }
+    }
+
+    /// A choice knob: when `word` is one of the asset's colour variants (`colourVariants()`), the animal switches
+    /// to it live (base colour, low copy and thread colour); any other word is ignored.
+    open func set(_ knob: String, to word: String) {
+        guard compiled.asset.colourVariants.contains(where: { $0.name == word }) else { return }
+        if word != colourVariant { applyVariant(word) }
+    }
+
+    /// Shows or hides the prop `name` among the asset's `prop.<name>` meshes (`prop.cone` is shown by `"cone"` or
+    /// `"prop.cone"`). Props start hidden. A name the asset has no prop for is ignored.
+    public func showProp(_ name: String, _ on: Bool) {
+        var key = name
+        if key.hasPrefix("prop.") { key = String(key.dropFirst(5)) }
+        guard !key.isEmpty, propNames.contains(key) else { return }
+        if on {
+            shownProps.insert(key)
+        } else {
+            shownProps.remove(key)
+        }
+    }
+
+    /// Whether the prop `name` is shown now.
+    public func isPropShown(_ name: String) -> Bool {
+        var key = name
+        if key.hasPrefix("prop.") { key = String(key.dropFirst(5)) }
+        return !key.isEmpty && shownProps.contains(key)
     }
 
     open func wake(world: World) {
@@ -894,7 +1055,10 @@ open class ModelCreature: Creature {
         let cam = pen.cam
         let f = norm(V3(faceDir.x, 0, faceDir.z), V3(0, 0, 1))
         let yaw = atan2(f.x, f.z)
+        // the body's pitch about its side axis (+X, positive lifting +Z to +Y), around the model origin before yaw
+        let pitch = bodyPitch.isFinite ? bodyPitch : 0
         let rot = simd_quatf(angle: yaw, axis: V3(0, 1, 0))
+            * simd_quatf(angle: -pitch, axis: V3(1, 0, 0))
         let rad = radius.isFinite ? radius : 0
         let origin = V3(pos.x.isFinite ? pos.x : 0, (pos.y.isFinite ? pos.y : rad) - rad, pos.z.isFinite ? pos.z : 0)
         let (allPos, allNrm) = skinnedGeometry()
@@ -913,11 +1077,17 @@ open class ModelCreature: Creature {
         for (mi, mesh) in asset.meshes.enumerated() {
             let n = mesh.positions.count
             guard n > 0, mi < allPos.count, mi < allNrm.count else { continue }
+            // a prop mesh (`prop.<name>`) is hidden until `showProp` shows it
+            if let prop = propKeyByMesh[mi], !shownProps.contains(prop) { continue }
             let sp = allPos[mi]
             let sn = allNrm[mi]
             guard sp.count >= n, sn.count >= n else { continue }
             let part = max(mesh.part, 0)
             if mesh.isLines {
+                // a thread material with a flat colour (baseColorFactor or a colour variant) carries its palette
+                // index in par.z as a negative code, so `cell` resolves the colour from the live variant
+                let threadCode: Float
+                if let ti = threadIndex[mesh.material] { threadCode = -Float(ti + 1) } else { threadCode = 0 }
                 var k = 0
                 while k + 1 < mesh.indices.count {
                     let ia = Int(mesh.indices[k]), ib = Int(mesh.indices[k + 1])
@@ -931,7 +1101,7 @@ open class ModelCreature: Creature {
                     let ub = ib < mesh.uvs.count ? mesh.uvs[ib] : SIMD2<Float>(0, 0)
                     let u = (ua.x.isFinite ? ua.x : 0) * 0.5 + (ub.x.isFinite ? ub.x : 0) * 0.5
                     let v = (ua.y.isFinite ? ua.y : 0) * 0.5 + (ub.y.isFinite ? ub.y : 0) * 0.5
-                    pen.thread(a.s, b.s, lumA: a.lum, lumB: b.lum, par: V3(u, v, 0), part: part)
+                    pen.thread(a.s, b.s, lumA: a.lum, lumB: b.lum, par: V3(u, v, threadCode), part: part)
                 }
             } else {
                 vtx.removeAll(keepingCapacity: true)
@@ -1029,11 +1199,12 @@ open class ModelCreature: Creature {
         return V3(r.isFinite ? clamp01(r) : 0, g.isFinite ? clamp01(g) : 0, b.isFinite ? clamp01(b) : 0)
     }
 
-    /// The texture colour a cell's palette tints with: the 32x32 box-downsampled copy made at load, so fur streaks
-    /// never muddy a cell and a cell samples a tiny texture. Falls back to the full texture, then the default colour.
+    /// The texture colour a cell's palette tints with: the 32x32 box-downsampled copy made at load (of the current
+    /// colour variant), so fur streaks never muddy a cell and a cell samples a tiny texture. Falls back to the full
+    /// texture, then the default colour.
     private func baseColor(at uv: SIMD2<Float>) -> V3 {
-        guard let tex = compiled.baseLow ?? compiled.asset.baseColor, tex.width > 0, tex.height > 0,
-              tex.pixels.count >= 4 else {
+        guard let tex = currentBaseLow ?? currentBase ?? compiled.baseLow ?? compiled.asset.baseColor,
+              tex.width > 0, tex.height > 0, tex.pixels.count >= 4 else {
             return ModelCreature.defaultBase
         }
         return ModelCreature.sampleRGB(tex, uv)
@@ -1108,6 +1279,19 @@ open class ModelCreature: Creature {
             default: blue = (L.mouthRange.lowerBound + L.mouthRange.upperBound) * 0.5
             }
             return dotLook.cell(lum: l, base: base, mask: V3(0, 0, blue), rim: nil)
+        }
+
+        // a flat-colour thread: par.z is a negative code (-1, -2, ...) into the current variant's thread palette
+        if fz.isFinite && fz <= -0.5 {
+            let idx = Int((-fz - 1).rounded())
+            if idx >= 0, idx < threadPalette.count {
+                let szT = size.isFinite && size > 0 ? size : max(Self.species.size, 0.01)
+                let shareT = L.partGap.isFinite ? max(L.partGap, 0) : 0
+                let rimT = modelRim(patch, lum: l, gap: shareT * szT, below: L.rimBelow)
+                var cellLookT = L
+                cellLookT.dotsFromMask = false
+                return cellLookT.cell(lum: l, base: threadPalette[idx], mask: .zero, rim: rimT)
+            }
         }
 
         // everything else: blue is ignored here (feature dots come from draw), red and green from the mask

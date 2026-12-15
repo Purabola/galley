@@ -161,26 +161,54 @@ public struct ModelClip {
     }
 }
 
+/// One colour variant of an imported animal, from the materials' extras: its base-colour texture override (nil to
+/// keep the asset's default texture) and the flat colour of each thread material in this variant. Thread colours
+/// are sRGB-encoded 0...1, the same space as the base-colour texture, converted from the glTF linear values.
+public struct ModelColourVariant {
+    /// the variant's name, the word of the species' choice knob (for example `white` or `rufous`)
+    public var name: String
+    /// this variant's base-colour texture; nil keeps `ModelAsset.baseColor`
+    public var baseColor: ModelTexture?
+    /// flat colour per glTF material index of a thread material: sRGB-encoded 0...1
+    public var threadColors: [Int: V3]
+
+    public init(name: String, baseColor: ModelTexture? = nil, threadColors: [Int: V3] = [:]) {
+        self.name = name
+        self.baseColor = baseColor
+        self.threadColors = threadColors
+    }
+}
+
 /// One imported animal: its parts, meshes, armature, clips and textures.
 public struct ModelAsset {
     /// the animal's key, the file's name without its extension (for example `tiger`)
     public var key: String
-    /// part names in part-number order, from root extras `galley.parts`, else the mesh names in order
+    /// part names in part-number order, from root extras `galley.parts`, else the mesh names in order. Prop meshes
+    /// (`prop.<name>`) are not parts: they get their own part numbers after these, in the order they appear.
     public var parts: [String]
     public var meshes: [ModelMesh]
     public var skeleton: ModelSkeleton?
     /// clips by name (`idle`, `walk`, `turn.L`, ...)
     public var clips: [String: ModelClip]
-    /// the real colours, sRGB
+    /// the real colours, sRGB: the default colour variant's base-colour texture when the asset has variants
     public var baseColor: ModelTexture?
     /// red: dark markings, green: pale areas, blue: features
     public var mask: ModelTexture?
     /// the axis-aligned box of the rest pose, in metres
     public var bounds: (min: V3, max: V3)
+    /// Flat colour of each thread material (by glTF material index), sRGB-encoded 0...1, from its explicit
+    /// `baseColorFactor`. Used where a colour variant does not override it.
+    public var threadColors: [Int: V3]
+    /// the colour variants from the materials' extras, in knob order: the default variant first, then the rest by
+    /// name. Empty when the asset has no variants.
+    public var colourVariants: [ModelColourVariant]
+    /// the default variant's name from `galley.variant`, nil when the asset has no variants
+    public var defaultColourVariant: String?
 
     public init(key: String, parts: [String] = [], meshes: [ModelMesh] = [], skeleton: ModelSkeleton? = nil,
                 clips: [String: ModelClip] = [:], baseColor: ModelTexture? = nil, mask: ModelTexture? = nil,
-                bounds: (min: V3, max: V3) = (.zero, .zero)) {
+                bounds: (min: V3, max: V3) = (.zero, .zero), threadColors: [Int: V3] = [:],
+                colourVariants: [ModelColourVariant] = [], defaultColourVariant: String? = nil) {
         self.key = key
         self.parts = parts
         self.meshes = meshes
@@ -189,11 +217,19 @@ public struct ModelAsset {
         self.baseColor = baseColor
         self.mask = mask
         self.bounds = bounds
+        self.threadColors = threadColors
+        self.colourVariants = colourVariants
+        self.defaultColourVariant = defaultColourVariant
     }
 
     /// The part number of a part by name, or nil when the animal has no such part.
     public func part(_ name: String) -> Int? {
         parts.firstIndex(of: name)
+    }
+
+    /// The colour variant named `name`, or nil when the asset has none of that name.
+    public func colourVariant(_ name: String) -> ModelColourVariant? {
+        colourVariants.first { $0.name == name }
     }
 }
 
