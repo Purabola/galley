@@ -14,6 +14,8 @@ public struct LiveSettings: Codable, Equatable {
     /// Wallpaper frame rate. The agent drops to a lower rate on battery or in
     /// Low Power Mode; the screen saver ignores this.
     public var wallpaperFPS: Double
+    /// V2 per-scene options, by scene id (for example "jungle").
+    public var wild: [String: SceneOptions]
 
     public init(
         sceneID: String = "reef",
@@ -22,7 +24,8 @@ public struct LiveSettings: Codable, Equatable {
         glow: Double = 1.0,
         speed: Double = 1.0,
         showCaption: Bool = false,
-        wallpaperFPS: Double = 20
+        wallpaperFPS: Double = 20,
+        wild: [String: SceneOptions] = [:]
     ) {
         self.sceneID = sceneID
         self.rampName = rampName
@@ -31,10 +34,11 @@ public struct LiveSettings: Codable, Equatable {
         self.speed = speed
         self.showCaption = showCaption
         self.wallpaperFPS = wallpaperFPS
+        self.wild = wild
     }
 
     private enum CodingKeys: String, CodingKey {
-        case sceneID, rampName, cellPoints, glow, speed, showCaption, wallpaperFPS
+        case sceneID, rampName, cellPoints, glow, speed, showCaption, wallpaperFPS, wild
     }
 
     /// Decodes leniently so a settings.json written before a key existed still
@@ -49,6 +53,7 @@ public struct LiveSettings: Codable, Equatable {
         speed = try c.decodeIfPresent(Double.self, forKey: .speed) ?? defaults.speed
         showCaption = try c.decodeIfPresent(Bool.self, forKey: .showCaption) ?? defaults.showCaption
         wallpaperFPS = try c.decodeIfPresent(Double.self, forKey: .wallpaperFPS) ?? defaults.wallpaperFPS
+        wild = (try? c.decodeIfPresent([String: SceneOptions].self, forKey: .wild)) ?? defaults.wild
     }
 
     /// Glyph cell heights the app offers. Smaller cells mean a denser grid

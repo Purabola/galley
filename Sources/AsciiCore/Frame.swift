@@ -68,7 +68,18 @@ public protocol Plate {
     init(seed: UInt64)
     var background: Backdrop { get }
     var glowStrength: Float { get }
+    /// The glyph ramp this plate draws its characters from. V2 scenes use `.ascii`.
+    var glyphRamp: GlyphRamp { get }
+    /// Applies per-scene options changed while the scene runs.
+    func apply(options: SceneOptions)
     func draw(time: Double, canvas: inout GlyphCanvas)
+}
+
+public extension Plate {
+    /// V1 plates draw from the engraving ramp.
+    var glyphRamp: GlyphRamp { .engraving }
+    /// V1 plates have no options to apply.
+    func apply(options: SceneOptions) {}
 }
 
 public struct PlateInfo: Identifiable {
