@@ -553,9 +553,32 @@ open class ModelCreature: Creature {
         }
     }
 
-    /// How long the cross-fade into a clip lasts.
+    /// How long the cross-fade into `clip` lasts: when the clip playing now is a one-shot that has reached its end,
+    /// that clip's `fadeOut`; in every other switch the new clip's `fadeIn`.
     open func transitionFade(to clip: String) -> Float {
-        clip == "sit" || clip == "stand" ? 0.35 : 0.2
+        ModelCreature.crossFade(to: resolveClip(clip), from: currentClip, at: clipTime, clips: compiled.asset.clips)
+    }
+
+    /// The seconds of cross-fade of a switch into `clip` from the clip `current` playing at `time`, from `clips`:
+    /// a one-shot clip that has reached its end fades out over its own `fadeOut`, any other switch fades in over the
+    /// new clip's `fadeIn`. A fade that is not a finite number of seconds falls back to `ModelClip.defaultFade`, and
+    /// a negative one to zero; a clip the asset does not have gives `ModelClip.defaultFade`.
+    public static func crossFade(to clip: String, from current: String, at time: Float,
+                                 clips: [String: ModelClip]) -> Float {
+        let t = time.isFinite ? time : 0
+        if let cur = clips[current], !cur.loop, cur.duration.isFinite, cur.duration >= 0,
+           t >= cur.duration - 0.05 {
+            return fadeSeconds(cur.fadeOut)
+        }
+        guard let target = clips[clip] else { return ModelClip.defaultFade }
+        return fadeSeconds(target.fadeIn)
+    }
+
+    /// A clip's fade in seconds, with a bad value replaced: not a number or infinite gives the default fade, a
+    /// negative one gives zero (no fade).
+    private static func fadeSeconds(_ v: Float) -> Float {
+        guard v.isFinite else { return ModelClip.defaultFade }
+        return max(v, 0)
     }
 
     /// How fast a clip plays: `playback`, and for `walk` the speed the animal is really going over the ground over
