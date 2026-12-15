@@ -35,6 +35,10 @@ let probeKey = probeType.species.key
 
 func probeOptions(on: Bool = true, count: Int? = nil, size: Float? = nil, spread: Float? = nil) -> SceneOptions {
     var o = SceneOptions()
+    // probes only: every other species is off, even one whose home is this place (the test dog)
+    for type in Creatures.all where type.species.key != probeKey {
+        o.species[type.species.key] = SpeciesOptions(on: false)
+    }
     o.species[probeKey] = SpeciesOptions(on: on, count: count, size: size, spread: spread)
     return o
 }
@@ -1278,6 +1282,10 @@ do {
 // MARK: (p) glTF import
 
 runImportChecks()
+
+// MARK: (q) imported model creatures
+
+runModelChecks()
 
 if failures > 0 {
     print("\(failures) check(s) failed")

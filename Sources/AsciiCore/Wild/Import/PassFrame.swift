@@ -469,6 +469,58 @@ public struct PassFrame {
         passCam.cy = 0
         passCam.hazeFrom = 1e9
 
+        // Feature dots: one mark per connected blue region of a part, at the cell nearest the region's centre; every
+        // other cell of the region renders as normal fill. `look` says which blue values are eyes, noses and mouths.
+        var featureClass = [UInt8](repeating: 0, count: n)
+        for i in 0..<n where cellOid[i] != 0 && buf.mat[i] == Mat.creature {
+            let b = cellMask[i].z
+            guard b.isFinite else { continue }
+            if b >= look.eyeMin { featureClass[i] = 1 }
+            else if look.noseRange.contains(b) { featureClass[i] = 2 }
+            else if look.mouthRange.contains(b) { featureClass[i] = 3 }
+        }
+        var dotAt = [Bool](repeating: false, count: n)
+        var seen = [Bool](repeating: false, count: n)
+        var stack: [Int] = []
+        var region: [Int] = []
+        for start in 0..<n {
+            let cls = featureClass[start]
+            guard cls != 0, !seen[start] else { continue }
+            let oid = buf.oid[start]
+            region.removeAll(keepingCapacity: true)
+            stack.removeAll(keepingCapacity: true)
+            stack.append(start)
+            seen[start] = true
+            while let i = stack.popLast() {
+                region.append(i)
+                let c = i % cols, r = i / cols
+                for (dc, dr) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                    let cc = c + dc, rr = r + dr
+                    guard cc >= 0, rr >= 0, cc < cols, rr < rows else { continue }
+                    let j = rr * cols + cc
+                    guard !seen[j], featureClass[j] == cls, buf.oid[j] == oid, buf.mat[j] == Mat.creature else { continue }
+                    seen[j] = true
+                    stack.append(j)
+                }
+            }
+            guard !region.isEmpty else { continue }
+            var sx = 0.0, sy = 0.0
+            for i in region { sx += Double(i % cols) + 0.5; sy += Double(i / cols) + 0.5 }
+            let mx = sx / Double(region.count), my = sy / Double(region.count)
+            var best = region[0]
+            var bestD = Double.greatestFiniteMagnitude
+            for i in region {
+                let dx = Double(i % cols) + 0.5 - mx, dy = Double(i / cols) + 0.5 - my
+                let d = dx * dx + dy * dy
+                if d < bestD { bestD = d; best = i }
+            }
+            dotAt[best] = true
+        }
+        var plainLook = look
+        plainLook.dotsFromMask = false
+        var dotLook = look
+        dotLook.dotsFromMask = true
+
         // resolve glyphs and colours with the shared model look
         let ids = Pen.Ids(0..<Int(UInt16.max))
         for r in 0..<rows {
@@ -492,7 +544,8 @@ public struct PassFrame {
                 }
                 let patch = Patch(buf, c, r, ids: ids)
                 let rim = Shade.rim(patch, lum: cellLight, below: look.rimBelow)
-                let (g, col) = look.cell(lum: cellLight, base: cellAlbedo[i], mask: m, rim: rim, stroke: stroke)
+                let cellLook = dotAt[i] ? dotLook : plainLook
+                let (g, col) = cellLook.cell(lum: cellLight, base: cellAlbedo[i], mask: m, rim: rim, stroke: stroke)
                 buf.glyph[i] = g
                 buf.color[i] = V3(PassFrame.clamp01Safe(col.x), PassFrame.clamp01Safe(col.y),
                                   PassFrame.clamp01Safe(col.z))
