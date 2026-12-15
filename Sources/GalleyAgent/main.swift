@@ -75,7 +75,9 @@ final class AgentDelegate: NSObject, NSApplicationDelegate {
             window.setFrame(screen.frame, display: true)
 
             let info = PlateCatalog.named(settings.sceneID) ?? PlateCatalog.fallback
-            let view = AsciiSceneView(frame: screen.frame, plate: info.make(0x5EED_0001), settings: settings)
+            let plate = info.make(0x5EED_0001)
+            plate.apply(options: settings.wild[info.id] ?? SceneOptions())
+            let view = AsciiSceneView(frame: screen.frame, plate: plate, settings: settings)
             view.autoresizingMask = [.width, .height]
             view.preferredFramesPerSecond = fps
 
@@ -260,15 +262,17 @@ final class AgentDelegate: NSObject, NSApplicationDelegate {
         let scale = screen.backingScaleFactor
         let pixelW = Int(screen.frame.width * scale)
         let pixelH = Int(screen.frame.height * scale)
-        let ramp = GlyphRamp.named(settings.rampName) ?? .engraving
+        let info = PlateCatalog.named(settings.sceneID) ?? PlateCatalog.fallback
+        let plate = info.make(0x5EED_0001)
+        plate.apply(options: settings.wild[info.id] ?? SceneOptions())
+        let ramp = plate.glyphRamp
         let renderer = StillRenderer(
             atlas: GlyphAtlas(ramp: ramp, pointSize: settings.cellPoints, scale: scale),
             ramp: ramp
         )
-        let info = PlateCatalog.named(settings.sceneID) ?? PlateCatalog.fallback
         let url = SettingsStore.directory.appendingPathComponent("wallpaper.png")
         try? FileManager.default.createDirectory(at: SettingsStore.directory, withIntermediateDirectories: true)
-        try? renderer.writePNG(plate: info.make(0x5EED_0001), width: pixelW, height: pixelH, time: 42, to: url)
+        try? renderer.writePNG(plate: plate, width: pixelW, height: pixelH, time: 42, to: url)
         for s in NSScreen.screens {
             try? NSWorkspace.shared.setDesktopImageURL(url, for: s, options: [:])
         }

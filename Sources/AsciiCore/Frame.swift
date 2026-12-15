@@ -13,6 +13,8 @@ public struct Backdrop {
     public var top: Ink
     public var bottom: Ink
     public var light: Ink
+    /// Kept for source compatibility, unused: the glow halo takes each cell's
+    /// own ink colour, the same as the GPU path.
     public var glowInk: Ink
     public var lightCenter: SIMD2<Float>
     public var lightRadius: Float
@@ -170,7 +172,6 @@ public struct StillRenderer {
         var out = [UInt8](repeating: 0, count: width * height * 4)
         let cw = atlas.cellW
         let ch = atlas.cellH
-        let glowInk = plate.background.glowInk
         let glowStrength = plate.glowStrength
         let worldAspect = Double(gw) / Double(gh) * Double(cw) / Double(ch)
 
@@ -179,24 +180,29 @@ public struct StillRenderer {
             let cellY = row / ch
             let localY = row - cellY * ch
             let insideY = row >= 0 && cellY < gh
+            // pixel centre, as the GPU fragment shader sees it
+            let fy = Double(py) + 0.5
             for px in 0..<width {
                 let col = px - lay.offsetX
                 let cellX = col / cw
                 let localX = col - cellX * cw
                 let inside = insideY && col >= 0 && cellX < gw
 
-                let u = Double(px) / Double(width)
-                let v = Double(py) / Double(height)
+                let fx = Double(px) + 0.5
+                let u = fx / Double(width)
+                let v = fy / Double(height)
                 var color = plate.background.color(u: u, v: v)
 
-                // bilinear glow sample in cell space
-                let gx = u * Double(gw) - 0.5
-                let gy = v * Double(gh) - 0.5
+                // Bilinear glow sample in cell space, pixel-aligned with the
+                // GPU sampler: cell coords are (pixel - offset) / cell size.
+                let gx = (fx - Double(lay.offsetX)) / Double(cw) - 0.5
+                let gy = (fy - Double(lay.offsetY)) / Double(ch) - 0.5
                 let gi = bilinear(glowR, glowG, glowB, gw, gh, gx, gy)
+                let glowK = 0.25 * glowStrength
                 color = Ink(
-                    r: color.r + glowInk.r * gi.0 * glowStrength,
-                    g: color.g + glowInk.g * gi.1 * glowStrength,
-                    b: color.b + glowInk.b * gi.2 * glowStrength
+                    r: color.r + gi.0 * glowK,
+                    g: color.g + gi.1 * glowK,
+                    b: color.b + gi.2 * glowK
                 )
 
                 if inside {
@@ -205,7 +211,15 @@ public struct StillRenderer {
                         let a = atlas.maskValue(glyphIndex: Int(cell.glyph), x: localX, y: localY)
                         if a > 0 {
                             let t = Float(a) / 255.0
-                            color = color.mix(cell.ink, t)
+                            // The GPU packs each cell's ink into RGBA8, so its
+                            // channels are clamped to 0...1 before blending.
+                            let ink = cell.ink
+                            let clamped = Ink(
+                                r: max(0, min(1, ink.r)),
+                                g: max(0, min(1, ink.g)),
+                                b: max(0, min(1, ink.b))
+                            )
+                            color = color.mix(clamped, t)
                         }
                     }
                 }

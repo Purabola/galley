@@ -80,6 +80,7 @@ enum Actions {
         let settings = LiveSettings.load()
         guard let info = PlateCatalog.named(settings.sceneID) else { return }
         let plate = info.make(0x5EED_0001)
+        plate.apply(options: settings.wild[info.id] ?? SceneOptions())
 
         let screen = NSScreen.main ?? NSScreen.screens.first
         let scale = screen?.backingScaleFactor ?? 2
@@ -87,7 +88,7 @@ enum Actions {
         let pixelW = Int(size.width * scale)
         let pixelH = Int(size.height * scale)
 
-        let ramp = GlyphRamp.named(settings.rampName) ?? .engraving
+        let ramp = plate.glyphRamp
         let atlas = GlyphAtlas(ramp: ramp, pointSize: settings.cellPoints, scale: scale)
         let renderer = StillRenderer(atlas: atlas, ramp: ramp)
 
