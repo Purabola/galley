@@ -538,6 +538,55 @@ func runModelChecks() {
                "init idle clip, no previous, fade 1, scale \(String(format: "%.3f", dog.modelScale)) walkSpeed \(String(format: "%.2f", dog.walkSpeed)) = \(initOK); 600 steps (10 s): state finite, in room, clip in asset = \(stateOK), moved \(String(format: "%.2f", moved)) m in 5 s (must be over 0.05); play sit over 0.5 s: fade 0 -> 1 monotonic \(monotonic), biggest step \(String(format: "%.3f", maxJump)) (under 0.05), previous cleared and clip time \(String(format: "%.3f", dog.clipTime)) = \(fadeOK); drawn pose finite = \(poseOK)")
     }
 
+    // MARK: clip fades: a clip's own fadeIn into it, and a one-shot's fadeOut when it ends
+
+    do {
+        // synthetic clips: a loop, a one-shot with a long fadeIn (0.5) and a long fadeOut (0.8), and a second one-shot
+        let idleClip = ModelClip(name: "idle", duration: 1.5, loop: true, fadeIn: 0.125, fadeOut: 0.125)
+        let wave = ModelClip(name: "wave", duration: 0.6, loop: false, fadeIn: 0.5, fadeOut: 0.8)
+        let rest = ModelClip(name: "rest", duration: 2.0, loop: false, fadeIn: 0.2, fadeOut: 0.3)
+        let clips = ["idle": idleClip, "wave": wave, "rest": rest]
+        let intoWave = ModelCreature.crossFade(to: "wave", from: "idle", at: 0.4, clips: clips)
+        let outEnded = ModelCreature.crossFade(to: "idle", from: "wave", at: 0.6, clips: clips)
+        let outNearEnd = ModelCreature.crossFade(to: "idle", from: "wave", at: 0.56, clips: clips)
+        let outMid = ModelCreature.crossFade(to: "idle", from: "wave", at: 0.2, clips: clips)
+        let intoRest = ModelCreature.crossFade(to: "rest", from: "idle", at: 0, clips: clips)
+        let outRest = ModelCreature.crossFade(to: "idle", from: "rest", at: 2.0, clips: clips)
+        let loopOut = ModelCreature.crossFade(to: "idle", from: "idle", at: 10.0, clips: clips)
+        let missing = ModelCreature.crossFade(to: "nope", from: "idle", at: 0, clips: clips)
+        let badClips = ["bad": ModelClip(name: "bad", duration: 1, loop: true, fadeIn: .nan, fadeOut: .infinity),
+                        "neg": ModelClip(name: "neg", duration: 1, loop: true, fadeIn: -2, fadeOut: -3),
+                        "zero": ModelClip(name: "zero", duration: 1, loop: true, fadeIn: 0, fadeOut: 0)]
+        let nanFallback = ModelCreature.crossFade(to: "bad", from: "idle", at: 0, clips: badClips)
+        let negClamp = ModelCreature.crossFade(to: "neg", from: "idle", at: 0, clips: badClips)
+        let zeroFade = ModelCreature.crossFade(to: "zero", from: "idle", at: 0, clips: badClips)
+        let synthOK = abs(intoWave - 0.5) < 1e-6 && abs(outEnded - 0.8) < 1e-6 && abs(outNearEnd - 0.8) < 1e-6
+            && abs(outMid - 0.125) < 1e-6 && abs(intoRest - 0.2) < 1e-6 && abs(outRest - 0.3) < 1e-6
+            && abs(loopOut - 0.125) < 1e-6 && abs(missing - ModelClip.defaultFade) < 1e-6
+            && abs(nanFallback - ModelClip.defaultFade) < 1e-6 && negClamp == 0 && zeroFade == 0
+        // the real testdog on the test place reads its clips' fades instead of the old fixed 0.2 / 0.35
+        let scene = WildScene(place: testPlace, grid: smallGrid, seed: 77, options: dogOnlyOptions(count: 1, spread: 0))
+        guard let dog = scene.troupe("testdog")?.animals.first as? ModelCreature else {
+            expect(false, "model clip fades", "no testdog in the scene")
+            return
+        }
+        let sitClip = dog.asset.clips["sit"], walkClip = dog.asset.clips["walk"], idleOne = dog.asset.clips["idle"]
+        let sitFadeIn = sitClip?.fadeIn ?? -1, sitFadeOut = sitClip?.fadeOut ?? -1
+        let walkFadeIn = walkClip?.fadeIn ?? -1, idleFadeIn = idleOne?.fadeIn ?? -1
+        let toSit = dog.transitionFade(to: "sit")
+        let toWalk = dog.transitionFade(to: "walk")
+        dog.play("sit", fade: 0)
+        let sitDur = sitClip?.duration ?? 0
+        dog.advanceClips(max(sitDur - 0.02, 0))
+        let sitToIdle = dog.transitionFade(to: "idle")
+        let dogOK = sitClip != nil && !(sitClip?.loop ?? true)
+            && abs(toSit - sitFadeIn) < 1e-6 && abs(toSit - 0.35) > 1e-3
+            && abs(toWalk - walkFadeIn) < 1e-6 && abs(toWalk - 0.2) > 1e-3
+            && abs(sitToIdle - sitFadeOut) < 1e-6 && sitFadeOut > 0 && idleFadeIn > 0
+        expect(synthOK && dogOK, "model clip fades",
+               "synthetic clips (idle loop 0.125, one-shot wave fadeIn 0.5 fadeOut 0.8, one-shot rest 0.2/0.3): into wave 0.5 (\(String(format: "%.2f", intoWave))), wave ended at 0.6 s -> idle 0.8 (\(String(format: "%.2f", outEnded))), at 0.56 s -> \(String(format: "%.2f", outNearEnd))), wave cut short at 0.2 s -> idle 0.125 (\(String(format: "%.2f", outMid))), into rest 0.2 (\(String(format: "%.2f", intoRest))), rest ended -> 0.3 (\(String(format: "%.2f", outRest))), looping idle at 10 s -> 0.125 (\(String(format: "%.2f", loopOut))), missing clip 0.25 (\(String(format: "%.2f", missing))), NaN/inf 0.25 (\(String(format: "%.2f", nanFallback))), negative 0 (\(negClamp)), zero 0 (\(zeroFade)) = \(synthOK); testdog: transitionFade to sit \(String(format: "%.2f", toSit)) = sit.fadeIn \(String(format: "%.2f", sitFadeIn)) (not the old 0.35), to walk \(String(format: "%.2f", toWalk)) = walk.fadeIn \(String(format: "%.2f", walkFadeIn)) (not the old 0.2), sit ended at \(String(format: "%.2f", sitDur)) s -> idle \(String(format: "%.2f", sitToIdle)) = sit.fadeOut \(String(format: "%.2f", sitFadeOut)) = \(dogOK)")
+    }
+
     // MARK: TestDog cell rules through a real cell buffer
 
     do {
