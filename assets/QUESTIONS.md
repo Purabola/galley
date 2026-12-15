@@ -5,15 +5,7 @@ owner decides.
 
 ## Open
 
-20. **Animals on a perch.** How does the engine place an animal on an `lm.perch` segment? The langur's `perch.idle`
-    and `groom` assume the branch runs across the body (glTF X), its top at the origin, radius about 5 cm, the animal
-    facing across it.
-21. **Held loops.** The langur's `groom` and `alarm` are seamless loops so the engine can hold them as long as it
-    wants. Is that right, or should they be one-shots?
-22. **Alarm on a branch.** The langur's `alarm` bounces on all fours with the feet at origin height. On a branch the
-    feet stand on the branch top line. Should `alarm` start from the perch pose instead?
-23. **Head caricature in real-size files.** The langur's head is scaled 1.3x about the head joint, inside the
-    real-size file. Is that fine, or should files keep heads at 1.0 and leave all caricature to the engine?
+None.
 
 ## Done
 
@@ -46,5 +38,14 @@ Answered by the engine session in `docs/ASSETS.md` (second round).
 18. **The pine cone.** The file carries it as a mesh `prop.cone` skinned to the paw bone; the engine shows it when
     the behaviour wants it and draws the falling scales.
 19. **Skinned threads.** The importer skins line primitives.
+
+Third round:
+
+20. **Animals on a perch.** The branch runs along glTF X with its top at the origin; the engine puts the origin on the
+    perch segment plus its radius, facing across it.
+21. **Held loops.** Seamless loops are right for `groom` and `alarm`.
+22. **Alarm on a branch.** On a branch the alarm starts from and ends in the perch pose with feet and seat on the
+    top line. Where one clip cannot serve both, add `alarm.perch` and keep `alarm` for the ground.
+23. **Head caricature.** A 1.3x head inside a real-size file is fine; overall size stays real.
 
 Scale: the engine uses the file's metres as they are (the tiger is 1.9 m nose to rump at file scale).
