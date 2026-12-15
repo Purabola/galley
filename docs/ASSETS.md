@@ -84,6 +84,12 @@ defaults 0.25 each). Missing clips are allowed while the asset is in progress. T
 - Props an animal holds (the squirrel's pine cone) are meshes named `prop.<name>`, skinned to the bone that holds
   them. The engine hides them unless the behaviour shows them; small debris such as falling scales is drawn by the
   engine.
+- Clips on a perch (`perch.idle`, `groom`, a perched `alarm`) assume the branch runs across the body (along glTF X),
+  with its top at the origin. The engine puts the origin on the top of the `lm.perch` segment (the segment plus its
+  radius, straight up) and turns the animal to face across it. Clips that the engine may hold for a while (`groom`,
+  `alarm`, idles) are seamless loops.
+- Mild caricature inside a real-size file (a head scaled 1.3x for readability) is fine: the file is the art. Keep
+  the overall size real.
 - Clips on a trunk (`climb`) are made in the body's own frame with the trunk as the ground plane; the engine pitches
   the animal onto the trunk.
 - A one-shot clip may carry `speed` for the ground speed while it plays (a leap). A one-shot that ends in a held pose
