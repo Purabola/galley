@@ -975,8 +975,8 @@ func runModelChecks() {
     do {
         let grid = Grid(cols: 160, rows: 50, cellAspect: 2)
         guard Places.all.contains(where: { $0.place.key == "stage" }),
-              let (scene, tiger) = stageSideOnModel("tigerglb", grid: grid) else {
-            expect(false, "imported tiger look", "no stage place or tigerglb on it")
+              let (scene, tiger) = stageSideOnModel("tiger", grid: grid) else {
+            expect(false, "imported tiger look", "no stage place or tiger (the imported model) on it")
             return
         }
         let stats = tigerLookStats(tiger, scene: scene, grid: grid)
@@ -984,7 +984,7 @@ func runModelChecks() {
         let eyes = featureKinds.filter { $0 == 1 }.count, noses = featureKinds.filter { $0 == 2 }.count,
             mouths = featureKinds.filter { $0 == 3 }.count
         // the asset is authored at real size: the stage tiger of 0.8 m scales by 0.8 / 1.9, not by its body span
-        let tigerSpeciesSize = Creatures.all.first(where: { $0.species.key == "tigerglb" })?.species.size ?? 1.9
+        let tigerSpeciesSize = Creatures.all.first(where: { $0.species.key == "tiger" })?.species.size ?? 1.9
         let scale = tiger.modelScale
         let scaleOK = abs(scale - tiger.size / tigerSpeciesSize) < 1e-4 && abs(scale - 0.8 / 1.9) < 1e-4
         // the old rim rule (a rim at every part seam) for comparison: an impossible gap makes every front part edge a rim
@@ -1015,13 +1015,13 @@ func runModelChecks() {
         let beforeOutline = before.total > 0 ? Float(before.rimCells) / Float(before.total) : 0
         let outlineOK = outlineShare < beforeOutline * 0.75 && outlineShare < 0.25
         expect(paletteOK && stripesOK && outlineOK && scaleOK && dotsOK, "imported tiger look",
-               "tigerglb side-on on the stage, 160x50 (scale \(String(format: "%.3f", scale)) = size/Species.size): \(stats.total) cells = \(stats.fillCells) orange fill, \(stats.paleCells) pale, \(stats.stripeCells) stripe marks (\(String(format: "%.1f", stripeShare * 100))% of visible cells; \(stats.bodyStripes)/\(stats.bodyCells) = \(String(format: "%.1f", flankShare * 100))% of flank cells, tiger v2 is 25-35%), \(stats.rimCells) outline (\(String(format: "%.1f", outlineShare * 100))% vs \(String(format: "%.1f", beforeOutline * 100))% with the old seam rule), \(stats.dotCells) dots drawn of \(eyes) eyes/\(noses) nose/\(mouths) mouth features; stripe colour wrong \(stats.stripeBad), cells darker than fill*0.25 (except stripes and rims) \(stats.darkBad), darkest fill/pale cell \(String(format: "%.2f", minRatio)) x fill luma; orange fill G/R \(String(format: "%.2f", stats.fillHueG)) B/R \(String(format: "%.2f", stats.fillHueB)); mean lum on the visible cells \(String(format: "%.3f", stats.meanLum)) (before, Shade.lum 0.3/0.5/0.3: \(String(format: "%.3f", beforeLum)))")
+               "tiger (imported) side-on on the stage, 160x50 (scale \(String(format: "%.3f", scale)) = size/Species.size): \(stats.total) cells = \(stats.fillCells) orange fill, \(stats.paleCells) pale, \(stats.stripeCells) stripe marks (\(String(format: "%.1f", stripeShare * 100))% of visible cells; \(stats.bodyStripes)/\(stats.bodyCells) = \(String(format: "%.1f", flankShare * 100))% of flank cells, tiger v2 is 25-35%), \(stats.rimCells) outline (\(String(format: "%.1f", outlineShare * 100))% vs \(String(format: "%.1f", beforeOutline * 100))% with the old seam rule), \(stats.dotCells) dots drawn of \(eyes) eyes/\(noses) nose/\(mouths) mouth features; stripe colour wrong \(stats.stripeBad), cells darker than fill*0.25 (except stripes and rims) \(stats.darkBad), darkest fill/pale cell \(String(format: "%.2f", minRatio)) x fill luma; orange fill G/R \(String(format: "%.2f", stats.fillHueG)) B/R \(String(format: "%.2f", stats.fillHueB)); mean lum on the visible cells \(String(format: "%.3f", stats.meanLum)) (before, Shade.lum 0.3/0.5/0.3: \(String(format: "%.3f", beforeLum)))")
 
         // stripe runs: how wide a stripe comes out across the body rows
         let runs = stats.stripeRowRuns
         let meanRun = runs.isEmpty ? 0 : Float(runs.reduce(0, +)) / Float(runs.count)
         expect(meanRun >= 2.0 - 0.15 && meanRun <= 3.0 + 0.15, "imported tiger stripe width",
-               "tigerglb side-on at 160x50: \(runs.count) stripe runs along rows, mean width \(String(format: "%.2f", meanRun)) cells (2-3 cells), longest \(runs.max() ?? 0)")
+               "tiger (imported) side-on at 160x50: \(runs.count) stripe runs along rows, mean width \(String(format: "%.2f", meanRun)) cells (2-3 cells), longest \(runs.max() ?? 0)")
     }
 
     // MARK: imported tiger normals point outward after skinning, scaling and yaw
@@ -1039,7 +1039,7 @@ func runModelChecks() {
             ("walk@0.3", Pose.sample(clip: assetT.clips["walk"], at: 0.3, rest: skelT)),
             ("sit@1.0", Pose.sample(clip: assetT.clips["sit"], at: 1.0, rest: skelT)),
         ]
-        let tigerUsual = Creatures.all.first(where: { $0.species.key == "tigerglb" })?.species.size ?? 1.9
+        let tigerUsual = Creatures.all.first(where: { $0.species.key == "tiger" })?.species.size ?? 1.9
         let scale: Float = 0.8 / tigerUsual
         let rot = simd_quatf(angle: 0.9, axis: V3(0, 1, 0))
         var worstLen: Float = 0
@@ -1088,8 +1088,8 @@ func runModelChecks() {
 
     do {
         func perTigerCost(grid: Grid, label: String) -> (per: Double, cells: Int, text: String) {
-            let on = WildScene(place: testPlace, grid: grid, seed: 0x5EED_0002, options: creatureOnlyOptions("tigerglb", count: 3, spread: 0.2))
-            let off = WildScene(place: testPlace, grid: grid, seed: 0x5EED_0002, options: creatureOnlyOptions("tigerglb", on: false))
+            let on = WildScene(place: testPlace, grid: grid, seed: 0x5EED_0002, options: creatureOnlyOptions("tiger", count: 3, spread: 0.2))
+            let off = WildScene(place: testPlace, grid: grid, seed: 0x5EED_0002, options: creatureOnlyOptions("tiger", on: false))
             for _ in 0..<20 {
                 on.advance(1.0 / 60.0)
                 on.render()
@@ -1117,7 +1117,7 @@ func runModelChecks() {
             }
             let meanDiff = diffs.reduce(0, +) / Double(max(diffs.count, 1))
             let per = meanDiff / 3
-            let cells = on.drawnCells(of: "tigerglb")
+            let cells = on.drawnCells(of: "tiger")
             return (per, cells, "\(label): \(String(format: "%.3f", per)) ms per tiger (\(cells) cells, paired mean difference \(String(format: "%.3f", meanDiff)) ms over \(pairs) renders)")
         }
         let big = perTigerCost(grid: Grid(cols: 230, rows: 75, cellAspect: 2), label: "TestPlace 230x75")

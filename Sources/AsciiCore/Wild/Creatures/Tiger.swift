@@ -4,7 +4,8 @@ import Foundation
 import simd
 #endif
 
-/// The Bengal tiger. A long, low body of rings round a bending spine, heavy at the shoulders; a broad head of its own
+/// The hand-coded Bengal tiger, kept for reference under the key `tigerhand` and off in every scene: the Jungle's tiger
+/// is now `ImportedTiger`, the Blender model, whose behaviour was ported from this one. A long, low body of rings round a bending spine, heavy at the shoulders; a broad head of its own
 /// with a cheek ruff, short round ears and a jaw that opens to yawn; four thick legs that walk in four beats; a long
 /// ringed tail with a dark tip. Its near-black stripes are marks: strokes that run the way the stripe runs.
 ///
@@ -13,10 +14,10 @@ import simd
 /// it, and now and then turns its head to the eye and looks at you.
 final class Tiger: Creature {
     static let species = Species(
-        key: "tiger", name: "tiger", names: "tigers", title: "Tiger",
-        about: "The Bengal tiger: it patrols the stream bed, sniffs the trunks, lies down in the pool to cool, "
-            + "and now and then looks at you.",
-        realms: [.ground], home: [.jungle], size: 1.9,
+        key: "tigerhand", name: "hand-coded tiger", names: "hand-coded tigers", title: "Tiger (hand-coded)",
+        about: "The first, hand-coded Bengal tiger, kept for reference: the Jungle's tiger is now the imported model "
+            + "(ImportedTiger, key tiger).",
+        realms: [.ground], home: [], size: 1.9,
         // the stage is a patch of ground about 1.6 m across: a tiger of 0.8 m fits on it whole, for a close look
         sizes: [.stage: 0.8], most: 3, parts: Tiger.partCount, heft: 4)
 

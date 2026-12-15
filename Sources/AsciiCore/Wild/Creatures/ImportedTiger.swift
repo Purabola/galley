@@ -1,37 +1,101 @@
-// Galley V2 art: the imported Bengal tiger, for side-by-side tests against the hand-coded `Tiger`.
+// Galley V2 art: the Bengal tiger, the Jungle's main hero, drawn from the Blender model with its clips.
 // Written against the engine ported from ASCII Reef 1.9.0 (MIT); see THIRD_PARTY_NOTICES.md.
 import Foundation
 #if canImport(simd)
 import simd
 #endif
 
-/// The tiger exported from Blender (`assets/export/animals/tiger.glb`), drawn by `ModelCreature` with its clips.
-/// It has no home: it is off in every scene by default, and is switched on to compare it with `Tiger`. It wanders
-/// the ground, sits now and then, and rests with `yawn` and `lie.idle` when the asset has them.
+/// The Bengal tiger exported from Blender (`assets/export/animals/tiger.glb`), drawn by `ModelCreature` and moved by
+/// a behaviour of its own, ported from the hand-coded `Tiger` (now `tigerhand`, kept for reference).
+///
+/// What it does: it patrols the stream bed with the `walk` clip at the pace it really goes, sniffs and scent-marks
+/// the trunks by the bed (`sniff`), sits (`sit`, `sit.idle`, `stand`), lies down on the sand (`lie`, `lie.idle`,
+/// `rise`), wades into the pool and soaks with head and shoulders out (`soak.in`, `soak.idle`, `soak.out`), yawns,
+/// looks up at anything alarmed near it, and now and then comes up close to `room.lookoutHero`, stands three-quarter
+/// on and turns its head to look at you. Ear and tail life come from the clips; the head is aimed by the engine.
 final class ImportedTiger: ModelCreature {
-    private static let importedSpecies = Species(
-        key: "tigerglb", name: "imported tiger", names: "imported tigers", title: "Tiger (imported)",
-        about: "The tiger exported from Blender: the imported model, for comparing against the hand-coded tiger.",
-        realms: [.ground], home: [], size: 1.9,
-        // like `Tiger`: the stage is a patch of ground about 1.6 m across, where a tiger of 0.8 m fits whole
+    private static let tigerSpecies = Species(
+        key: "tiger", name: "tiger", names: "tigers", title: "Tiger",
+        about: "The Bengal tiger: it patrols the stream bed, sniffs the trunks, lies down in the pool to cool, "
+            + "and now and then comes close and looks at you.",
+        realms: [.ground], home: [.jungle], size: 1.9,
+        // the stage is a patch of ground about 1.6 m across, where a tiger of 0.8 m fits whole
         sizes: [.stage: 0.8], most: 3, parts: 10, heft: 4)
 
-    override class var species: Species { importedSpecies }
+    override class var species: Species { tigerSpecies }
 
-    /// The asset file is `tiger.glb` (and `tiger_mask.png`), not `tigerglb.glb`.
+    /// The asset file is `tiger.glb` (and `tiger_mask.png`).
     override class var assetKey: String { "tiger" }
 
-    /// the clip it plays at rest instead of `idle`, nil when it just idles
-    private var restClip: String? = nil
-    private var restLeft: Float = 0
-    /// seconds until the next yawn or lie-down when idle
-    private var restIn: Float = 5
-    /// this animal's own seeded dice for when it yawns or lies down
-    private var restDice: RNG
+    // MARK: state
+
+    enum Leg: String { case walk, look, stand, sit, lie, sniff, soak }
+    private enum Plan { case patrol, sniff, pool, out, near }
+    /// a rest goes down with one clip, holds with a loop and comes up with another
+    private enum Settle { case none, down, hold, up }
+
+    private var dice: RNG
+    private let myId: Int
+    private var leg = Leg.walk
+    private var plan = Plan.patrol
+    private var settle = Settle.none
+    private var goal = V3.zero
+    private var waypoints: [V3] = []
+    private var legTime: Float = 0
+    private var holdLeft: Float = 0
+    /// the pace it means to walk at, world metres a second
+    private var pace: Float = 0.6
+    private var speed: Float = 0
+    private var yaw: Float = 0
+    private var yawRate: Float = 0
+    private var moved = V3.zero
+    private var lastRest = Leg.walk
+    private var sinceSniff = 1
+    private var sincePool = 1
+    /// picks since it last came up close to the eye
+    private var sinceNear = 2
+    /// the heading it stands at up close: three-quarter on to the eye
+    private var nearYaw: Float = 0
+    /// in the pool: the heading it lies at
+    private var restYaw: Float = 0
+    private var turned = false
+    /// how far it has sunk into the mud of the pool
+    private var sunk: Float = 0
+
+    // the head: where it looks, and for how long
+    private var gazeLeft: Float = 0
+    private var gazeIn: Float = 30
+    private var glanceLeft: Float = 0
+    private var glanceAt = V3.zero
+    private var alarmLeft: Float = 0
+    private var alarmAt = V3.zero
+    private var sniffAt = V3.zero
+    private var sniffAgain: Float = 0
+    private var lastTrunk = V3(repeating: 1e6)
+    private var yawnIn: Float = 14
+    private var yawning = false
+    private var time: Float = 0
+    private var night: Float = 0
+    private var eyeAt = V3.zero
+
+    override var vel: V3 { get { moved } set { moved = newValue } }
+    /// Turned from outside (a tool, a check), it keeps that heading.
+    override var facing: V3 {
+        get { super.facing }
+        set {
+            super.facing = newValue
+            let f = super.facing
+            yaw = atan2(f.x, f.z)
+        }
+    }
+    override var mood: String { leg.rawValue }
+
+    private var k: Float { modelScale }
 
     required init(_ birth: Birth) {
-        restDice = RNG(UInt64(truncatingIfNeeded: birth.id) &* 0x9E37_79B9_7F4A_7C15
-                       &+ UInt64(truncatingIfNeeded: birth.index) &* 0x2545_F491)
+        dice = RNG(UInt64(truncatingIfNeeded: birth.id) &* 0x9E37_79B9_7F4A_7C15
+                   &+ UInt64(truncatingIfNeeded: birth.index) &* 0x2545_F491 ^ 0x71_6E5E)
+        myId = birth.id
         super.init(birth)
         // the hand-coded tiger's colours and light: orange fill, white/cream pale areas, the stripe colour for the
         // mask's red marks, the averaged texture only as a tint, and Tiger.shade's light weights
@@ -43,43 +107,550 @@ final class ImportedTiger: ModelCreature {
         striped.lumFacing = 0.4
         striped.partGap = 0.04
         look = striped
+        aimLimit = 0.95
+
+        let room = birth.world.room
+        let f = facing
+        yaw = atan2(f.x, f.z)
+        gazeIn = dice.range(12, 26)
+        yawnIn = dice.range(8, 30)
+        pace = dice.range(0.55, 0.7) * k
+        eyeAt = room.eye
+        goal = patrolPoint(room)
+        leg = .walk
+        plan = .patrol
     }
 
-    override func chooseClip(world: World) -> String {
-        if activity == .idle, let rest = restClip { return rest }
-        return super.chooseClip(world: world)
-    }
+    // MARK: life
 
     override func step(dt: Float, world: World) {
         let h = dt.isFinite && dt > 0 ? min(dt, 0.1) : 0
-        if activity == .walk || activity == .sit || activity == .stand {
-            restClip = nil
-            restLeft = 0
+        let room = world.room
+        time = world.time
+        night = clamp01(world.clock.night)
+        eyeAt = room.eye
+        if !(pos.x.isFinite && pos.y.isFinite && pos.z.isFinite && yaw.isFinite && speed.isFinite) {
+            let p = room.stand(room.eye)
+            pos = V3(p.x, room.ground(p.x, p.z) + radius, p.z)
+            yaw = .pi / 2
+            yawRate = 0
+            speed = 0
         }
-        if let rest = restClip {
-            restLeft -= h
-            let duration = compiled.asset.clips[rest]?.duration ?? 0
-            let finished = rest == "yawn" && currentClip == rest && fade >= 1 && duration.isFinite && duration > 0
-                && clipTime >= duration - 0.02
-            if restLeft <= 0 || finished {
-                restClip = nil
-                restLeft = 0
+        react(world, h)
+        think(h, world)
+        move(h, world)
+        pickClip(h)
+        advanceClips(h)
+        aimHead(h, world)
+        // eyeshine at night
+        look.eyeColor = lerp(Tiger.eyeDay, Tiger.eyeNight * 1.4, night)
+    }
+
+    /// Anything alarmed near it: it stops and looks up at it.
+    private func react(_ world: World, _ dt: Float) {
+        alarmLeft = max(alarmLeft - dt, 0)
+        if let b = world.nearest(to: pos, not: myId, where: { $0.alarm > 0.5 }), simd_distance(b.pos, pos) < 10 * k {
+            if alarmLeft < 1 { alarmLeft = dice.range(2.5, 4.5) }
+            alarmAt = b.pos
+        }
+    }
+
+    private func think(_ dt: Float, _ world: World) {
+        let room = world.room
+        legTime += dt
+        switch leg {
+        case .walk:
+            let to = goal - pos
+            let d = (to.x * to.x + to.z * to.z).squareRoot()
+            if d < 0.3 * k {
+                if let next = waypoints.first {
+                    waypoints.removeFirst()
+                    goal = next
+                    legTime = 0
+                } else {
+                    arrive(world)
+                }
+            } else if legTime > 30 {
+                // it could not get there: give it up and do something else
+                plan = .patrol
+                pickNext(room)
+            } else if world.scene != .stage {
+                gazeIn -= dt
+                if gazeIn <= 0 && speed > 0.3 * pace && alarmLeft <= 0 && plan == .patrol {
+                    // it stops in its tracks and looks at you
+                    leg = .look
+                    holdLeft = dice.range(3.5, 6)
+                    gazeLeft = holdLeft - dice.range(0.3, 1)
+                    gazeIn = dice.range(30, 70)
+                }
             }
-        } else if activity == .idle {
-            restIn -= h
-            if restIn <= 0 {
-                restIn = restDice.range(8, 18)
-                if hasClip("yawn") && restDice.uni() < 0.4 {
-                    let d = compiled.asset.clips["yawn"]?.duration ?? 0
-                    restClip = "yawn"
-                    restLeft = max(d.isFinite ? d : 1.5, 0.5) + 0.15
-                } else if hasClip("lie.idle") {
-                    restClip = "lie.idle"
-                    restLeft = restDice.range(3.5, 8)
+        case .look:
+            holdLeft -= dt
+            if holdLeft <= 0 {
+                if plan == .near {
+                    // done looking at you from close by: off about its business
+                    plan = .out
+                    pickNext(room)
+                } else {
+                    leg = .walk
+                    legTime = 0
+                }
+            }
+        case .stand, .sniff:
+            holdLeft -= dt
+            if holdLeft <= 0 { pickNext(room) }
+        case .sit, .lie, .soak:
+            switch settle {
+            case .none:
+                // it turns to lie or sit three-quarter on to the eye before it goes down
+                if turned {
+                    settle = .down
+                    play(downClip, fade: 0.35)
+                }
+            case .down:
+                if clipDone(downClip) {
+                    settle = .hold
+                    play(holdClip, fade: 0.3)
+                }
+            case .hold:
+                holdLeft -= dt
+                if holdLeft <= 0 {
+                    settle = .up
+                    play(upClip, fade: 0.3)
+                }
+            case .up:
+                if clipDone(upClip) {
+                    settle = .none
+                    pickNext(room)
                 }
             }
         }
-        super.step(dt: dt, world: world)
     }
 
+    private var downClip: String { leg == .sit ? "sit" : leg == .lie ? "lie" : "soak.in" }
+    private var holdClip: String { leg == .sit ? "sit.idle" : leg == .lie ? "lie.idle" : "soak.idle" }
+    private var upClip: String { leg == .sit ? "stand" : leg == .lie ? "rise" : "soak.out" }
+
+    /// Whether a one-shot clip is playing and has come to its end (or the asset lacks it).
+    private func clipDone(_ name: String) -> Bool {
+        guard let clip = compiled.asset.clips[name] else { return true }
+        guard currentClip == name else { return false }
+        return fade >= 1 && clipTime >= clip.duration - 0.03
+    }
+
+    private func arrive(_ world: World) {
+        let room = world.room
+        legTime = 0
+        switch plan {
+        case .patrol, .out:
+            pickNext(room)
+        case .sniff:
+            leg = .sniff
+            holdLeft = dice.range(4.5, 7.5)
+            sniffAgain = 0
+        case .near:
+            // close to the eye, three-quarter on: it stops and looks at you
+            leg = .look
+            holdLeft = dice.range(9, 13)
+            gazeLeft = -dice.range(0.8, 1.6)
+        case .pool:
+            leg = .soak
+            settle = .none
+            turned = false
+            holdLeft = dice.range(18, 32)
+            if dice.uni() < 0.8 { gazeLeft = -dice.range(5, 9) }
+        }
+    }
+
+    /// The next thing it does, never quite the last one again.
+    private func pickNext(_ room: Room) {
+        legTime = 0
+        settle = .none
+        yawning = false
+        let water = room.landmarks(.water).first
+        let trunks = room.landmarks(.scratch)
+        sinceSniff += 1
+        sincePool += 1
+        sinceNear += 1
+        if sinceNear >= 4, let hero = room.lookoutHero, dice.uni() < 0.45 {
+            goNear(hero, room)
+            return
+        }
+        var tries = 0
+        while tries < 6 {
+            tries += 1
+            let r = dice.uni()
+            if r < 0.24, let w = water, sincePool >= 3 {
+                goPool(w, room)
+                return
+            }
+            if r < 0.46, sinceSniff >= 2, let t = pickTrunk(trunks) {
+                goSniff(t, room)
+                return
+            }
+            if r < 0.58 && lastRest != .sit {
+                rest(.sit, dice.range(8, 15))
+                return
+            }
+            if r < 0.68 && lastRest != .lie {
+                rest(.lie, dice.range(10, 18))
+                return
+            }
+            if r < 0.76 && lastRest != .stand {
+                rest(.stand, dice.range(3, 7))
+                return
+            }
+            if r >= 0.76 { break }
+        }
+        plan = .patrol
+        leg = .walk
+        waypoints = []
+        goal = patrolPoint(room)
+        pace = dice.range(0.55, 0.72) * k
+    }
+
+    private func rest(_ l: Leg, _ hold: Float) {
+        plan = .patrol
+        turned = false
+        // side-on to the eye and turned a little towards it, facing the way it already more or less faces
+        let side: Float = sin(yaw) >= 0 ? 1 : -1
+        restYaw = atan2(side * 0.88, 0.48)
+        leg = l
+        lastRest = l
+        holdLeft = hold
+        settle = .none
+        if dice.uni() < 0.5 { gazeLeft = -dice.range(1.5, 4) }
+    }
+
+    private func pickTrunk(_ trunks: [Landmark]) -> Landmark? {
+        var best: Landmark?
+        var bestD = Float.greatestFiniteMagnitude
+        for t in trunks where simd_distance(t.at, lastTrunk) > 0.05 || trunks.count == 1 {
+            let d = simd_distance(V3(t.at.x, 0, t.at.z), V3(pos.x, 0, pos.z)) + dice.range(0, 3)
+            if d < bestD && d < 9 * k + 3 {
+                bestD = d
+                best = t
+            }
+        }
+        return best
+    }
+
+    private func goSniff(_ t: Landmark, _ room: Room) {
+        sinceSniff = 0
+        lastTrunk = t.at
+        let r = max(t.across.x, 0.1)
+        let base = V3(t.at.x, room.ground(t.at.x, t.at.z), t.at.z)
+        // stand side-on to the eye if it can: come at the trunk from the side nearer the middle of the bed, and a
+        // little in front of it
+        let across: Float = base.x > 0 ? -1 : 1
+        let dir = norm(V3(across, 0, 0.35))
+        goal = room.stand(base + dir * (r + 0.75 * k), radius: radius + 0.1)
+        sniffAt = base + V3(0, 0.45 * k, 0) + dir * r
+        plan = .sniff
+        leg = .walk
+        waypoints = []
+        pace = dice.range(0.5, 0.62) * k
+    }
+
+    private func goPool(_ w: Landmark, _ room: Room) {
+        sincePool = 0
+        let hx = max(w.across.x, 0.3), hz = max(w.across.y, 0.2)
+        let spot = V3(w.at.x + dice.range(-0.2, 0.2) * hx, 0, w.at.z + dice.range(-0.15, 0.1) * hz)
+        // into the water along its length from the side it is on; it then turns three-quarter on to lie down
+        let fromLeft: Float = pos.x < spot.x ? 1 : -1
+        let entry = V3(spot.x - fromLeft * (hx + 0.5 * k), 0, w.at.z - hz * 0.2)
+        goal = room.stand(entry, radius: radius + 0.1)
+        waypoints = [room.stand(spot, radius: radius + 0.1)]
+        restYaw = atan2(fromLeft * 0.88, 0.48)
+        plan = .pool
+        leg = .walk
+        pace = dice.range(0.45, 0.55) * k
+    }
+
+    /// Up close to the eye at the hero's lookout, coming on three-quarter: the moment where it fills half the
+    /// picture and looks at you.
+    private func goNear(_ hero: Landmark, _ room: Room) {
+        sinceNear = 0
+        let side: Float = hero.at.x >= 0 ? 1 : -1
+        // its heading at the spot, about 45 degrees off the line to the eye, turned in towards the middle
+        let toEye = norm(V3(room.eye.x - hero.at.x, 0, room.eye.z - hero.at.z), V3(0, 0, 1))
+        let across = V3(-side, 0, 0)
+        let dir = norm(across * 0.72 + toEye * 0.62, across)
+        // a little in from the lookout, so its rump and tail stay in the picture too
+        let spot = room.stand(V3(hero.at.x - side * 0.3 * k, 0, hero.at.z), radius: radius)
+        let entry = room.stand(spot - dir * (2.2 * k) - toEye * (0.6 * k), radius: radius + 0.15)
+        goal = entry
+        waypoints = [spot]
+        plan = .near
+        nearYaw = atan2(dir.x, dir.z)
+        leg = .walk
+        pace = dice.range(0.5, 0.6) * k
+    }
+
+    /// Somewhere along the bed ahead of the trees, in view, to the other side from where it is.
+    private func patrolPoint(_ room: Room) -> V3 {
+        let start = room.landmarks(.start(.ground)).first?.at ?? room.stand(room.eye)
+        let floor = room.ground(start.x, start.z)
+        let stage = room.depth.upperBound - room.depth.lowerBound < 5
+        let water = room.landmarks(.water).first
+        var best = start
+        var bestScore = -Float.greatestFiniteMagnitude
+        let other: Float = pos.x > start.x ? -1 : 1
+        for _ in 0..<12 {
+            var p: V3
+            if stage {
+                p = start + V3(other * dice.range(0.35, 0.8), 0, dice.range(-0.15, 0.15))
+            } else {
+                // along the bed; in a place with no hero's lookout (a test ground), a little further back, so that
+                // smaller animals in front of it stay in sight
+                let span: ClosedRange<Float> = room.lookoutHero == nil ? -1.8 ... -0.4 : -0.8 ... 0.35
+                let z = clampf(start.z + dice.range(span.lowerBound, span.upperBound) * k, room.depth.lowerBound + 0.6,
+                               room.depth.upperBound - 0.4)
+                // the whole tiger in view: its centre at least a body and a head from the edge
+                let w = max(room.halfWidth(z) - 1.35 * k, 0.3)
+                p = V3(other * dice.range(0.2, 1) * w, 0, z)
+            }
+            p = room.stand(p, radius: radius + 0.1)
+            // keep to the bed, out of the pool, and go a good way
+            var score = -abs(room.ground(p.x, p.z) - floor) * 6
+            if let w = water {
+                let ex = (p.x - w.at.x) / (w.across.x + 0.6 * k), ez = (p.z - w.at.z) / (w.across.y + 0.5 * k)
+                if ex * ex + ez * ez < 1 { score -= 4 }
+            }
+            let dx = abs(p.x - pos.x), dz = abs(p.z - pos.z)
+            score += min(dx, 2.6 * k) - 0.8 * dz + dice.range(0, 0.6)
+            if score > bestScore {
+                bestScore = score
+                best = p
+            }
+        }
+        return best
+    }
+
+    // MARK: moving
+
+    private func move(_ dt: Float, _ world: World) {
+        let room = world.room
+        var want: Float = 0
+        var wantYaw = yaw
+        let f = V3(sin(yaw), 0, cos(yaw))
+        if leg == .walk && alarmLeft <= 0 {
+            let to = goal - pos
+            let d = (to.x * to.x + to.z * to.z).squareRoot()
+            wantYaw = atan2(to.x, to.z)
+            // round the trunks, not through them, unless it is going to one
+            var push = V3.zero
+            let ahead = pos + f * (0.6 * k)
+            for t in room.landmarks(.trunk) where plan != .sniff {
+                let off = V3(ahead.x - t.a.x, 0, ahead.z - t.a.z)
+                let r = simd_length(off)
+                let clear = t.radius + 0.4 * k
+                if r < clear + 0.5 * k && r > 1e-4 {
+                    push += off / r * (1 - max(r - clear, 0) / (0.5 * k)) * 2
+                }
+            }
+            if simd_length_squared(push) > 1e-6 {
+                let dir = norm(V3(sin(wantYaw), 0, cos(wantYaw)) + push)
+                wantYaw = atan2(dir.x, dir.z)
+            }
+            let turn = abs(wrapAngle(wantYaw - yaw))
+            want = pace * smooth(0, 0.8 * k, d) * (1 - 0.7 * min(turn / 1.6, 1))
+            want = max(want, turn > 0.3 ? 0.15 * pace : 0)
+        }
+        // up close it settles three-quarter on to the eye; in the pool it turns before it lies down
+        var settleTo: Float? = nil
+        if leg == .look && plan == .near { settleTo = nearYaw }
+        let resting = leg == .soak || leg == .sit || leg == .lie
+        if resting && settle == .none { settleTo = restYaw }
+        if let target = settleTo {
+            let d = wrapAngle(target - yaw)
+            if abs(d) > 0.06 {
+                wantYaw = target
+            } else if resting {
+                turned = true
+            }
+        }
+        let dyaw = wrapAngle(wantYaw - yaw)
+        let most: Float = 0.8
+        let turning = (leg == .walk && alarmLeft <= 0) || settleTo != nil
+        let wantRate = turning ? clampf(dyaw * 1.8, -most, most) : 0
+        yawRate += (wantRate - yawRate) * min(1, dt * 3)
+        yaw = wrapAngle(yaw + yawRate * dt)
+        speed += (want - speed) * min(1, dt * 1.6)
+        if !(speed >= 0) { speed = 0 }
+        let dir = V3(sin(yaw), 0, cos(yaw))
+        let was = pos
+        var next = pos + dir * (speed * dt)
+        next = room.fit(next, radius: radius)
+        let g = room.ground(next.x, next.z)
+        // lying in the pool it settles into the soft mud of the bottom, so only its head and shoulders stay out
+        let sinkTo: Float = leg == .soak && (settle == .down || settle == .hold) ? 0.3 * k : 0
+        sunk += (sinkTo - sunk) * min(1, dt * (sinkTo > sunk ? 0.8 : 1.6))
+        next.y = (g.isFinite ? g : 0) + radius
+        pos = next
+        facing = dir
+        moved = dt > 0 ? V3(next.x - was.x, 0, next.z - was.z) / dt : .zero
+    }
+
+    override func clipRate(_ name: String) -> Float {
+        if name == "walk" {
+            let w = walkSpeed
+            // turning on the spot it steps round as fast as its shoulders swing
+            let going = max(speed, abs(yawRate) * 0.55 * k)
+            return w > 1e-4 ? clampf(going / w, 0.08, 2.0) : 1
+        }
+        return super.clipRate(name)
+    }
+
+    /// The clip for what it is doing now, when that is not a rest going down, holding or coming up.
+    private func pickClip(_ dt: Float) {
+        if settle != .none { return }
+        var want = "idle"
+        switch leg {
+        case .walk:
+            want = speed > 0.06 * k || abs(yawRate) > 0.25 ? "walk" : "idle"
+        case .look, .stand:
+            if abs(yawRate) > 0.2 {
+                want = "walk"
+            } else if yawning {
+                want = "yawn"
+                if clipDone("yawn") { yawning = false; want = "idle" }
+            } else {
+                want = "idle"
+            }
+        case .sniff:
+            sniffAgain -= dt
+            if currentClip == "sniff" && !clipDone("sniff") {
+                want = "sniff"
+            } else if sniffAgain <= 0 {
+                sniffAgain = dice.range(2.6, 4.2)
+                want = "sniff"
+                if currentClip == "sniff" { play("idle", fade: 0.25) }
+            } else {
+                want = "idle"
+            }
+        case .soak, .sit, .lie:
+            want = abs(yawRate) > 0.2 ? "walk" : "idle"
+        }
+        if resolveClip(want) != currentClip {
+            play(want, fade: want == "walk" || currentClip == "walk" ? 0.3 : 0.35)
+        }
+    }
+
+    // MARK: the head
+
+    /// A world point in the model's own space: where `Pose.aimHead` wants its target.
+    private func toModel(_ w: V3) -> V3 {
+        let origin = V3(pos.x, pos.y - radius, pos.z)
+        let d = w - origin
+        let c = cos(-yaw), s = sin(-yaw)
+        // the inverse of the yaw about +Y
+        let x = d.x * c + d.z * s
+        let z = -d.x * s + d.z * c
+        let sc = max(modelScale, 1e-3)
+        return V3(x, d.y, z) / sc
+    }
+
+    /// Where it looks: at you, at what alarms it, at the trunk it sniffs, or a glance about; eased in and out.
+    private func aimHead(_ dt: Float, _ world: World) {
+        // a yawn now and then, when it stands about
+        yawnIn -= dt
+        if yawnIn <= 0 {
+            yawnIn = dice.range(14, 34)
+            if (leg == .stand || leg == .look) && gazeLeft <= 0 && alarmLeft <= 0 && hasClip("yawn") { yawning = true }
+        }
+        var target: V3? = nil
+        var weight: Float = 0
+        // looking at you
+        if gazeLeft < 0 {
+            gazeLeft += dt
+            if gazeLeft >= 0 { gazeLeft = leg == .look && plan == .near ? holdLeft - 0.8 : dice.range(3, 6) }
+        } else if gazeLeft > 0 {
+            gazeLeft = max(gazeLeft - dt, 0)
+            let a = eyeAt - pos
+            let side = atan2(a.x, a.z)
+            // it does not look back over its shoulder
+            if abs(wrapAngle(side - yaw)) > 2.0 {
+                gazeLeft = 0
+            } else {
+                target = eyeAt + V3(0.04 * sin(time * 1.3), 0, 0)
+                weight = 1
+            }
+        }
+        if target == nil && leg == .sniff {
+            target = sniffAt + V3(0, 0.15 * k * sin(time * 0.9), 0)
+            weight = 0.9
+        }
+        if alarmLeft > 0 {
+            target = alarmAt
+            weight = 1
+        }
+        if target == nil && !yawning && leg != .walk && leg != .sniff {
+            glanceLeft -= dt
+            if glanceLeft <= 0 {
+                glanceLeft = dice.range(2, 5)
+                let a = yaw + dice.range(-1.1, 1.1)
+                glanceAt = pos + V3(sin(a), 0, cos(a)) * (4 * k) + V3(0, dice.range(-0.2, 0.8) * k, 0)
+                if dice.uni() < 0.35 { glanceAt = .zero }
+            }
+            if glanceAt != .zero {
+                target = glanceAt
+                weight = 0.7
+            }
+        }
+        if let t = target {
+            let local = toModel(t)
+            if let old = lookTarget, lookWeight > 0.05 {
+                lookTarget = old + (local - old) * min(1, dt * 3)
+            } else {
+                lookTarget = local
+            }
+        }
+        let rate: Float = gazeLeft > 0 ? 2.2 : 1.6
+        lookWeight += ((target == nil ? 0 : weight) - lookWeight) * min(1, dt * rate)
+        if target == nil && lookWeight < 0.02 {
+            lookWeight = 0
+            lookTarget = nil
+        }
+    }
+
+    /// Draws it sunk into the mud of the pool when it soaks. The room keeps a walker's body on the ground, so the sink
+    /// is applied only for the drawing, and taken off again at once.
+    override func draw(_ pen: Pen, world: World) {
+        guard sunk > 0.002 else { return super.draw(pen, world: world) }
+        let at = pos
+        pos.y -= sunk
+        super.draw(pen, world: world)
+        pos = at
+    }
+
+    // MARK: characters
+
+    /// The face's fill one step lighter than the body's: the head is turned to the eye and lit full on, and in the
+    /// body's heavy glyphs its marks, eyes and nose drown. Lighter, they stand out.
+    private static let faceGlyph: [UInt8] = {
+        var m = [UInt8](0...255)
+        m[Int(ch("8"))] = ch("#")
+        m[Int(ch("%"))] = ch("x")
+        m[Int(ch("#"))] = ch("x")
+        return m
+    }()
+
+    override func cell(_ patch: Patch) -> (glyph: UInt8, color: V3) {
+        var out = super.cell(patch)
+        let z = patch.par.z
+        if z >= 1.5 && z <= 3.5 {
+            // the nose a dark pink-brown V, the mouth a dark line: the face's two marks below the eyes
+            out = z < 2.5 ? (ch("V"), Tiger.nose * 1.15) : (ch("w"), Tiger.stripe * 1.3)
+        }
+        let part = patch.part
+        if part == 1 || part == 2 { out.glyph = ImportedTiger.faceGlyph[Int(out.glyph)] }
+        guard night > 0.01 else { return out }
+        // at night the fur cools and darkens; the eyes keep their shine
+        if patch.par.z >= 0.5 && patch.par.z <= 1.5 { return out }
+        let c = out.color
+        let lum = simd_dot(c, V3(0.3, 0.59, 0.11))
+        let cool = V3(0.6, 0.7, 1.0) * lum
+        return (out.glyph, lerp(c, cool, 0.4 * night) * (1 - 0.1 * night))
+    }
 }
