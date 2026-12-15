@@ -177,6 +177,12 @@ class TestPlace: Habitat {
         _ = t
     }
 
+    /// How bright the ground stays where a shadow falls on it: 0.25 in full shadow, 1 in full light.
+    @inline(__always) private static func shade(_ lit: ShadowMap, _ p: V3) -> Float {
+        let shadowed: Float = 0.25
+        return shadowed + (1 - shadowed) * lit.reaches(p)
+    }
+
     private func drawPool(_ buf: CellBuffer) {
         let centre = poolAt
         let hx = poolAcross.x, hz = poolAcross.y
@@ -226,7 +232,7 @@ class TestPlace: Habitat {
         }
     }
 
-    func resolve(_ buf: CellBuffer, _ c: Int, _ r: Int, t: Float) -> Bool {
+    func resolve(_ buf: CellBuffer, _ c: Int, _ r: Int, t: Float, lit: ShadowMap) -> Bool {
         let cols = buf.cols
         let i = r * cols + c
         let m = buf.mat[i]
@@ -258,7 +264,8 @@ class TestPlace: Habitat {
             let n = vnoise(p.x * 0.9 + 3.1 + t * 0.03, p.z * 0.9 + 7.7)
             let f = cam.fog(d)
             let g: UInt8 = n > 0.5 ? ch(":") : ch(".")
-            let col = rgb(120, 130, 90) * (l * f)
+            let shade = TestPlace.shade(lit, p)
+            let col = rgb(120, 130, 90) * (l * f * shade)
             buf.glyph[i] = g
             buf.color[i] = col
             return false
@@ -271,7 +278,8 @@ class TestPlace: Habitat {
             let w = vnoise(p.x * 3.1 + t * 0.18, p.z * 3.1 - t * 0.12)
             let rip = sin((p.x * 1.4 + p.z * 0.9) * 7.0 + t * 1.8 + w * 2.2)
             let g: UInt8 = rip > 0.1 ? ch("~") : ch("-")
-            let col = rgb(86, 130, 164) * ((0.5 + 0.35 * w) * (0.6 + 0.4 * l) * f)
+            let shade = TestPlace.shade(lit, p)
+            let col = rgb(86, 130, 164) * ((0.5 + 0.35 * w) * (0.6 + 0.4 * l) * f * shade)
             buf.glyph[i] = g
             buf.color[i] = col
             return true

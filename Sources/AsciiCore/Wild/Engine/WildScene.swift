@@ -45,6 +45,10 @@ public final class WildScene {
     /// For tools and checks: the smoothing factor every species uses when set (0 off, 1 the full pass); nil uses each
     /// species' own `Species.smoothing`. Out of range is clamped and a value that is not a number turns it off.
     public var smoothingOverride: Float? = nil
+    /// For tools and checks: whether the animals cast shadows on the ground. False leaves the ground in full light.
+    public var shadowsOn = true
+    /// what the light of the place reaches in this frame
+    public private(set) var shadows: ShadowMap
     /// where the animals may be
     public var room: Room { place.room }
 
@@ -90,6 +94,7 @@ public final class WildScene {
         self.colors = [V3](repeating: .zero, count: n)
         self.ink = [Float](repeating: 0, count: n)
         self.lit = [V3](repeating: .zero, count: n)
+        self.shadows = ShadowMap(p.light)
         let d = WildScene.normalizeDrift(options.drift)
         self.drift = d
         var fl = Flight(seed: effSeed)
@@ -371,6 +376,8 @@ public final class WildScene {
         if let eye = eye { place.cam = eye }
         defer { place.cam = own }
         let seen = guests.isEmpty ? nil : makeWorld()
+        shadows.updateLight(place.light)
+        if shadowsOn { castShadows(seen) } else { shadows.clear() }
         buf.clear()
         place.draw(buf, t: time, cast: { into, cam in
             guard let world = seen else { return }
@@ -382,6 +389,38 @@ public final class WildScene {
         for i in lit.indices { lit[i] = .zero }
         place.finish(buf, backdrop: &lit, t: time)
         pack()
+    }
+
+    /// Runs the shadow pass on the current animals, as `render` does before it draws: for tools and checks that
+    /// measure or inspect it.
+    public func castShadows() {
+        cast()
+        shadows.updateLight(place.light)
+        guard shadowsOn else { return shadows.clear() }
+        castShadows(guests.isEmpty ? nil : makeWorld())
+    }
+
+    /// Everyone low enough over the ground for their shadow to be seen, drawn once more as the light sees them.
+    private func castShadows(_ world: World?) {
+        guard let world = world else { return shadows.clear() }
+        let r = room
+        let floor = r.ground
+        var casters: [(at: V3, extent: Float)] = []
+        var who: [(animal: Creature, ids: Pen.Ids)] = []
+        let reach = shadows.light.farthest
+        for (g, tag) in zip(guests, guestTags) {
+            let at = kept[tag.k].pos
+            let radius = Kept.measure(g.radius), along = Kept.measure(g.reach)
+            // as low as its body goes, the line through its middle tilted as it is
+            let low = at.y - radius - along * abs(Kept.unit(g.facing).y)
+            guard low - floor(at.x, at.z) < reach else { continue }
+            // what sticks out of its trunk, legs and tail, reaches about half its size further
+            casters.append((at, radius + max(along, 0.5 * Kept.measure(g.size))))
+            who.append((g, idsOf[tag.k]))
+        }
+        shadows.make(casters, floor: floor) { map, eye in
+            for w in who { w.animal.draw(Pen(map, eye, ids: w.ids), world: world) }
+        }
     }
 
     private func resolve() {
@@ -403,7 +442,7 @@ public final class WildScene {
                     }
 
                 case Mat.empty:
-                    _ = place.resolve(buf, c, r, t: time)
+                    _ = place.resolve(buf, c, r, t: time, lit: shadows)
 
                 case Mat.creature:
                     saneLight(i)
@@ -413,7 +452,7 @@ public final class WildScene {
 
                 default:
                     saneLight(i)
-                    _ = place.resolve(buf, c, r, t: time)
+                    _ = place.resolve(buf, c, r, t: time, lit: shadows)
                 }
             }
         }

@@ -1100,6 +1100,178 @@ do {
            "empty buffer = \(emptyOK), factor 2.5 same as 1 = \(clampOK), override 0/NaN/-1 alike = \(offGlyphs == nanGlyphs && offGlyphs == negGlyphs), override 1/2/nil alike = \(oneGlyphs == twoGlyphs && oneGlyphs == defaultGlyphs), 1 differs from 0 = \(oneGlyphs != offGlyphs)")
 }
 
+// MARK: (p) ground shadows: a probe's shadow on the far side, none on the near side, empty landscape unchanged
+
+do {
+    let g = Grid(cols: 160, rows: 50, cellAspect: 2)
+    let withProbe = WildScene(place: testPlace, grid: g, seed: 31, options: probeOptions(count: 1, spread: 0))
+    let noAnimals = WildScene(place: testPlace, grid: g, seed: 31, options: probeOptions(on: false))
+    guard let probe = withProbe.troupe(probeKey)?.animals.first else {
+        expect(false, "shadow side", "no probe")
+        exit(1)
+    }
+    // a clear patch of ground, away from the pool and the trunks
+    let px: Float = -0.4, pz: Float = 0.2
+    let room = withProbe.room
+    let gy = room.ground(px, pz)
+    probe.pos = V3(px, gy + probe.radius, pz)
+    withProbe.render()
+    noAnimals.render()
+    let whoA = withProbe.cellSpecies()
+    let whoB = noAnimals.cellSpecies()
+    // where the shadow of the light falls across the ground: the horizontal direction away from the light
+    let L = withProbe.place.light
+    let dir = norm(V3(-L.x, 0, -L.z), V3(1, 0, 0))
+    let foot = V3(px, gy, pz)
+    let cam = withProbe.cam
+    // the world point a ground cell shows: the ray through the middle of the cell, marched down to the ground
+    func groundPoint(_ c: Int, _ r: Int) -> V3 {
+        let along = cam.fwd + cam.right * ((Float(c) + 0.5 - cam.cx) / (cam.focal * cam.aspect))
+            + cam.up * ((cam.cy - (Float(r) + 0.5)) / cam.focal)
+        guard along.y < -0.01 else { return V3(cam.pos.x, gy, cam.pos.z) }
+        let mid = foot - cam.pos
+        var z = max(simd_dot(mid, cam.fwd), 0.5)
+        for _ in 0..<6 {
+            let p = cam.pos + along * z
+            z += (p.y - room.ground(p.x, p.z)) / -along.y
+        }
+        return cam.pos + along * z
+    }
+
+    @inline(__always) func luma(_ c: V3) -> Float { 0.3 * c.x + 0.59 * c.y + 0.11 * c.z }
+    // the oval the probe's body stands over, on the ground
+    let fh = norm(V3(probe.facing.x, 0, probe.facing.z), V3(1, 0, 0))
+    let sh = V3(-fh.z, 0, fh.x)
+    let halfLen = max(0.5 * probe.size, 1e-4), halfWid = max(probe.radius, 1e-4)
+    func underBody(_ p: V3) -> Bool {
+        let d = V3(p.x - px, 0, p.z - pz)
+        let a = simd_dot(d, fh) / halfLen, b = simd_dot(d, sh) / halfWid
+        return a * a + b * b <= 1
+    }
+
+    var changed = 0, darker = 0, inRange = 0
+    var farCast = 0, farUnderCast = 0, farBeyondCast = 0, farMinRatio: Float = 1
+    var nearFarCells = 0, nearFarChanged = 0
+    var leastRatio: Float = 2
+    for r in 0..<g.rows {
+        for c in 0..<g.cols {
+            let i = r * g.cols + c
+            let b = noAnimals.colors[i]
+            let a = withProbe.colors[i]
+            // ground of the TestPlace: a green grain, sparse, and the same cell on both frames
+            guard noAnimals.glyphs[i] != 0, withProbe.glyphs[i] != 0 else { continue }
+            guard whoB[i] == "", whoA[i] == "" else { continue }
+            guard b.y > 0, b.z / b.y < 0.8, b.x / b.y > 0.8, b.x / b.y < 1.05 else { continue }
+            let p = groundPoint(c, r)
+            let side = simd_dot(p - foot, dir)
+            // well out on the near side, toward the light: nothing of the shadow reaches there
+            if side < -0.7 {
+                nearFarCells += 1
+                if a != b || withProbe.glyphs[i] != noAnimals.glyphs[i] { nearFarChanged += 1 }
+                continue
+            }
+            guard a != b else { continue }
+            changed += 1
+            let ratio = b.x > 0 ? a.x / b.x : 1
+            let dark = 1 - ratio
+            leastRatio = min(leastRatio, ratio)
+            if luma(a) < luma(b) { darker += 1 }
+            if ratio >= 0.25 - 1e-4 && ratio < 1 { inRange += 1 }
+            // the cast shadow: darker than 2%; the faint wide sky shadow sits under the body on every side
+            if side > 0 && dark > 0.02 {
+                farCast += 1
+                farMinRatio = min(farMinRatio, ratio)
+                if underBody(p) { farUnderCast += 1 } else { farBeyondCast += 1 }
+            }
+        }
+    }
+    let okSide = farUnderCast > 0 && farCast > 0 && nearFarCells > 0 && nearFarChanged == 0
+        && changed > 0 && darker == changed && inRange == changed
+    expect(okSide, "shadow side",
+           "probe standing at (\(String(format: "%.2f", px)), \(pz)) on the TestPlace ground: \(changed) ground cells changed, all \(darker) darker, factor down to \(String(format: "%.3f", leastRatio)) in [0.25, 1) = \(inRange == changed); on the light's far side \(farCast) cells are in cast shadow (> 2% darker, factor down to \(String(format: "%.3f", farMinRatio))): \(farUnderCast) under the body, \(farBeyondCast) beyond it; on the near side beyond 0.7 m toward the light \(nearFarCells) ground cells, \(nearFarChanged) changed (must be 0)")
+
+    // (b) with no animals the ground is unchanged bit for bit
+    let emptyOn = WildScene(place: testPlace, grid: g, seed: 31, options: probeOptions(on: false))
+    let emptyOff = WildScene(place: testPlace, grid: g, seed: 31, options: probeOptions(on: false))
+    emptyOff.shadowsOn = false
+    emptyOn.render()
+    emptyOff.render()
+    let sameGlyphs = emptyOn.glyphs == emptyOff.glyphs
+    let sameColors = emptyOn.colors == emptyOff.colors
+    let sameInk = emptyOn.ink == emptyOff.ink
+    let reachOne = emptyOn.shadows.reaches(V3(px, gy, pz)) == 1
+    let factorOne: Float = 0.25 + (1 - 0.25) * 1
+    let badPoint = emptyOn.shadows.reaches(V3(.nan, .nan, .nan))
+    let nanOK = badPoint == 1
+    let okEmpty = sameGlyphs && sameColors && sameInk && reachOne && factorOne == 1 && nanOK
+    expect(okEmpty, "shadow empty ground",
+           "no animals: glyphs identical = \(sameGlyphs), colours identical = \(sameColors), ink identical = \(sameInk); empty map reaches its ground with 1 = \(reachOne), 0.25 + 0.75 x 1 == 1 = \(factorOne == 1), NaN point reaches 1 = \(nanOK)")
+
+    // drawing the animals for the shadow pass changes nothing: the same steps, the same frame
+    let drawn = WildScene(place: testPlace, grid: smallGrid, seed: 41, options: probeOptions(count: 2, spread: 0.2))
+    let plain = WildScene(place: testPlace, grid: smallGrid, seed: 41, options: probeOptions(count: 2, spread: 0.2))
+    drawn.render()
+    for _ in 0..<60 {
+        drawn.advance(1.0 / 60.0)
+        drawn.render()
+        plain.advance(1.0 / 60.0)
+    }
+    let posA = drawn.troupe(probeKey)?.animals.map { $0.pos } ?? []
+    let posB = plain.troupe(probeKey)?.animals.map { $0.pos } ?? []
+    let sameSteps = !posA.isEmpty && posA == posB
+    let g0 = drawn.glyphs, c0 = drawn.colors
+    drawn.castShadows()
+    drawn.render()
+    let sameFrame = drawn.glyphs == g0 && drawn.colors == c0
+    expect(sameSteps && sameFrame, "shadow draw",
+           "60 steps with a frame and its shadow pass drawn vs steps alone: 2 probes same positions = \(sameSteps); a frame drawn again after a shadow pass is the same glyphs and colours = \(sameFrame)")
+}
+
+// MARK: (q) shadow cost: the pass in the Jungle at 230x75 with three tigers
+
+do {
+    if let jungle = Places.all.first(where: { $0.place.key == "jungle" }) {
+        var opts = SceneOptions()
+        for type in Creatures.all {
+            let key = type.species.key
+            if key == "tiger" {
+                opts.species[key] = SpeciesOptions(on: true, count: 3, spread: 0.35)
+            } else {
+                opts.species[key] = SpeciesOptions(on: false)
+            }
+        }
+        let big = Grid(cols: 230, rows: 75, cellAspect: 2)
+        let scene = WildScene(place: jungle, grid: big, seed: 0x5EED_0001, options: opts)
+        for _ in 0..<1200 { scene.advance(1.0 / 60.0) }
+        for _ in 0..<8 { scene.render() }
+        let tigers = scene.troupe("tiger")?.animals.count ?? 0
+        let cells = scene.drawnCells(of: "tiger")
+        func cpuNanos() -> UInt64 {
+            var ts = timespec()
+            clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts)
+            return UInt64(ts.tv_sec) * 1_000_000_000 + UInt64(ts.tv_nsec)
+        }
+        // warm the pass, then time it on its own
+        scene.castShadows()
+        var times: [Double] = []
+        times.reserveCapacity(80)
+        for _ in 0..<80 {
+            let t0 = cpuNanos()
+            scene.castShadows()
+            let t1 = cpuNanos()
+            times.append(Double(t1 - t0) / 1_000_000.0)
+        }
+        times.sort()
+        let median = times[times.count / 2]
+        let mean = times.reduce(0, +) / Double(times.count)
+        let under = median < 0.6
+        expect(under, "shadow cost",
+               "Jungle 230x75, \(tigers) tigers (\(cells) cells) at 20 s: shadow pass median \(String(format: "%.3f", median)) ms, mean \(String(format: "%.3f", mean)) ms, max \(String(format: "%.3f", times.last ?? 0)) ms (80 runs of the pass, CPU time); must be under 0.6 ms = \(under)")
+    } else {
+        expect(false, "shadow cost", "no jungle place in Places.all")
+    }
+}
+
 if failures > 0 {
     print("\(failures) check(s) failed")
     exit(1)

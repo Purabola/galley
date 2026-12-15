@@ -78,9 +78,9 @@ public protocol Habitat: AnyObject {
     /// Draws everything. `cast` draws the animals as an eye sees them, into the picture or into a map of the place's
     /// own.
     func draw(_ buf: CellBuffer, t: Float, cast: (CellBuffer, Camera) -> Void)
-    /// The character and colour of a cell that is ground, sky or something of this place. True if it is a character
-    /// of an object.
-    func resolve(_ buf: CellBuffer, _ c: Int, _ r: Int, t: Float) -> Bool
+    /// The character and colour of a cell that is ground, sky or something of this place, `lit` saying how much of
+    /// the light reaches a point. True if it is a character of an object.
+    func resolve(_ buf: CellBuffer, _ c: Int, _ r: Int, t: Float, lit: ShadowMap) -> Bool
     /// After every cell has its character: light that falls on whole surfaces and the sky behind the cells, per cell.
     func finish(_ buf: CellBuffer, backdrop: inout [V3], t: Float)
     /// the sky gradient behind the cells

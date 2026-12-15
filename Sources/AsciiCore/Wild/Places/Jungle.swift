@@ -735,7 +735,13 @@ final class Jungle: Habitat {
 
     static let rockRamp: [UInt8] = Array(".:;+".utf8)
 
-    func resolve(_ buf: CellBuffer, _ c: Int, _ r: Int, t: Float) -> Bool {
+    /// How bright the ground stays where a shadow falls on it: 0.25 in full shadow, 1 in full light.
+    @inline(__always) private static func shade(_ lit: ShadowMap, _ p: V3) -> Float {
+        let shadowed: Float = 0.25
+        return shadowed + (1 - shadowed) * lit.reaches(p)
+    }
+
+    func resolve(_ buf: CellBuffer, _ c: Int, _ r: Int, t: Float, lit: ShadowMap) -> Bool {
         let i = r * buf.cols + c
         var out: (UInt8, V3) = (0, .zero)
         var solid = false
@@ -744,14 +750,17 @@ final class Jungle: Habitat {
             out = lane(c, r, t)
         case Mat.ground:
             out = groundCell(buf, c, r, i, t)
+            out.1 *= Jungle.shade(lit, buf.par[i])
         case Mat.water:
             out = waterCell(buf, c, r, i, t)
+            out.1 *= Jungle.shade(lit, buf.par[i])
             solid = true
         case Mat.trunk:
             out = trunkCell(buf, c, r, i)
             solid = true
         case Mat.rock:
             out = rockCell(buf, c, r, i)
+            out.1 *= Jungle.shade(lit, buf.par[i])
             solid = true
         case Mat.foliage:
             let p = buf.par[i]
