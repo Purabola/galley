@@ -1,5 +1,6 @@
 import Foundation
 import simd
+import Darwin
 import AsciiCore
 
 /// The checks of the V2 wild engine: one line per check, exit non-zero on any failure.
@@ -508,6 +509,595 @@ do {
     let p90 = times[Int(Double(times.count) * 0.9)]
     expect(median < 4.0, "cost",
            "TestPlace with 3 probes at 230x75: render median \(String(format: "%.3f", median)) ms (p90 \(String(format: "%.3f", p90)) ms, max \(String(format: "%.3f", times.last ?? 0)) ms), under 4 ms = \(median < 4.0)")
+}
+
+// MARK: (k) Shade: light, ramp, rim, colour, band
+
+do {
+    // light: the formula, the facing term, the haze, and the explicit weights
+    var cam = Camera()
+    cam.pos = V3(0, 0.5, 5)
+    cam.right = V3(1, 0, 0)
+    cam.up = V3(0, 1, 0)
+    cam.fwd = V3(0, 0, -1)
+    cam.focal = 100
+    cam.aspect = 2
+    cam.cx = 0
+    cam.cy = 0
+    cam.hazeFrom = 4.7
+    let near = V3(0, 0, 2)
+    let far = V3(0, 0, -2)
+    let light = norm(V3(-0.4, 0.8, 0.4))
+    let normals: [V3] = [V3(0, 0, 1), V3(1, 0, 0), V3(0, 1, 0), V3(0, 0, -1), norm(V3(0.3, -0.5, 0.8)),
+                         norm(V3(0, 0.5, 1))]
+    var formulaOK = true
+    var formulaWorst: Float = 0
+    for n in normals {
+        for p in [near, far] {
+            let toCam = norm(cam.pos - p)
+            let f = max(0, simd_dot(n, toCam))
+            let z = cam.project(p).z
+            let exp = min(0.3 + 0.5 * max(0, simd_dot(n, light)) + 0.3 * f * f, 1) * (0.45 + 0.55 * cam.fog(z))
+            let got = Shade.lum(normal: n, at: p, cam: cam, light: light)
+            let err = abs(got - exp)
+            formulaWorst = max(formulaWorst, err)
+            if !(err < 1e-5) { formulaOK = false }
+        }
+    }
+    // explicit weights: ambient only, sun only, facing only
+    let toEye = norm(cam.pos - near)
+    let amb = Shade.lum(normal: toEye, at: near, cam: cam, light: light, ambient: 0.4, sun: 0, facing: 0)
+    let sun = Shade.lum(normal: light, at: near, cam: cam, light: light, ambient: 0, sun: 1, facing: 0)
+    let face = Shade.lum(normal: toEye, at: near, cam: cam, light: light, ambient: 0, sun: 0, facing: 0.25)
+    let nearFog = cam.fog(cam.project(near).z)
+    let weightsOK = abs(amb - 0.4 * (0.45 + 0.55 * nearFog)) < 1e-5
+        && abs(sun - 1 * (0.45 + 0.55 * nearFog)) < 1e-5
+        && abs(face - 0.25 * (0.45 + 0.55 * nearFog)) < 1e-5
+    // facing the eye with the light behind the eye: brightest on the eye-facing normal, lower toward the silhouette
+    let on = Shade.lum(normal: toEye, at: near, cam: cam, light: toEye)
+    let half = Shade.lum(normal: norm(toEye + V3(1, 0, 0)), at: near, cam: cam, light: toEye)
+    let edge = Shade.lum(normal: norm(simd_cross(toEye, V3(0, 1, 0))), at: near, cam: cam, light: toEye)
+    let directionOK = on > half && half > edge && abs(on - 1) < 1e-5 && abs(edge - 0.3) < 1e-5
+    // fog: the same normal far off is dimmer, by the haze at its depth
+    let nearL = Shade.lum(normal: toEye, at: near, cam: cam, light: toEye)
+    let farL = Shade.lum(normal: toEye, at: far, cam: cam, light: toEye)
+    let farFog = cam.fog(cam.project(far).z)
+    let fogOK = farFog < 1 && abs(farL - 1 * (0.45 + 0.55 * farFog)) < 1e-5 && farL < nearL
+    // a normal that is not a number gives a finite value, the ambient term
+    let nanL = Shade.lum(normal: V3(.nan, .nan, .nan), at: near, cam: cam, light: light)
+    let nanOK = nanL.isFinite && abs(nanL - 0.3 * (0.45 + 0.55 * nearFog)) < 1e-5
+    expect(formulaOK && weightsOK && directionOK && fogOK && nanOK, "shade lum",
+           "formula matches for \(normals.count) normals x 2 depths (worst err \(String(format: "%.2e", formulaWorst))), explicit weights = \(weightsOK), eye-facing \(String(format: "%.3f", on)) > half \(String(format: "%.3f", half)) > silhouette \(String(format: "%.3f", edge)) = \(directionOK), fog near \(String(format: "%.3f", nearL)) > far \(String(format: "%.3f", farL)) = \(fogOK), NaN normal -> \(String(format: "%.3f", nanL)) finite = \(nanOK)")
+
+    // colour: base x (floor + k x lum)
+    let base = rgb(200, 120, 60)
+    let c1 = Shade.color(base, lum: 0.5)
+    let c1exp = base * (0.36 + 0.7 * 0.5)
+    let c2 = Shade.color(base, lum: 0.25, floor: 0.2, k: 0.5)
+    let c2exp = base * (0.2 + 0.5 * 0.25)
+    let cNaN = Shade.color(base, lum: .nan)
+    let colorOK = simd_distance(c1, c1exp) < 1e-6 && simd_distance(c2, c2exp) < 1e-6
+        && finite(cNaN) && simd_distance(cNaN, base * 0.36) < 1e-6
+    expect(colorOK, "shade color",
+           "lum 0.5 -> \(String(format: "%.4f", c1.x))/\(String(format: "%.4f", c1exp.x)) (floor 0.36 k 0.7), explicit -> \(String(format: "%.4f", c2.x))/\(String(format: "%.4f", c2exp.x)), NaN -> finite \(finite(cNaN)) = \(colorOK)")
+
+    // ramp: mapping table for 0, 0.25, 0.5, 0.75, 1 and NaN
+    let rampText = " .:-=+*#%@"
+    let bytes = Array(rampText.utf8)
+    let n = Float(bytes.count)
+    let gamma: Float = 0.85
+    let ramp = Ramp(rampText)
+    var rampOK = ramp.count == bytes.count
+    var table: [String] = []
+    for l: Float in [0, 0.25, 0.5, 0.75, 1] {
+        let idx = min(Int(pow(clamp01(l), gamma) * n), bytes.count - 1)
+        let exp = bytes[idx]
+        let got = ramp.glyph(l)
+        if got != exp { rampOK = false }
+        table.append("\(l)->\(got == 32 ? "_" : String(UnicodeScalar(got)))")
+    }
+    let nanGlyph = ramp.glyph(.nan)
+    let nanRampOK = nanGlyph == bytes[0]
+    let clampRampOK = ramp.glyph(-1) == bytes[0] && ramp.glyph(.infinity) == bytes[bytes.count - 1]
+        && ramp.glyph(2) == bytes[bytes.count - 1]
+    let linear = Ramp("ab", gamma: 1)
+    let gammaOK = linear.glyph(0.2) == ch("a") && linear.glyph(0.5) == ch("b")
+        && Ramp("ab", gamma: .nan).glyph(0.5) == Ramp("ab").glyph(0.5)
+    let emptyRampOK = Ramp("").glyph(0.5) == 0 && Ramp("").count == 0
+    expect(rampOK && nanRampOK && clampRampOK && gammaOK && emptyRampOK, "ramp",
+           "Ramp(\" .:-=+*#%@\", gamma 0.85): \(table.joined(separator: " ")), NaN -> first glyph (space) = \(nanRampOK), -1/inf/2 clamp = \(clampRampOK), gamma 1 and bad gamma = \(gammaOK), empty = \(emptyRampOK)")
+}
+
+// MARK: (k2) Shade.band
+
+do {
+    let count: Float = 4, duty: Float = 0.5
+    let width = duty / count
+    var boundsOK = true
+    for k in 0..<4 {
+        let start = Float(k) / count
+        let mid = start + width * 0.5
+        let justBefore = start + width - 1e-4
+        let justAfter = start + width + 1e-4
+        if !Shade.band(mid, count: count, duty: duty) { boundsOK = false }
+        if !Shade.band(justBefore, count: count, duty: duty) { boundsOK = false }
+        if Shade.band(justAfter, count: count, duty: duty) { boundsOK = false }
+        if k > 0 && Shade.band(start - 1e-4, count: count, duty: duty) { boundsOK = false }
+    }
+    // count transitions of a fine sampling: 8 for 4 half-bands ending at 1 (the last falls off at u = 1)
+    var transitions = 0
+    var prev = Shade.band(0, count: count, duty: duty)
+    let samples = 4000
+    for k in 1...samples {
+        let u = Float(k) / Float(samples)
+        let on = Shade.band(u, count: count, duty: duty)
+        if on != prev { transitions += 1 }
+        prev = on
+    }
+    let edgesOK = transitions == 8
+    let fullOn = (0...10).allSatisfy { Shade.band(Float($0) / 10, count: count, duty: 1) }
+    let allOff = (0...10).allSatisfy { !Shade.band(Float($0) / 10, count: count, duty: 0) }
+    let badOK = !Shade.band(0.5, count: 0, duty: 0.5) && !Shade.band(0.5, count: -3, duty: 0.5)
+        && !Shade.band(.nan, count: count, duty: duty) && !Shade.band(0.5, count: count, duty: .nan)
+        && !Shade.band(0.5, count: .nan, duty: duty) && !Shade.band(0.5, count: count, duty: -1)
+    // wobble: zero wobble is the plain bands; a wobble moves some edges
+    var wobbleSame = true
+    var wobbleMoved = false
+    for k in 0..<200 {
+        let u = (Float(k) + 0.5) / 200
+        let plain = Shade.band(u, count: count, duty: duty)
+        if Shade.band(u, count: count, duty: duty, wobble: 0) != plain { wobbleSame = false }
+        if Shade.band(u, count: count, duty: duty, wobble: 0.2) != plain { wobbleMoved = true }
+    }
+    let wobbleOK = wobbleSame && wobbleMoved
+    expect(boundsOK && edgesOK && fullOn && allOff && badOK && wobbleOK, "shade band",
+           "4 bands of duty 0.5 in [0,1): starts/mids/ends on = \(boundsOK), \(transitions) transitions sampled 4000 (want 8) = \(edgesOK), duty 1 all on = \(fullOn), duty 0 all off = \(allOff), count 0/negative and NaN off = \(badOK), wobble 0 same and 0.2 moves = \(wobbleOK)")
+}
+
+// MARK: (k3) Shade.rim through Probe.cell: dark rim, bright silhouette, part boundary, another animal, threshold
+
+do {
+    let scene = WildScene(place: testPlace, grid: smallGrid, seed: 1, options: probeOptions(count: 1))
+    guard let probe = scene.troupe(probeKey)?.animals.first else {
+        expect(false, "shade rim", "no probe")
+        exit(1)
+    }
+    let cols = 12, rows = 7
+    let buf = CellBuffer(cols: cols, rows: rows)
+    let ids = Pen.Ids(100..<108)
+    // rows 1...5: part 0 (oid 100) cols 1...3, part 1 (oid 101) cols 4...5, another animal (oid 500) cols 6...7
+    for r in 1...5 {
+        for c in 1...7 {
+            let i = r * cols + c
+            buf.mat[i] = Mat.creature
+            buf.depth[i] = 5
+            switch c {
+            case 1...3: buf.oid[i] = 100
+            case 4...5: buf.oid[i] = 101
+            default: buf.oid[i] = 500
+            }
+            buf.lum[i] = 0.8
+        }
+    }
+    var cursor = Patch.Cursor(buf)
+    func cellAt(_ c: Int, _ r: Int) -> (glyph: UInt8, color: V3) {
+        cursor.cell(probe, c, r, r * cols + c, ids: ids)
+    }
+    // dark silhouette cell: col 1 is the left edge of part 0
+    let iDark = 3 * cols + 1
+    buf.lum[iDark] = 0.2
+    var e = buf.rim(1, 3)
+    let darkGot = cellAt(1, 3).glyph
+    let darkExp = rimGlyph(e.gx, e.gy, round: true)
+    let darkOK = e.edge && darkGot == darkExp
+    // bright silhouette cell: keeps the ramp instead of an outline
+    buf.lum[iDark] = 0.8
+    let brightGot = cellAt(1, 3).glyph
+    let brightOK = brightGot == Ramp(" .:-=+*#%@").glyph(0.8) && brightGot != darkExp
+    // exactly on the threshold: lum < below is false, so the ramp
+    buf.lum[iDark] = 0.5
+    let atGot = cellAt(1, 3).glyph
+    let atOK = atGot == Ramp(" .:-=+*#%@").glyph(0.5)
+    buf.lum[iDark] = 0.4999
+    let belowGot = cellAt(1, 3).glyph
+    let belowOK = belowGot == darkExp
+    // part boundary in the light: col 3 of part 0 borders part 1 (col 4), same animal
+    let iPart = 3 * cols + 3
+    buf.lum[iPart] = 0.9
+    e = buf.rim(3, 3)
+    let partGot = cellAt(3, 3).glyph
+    let partExp = rimGlyph(e.gx, e.gy, round: true)
+    let partOK = e.edge && partGot == partExp && partGot != Ramp(" .:-=+*#%@").glyph(0.9)
+    // boundary with another animal's part: no outline in the light
+    let iOther = 3 * cols + 5
+    buf.lum[iOther] = 0.9
+    e = buf.rim(5, 3)
+    let otherGot = cellAt(5, 3).glyph
+    let otherOK = e.edge && otherGot == Ramp(" .:-=+*#%@").glyph(0.9)
+    // interior: no rim at all, even in the dark
+    let iMid = 3 * cols + 2
+    buf.lum[iMid] = 0.2
+    let interiorGot = cellAt(2, 3).glyph
+    let interiorOK = !buf.rim(2, 3).edge && interiorGot == Ramp(" .:-=+*#%@").glyph(0.2)
+    // color: finite, and from Shade.color
+    buf.lum[iDark] = 0.2
+    let col = cellAt(1, 3).color
+    let base = lerp(rgb(120, 104, 70), rgb(224, 206, 150), 0.2)
+    let colOK = finite(col) && simd_distance(col, Shade.color(base, lum: 0.2, floor: 0.3, k: 0.6)) < 1e-6
+    // Pen.Ids.owns: a run owns its own ids and nothing else
+    let ownsOK = ids.owns(100) && ids.owns(107) && !ids.owns(99) && !ids.owns(108) && Pen.Ids(5..<5).owns(5)
+    expect(darkOK && brightOK && atOK && belowOK && partOK && otherOK && interiorOK && colOK && ownsOK,
+           "shade rim",
+           "dark silhouette rim = \(darkOK), bright silhouette ramp = \(brightOK), lum 0.5 -> ramp = \(atOK), lum 0.4999 -> rim = \(belowOK), part boundary in the light -> rim = \(partOK), another animal -> ramp = \(otherOK), interior dark -> ramp = \(interiorOK), colour = \(colOK), Ids.owns = \(ownsOK)")
+}
+
+// MARK: (l) light smoothing: kernel, rim blend, parts apart, factor 0, NaN
+
+do {
+    let cols = 16, rows = 10
+    func kernelExpected(_ buf: CellBuffer, _ orig: [Float], _ c: Int, _ r: Int) -> Float {
+        let i = r * cols + c
+        let oid = buf.oid[i]
+        let own = orig[i]
+        var num: Float = 0, den: Float = 0
+        for dr in -1...1 {
+            let rr = r + dr
+            if rr < 0 || rr >= rows { continue }
+            let wr: Float = dr == 0 ? 2 : 1
+            for dc in -1...1 {
+                let cc = c + dc
+                if cc < 0 || cc >= cols { continue }
+                let j = rr * cols + cc
+                if buf.mat[j] != Mat.creature || buf.oid[j] != oid { continue }
+                let w = wr * (dc == 0 ? 2 : 1)
+                num += w * orig[j]
+                den += w
+            }
+        }
+        let avg = num / den
+        let target = buf.rim(c, r).edge ? 0.5 * own + 0.5 * avg : avg
+        return target
+    }
+    // one part, alternating light 0.2 / 0.8 per cell
+    let one = CellBuffer(cols: cols, rows: rows)
+    for r in 1..<9 {
+        for c in 2..<14 {
+            let i = r * cols + c
+            one.mat[i] = Mat.creature
+            one.oid[i] = 100
+            one.depth[i] = 5
+            one.lum[i] = (c + r) % 2 == 0 ? 0.2 : 0.8
+        }
+    }
+    let orig = one.lum
+    var scratch = [Float](repeating: 0, count: cols * rows)
+    WildScene.smoothLights(one, scratch: &scratch, factor: { _ in 1 })
+    var worstInterior: Float = 0
+    for r in 2..<8 {
+        for c in 3..<13 {
+            worstInterior = max(worstInterior, abs(one.lum[r * cols + c] - 0.5))
+        }
+    }
+    let interiorOK = worstInterior <= 0.1
+    var kernelOK = true
+    var rimBlended = 0
+    var worstKernel: Float = 0
+    for r in 0..<rows {
+        for c in 0..<cols {
+            let i = r * cols + c
+            guard one.mat[i] == Mat.creature else { continue }
+            let exp = kernelExpected(one, orig, c, r)
+            let err = abs(one.lum[i] - exp)
+            worstKernel = max(worstKernel, err)
+            if !(err < 1e-5) { kernelOK = false }
+            if one.rim(c, r).edge { rimBlended += 1 }
+        }
+    }
+    // a rim cell differs from its full average, dragged 50/50 toward its own value
+    let rimCell = 1 * cols + 2
+    var rimNotPlain = true
+    do {
+        // plain neighbourhood average for the rim cell at (2, 1)
+        let c = 2, r = 1
+        let oid = one.oid[r * cols + c]
+        var num: Float = 0, den: Float = 0
+        for dr in -1...1 {
+            let rr = r + dr
+            if rr < 0 || rr >= rows { continue }
+            let wr: Float = dr == 0 ? 2 : 1
+            for dc in -1...1 {
+                let cc = c + dc
+                if cc < 0 || cc >= cols { continue }
+                let j = rr * cols + cc
+                if one.mat[j] != Mat.creature || one.oid[j] != oid { continue }
+                let w = wr * (dc == 0 ? 2 : 1)
+                num += w * orig[j]
+                den += w
+            }
+        }
+        let avg = num / den
+        let plain = orig[r * cols + c] + (avg - orig[r * cols + c])
+        if abs(one.lum[rimCell] - plain) < 1e-4 { rimNotPlain = false }
+        if abs(one.lum[rimCell] - (0.5 * orig[r * cols + c] + 0.5 * avg)) > 1e-5 { rimNotPlain = false }
+    }
+    // factor 0 leaves every light as it was
+    let zero = CellBuffer(cols: cols, rows: rows)
+    for i in 0..<(cols * rows) { zero.mat[i] = one.mat[i]; zero.oid[i] = one.oid[i]; zero.depth[i] = one.depth[i]; zero.lum[i] = orig[i] }
+    var scratchZero = [Float](repeating: 0, count: cols * rows)
+    WildScene.smoothLights(zero, scratch: &scratchZero, factor: { _ in 0 })
+    let zeroOK = zero.lum == orig
+    // two adjacent parts do not mix
+    let two = CellBuffer(cols: cols, rows: 6)
+    for r in 1..<5 {
+        for c in 1..<15 {
+            let i = r * cols + c
+            two.mat[i] = Mat.creature
+            two.depth[i] = 5
+            if c < 7 {
+                two.oid[i] = 100
+                two.lum[i] = 0.2
+            } else {
+                two.oid[i] = 101
+                two.lum[i] = 0.8
+            }
+        }
+    }
+    var scratchTwo = [Float](repeating: 0, count: cols * 6)
+    WildScene.smoothLights(two, scratch: &scratchTwo, factor: { _ in 1 })
+    var mixOK = true
+    var worstMix: Float = 0
+    for r in 0..<6 {
+        for c in 0..<cols {
+            let i = r * cols + c
+            guard two.mat[i] == Mat.creature else { continue }
+            let want: Float = two.oid[i] == 100 ? 0.2 : 0.8
+            worstMix = max(worstMix, abs(two.lum[i] - want))
+            if abs(two.lum[i] - want) > 1e-5 { mixOK = false }
+        }
+    }
+    let seamA = two.lum[3 * cols + 6], seamB = two.lum[3 * cols + 7]
+    // a light that is not a number comes out finite; a factor that is not a number turns the pass off
+    let nanBuf = CellBuffer(cols: 4, rows: 3)
+    for c in 0..<4 {
+        let i = 1 * 4 + c
+        nanBuf.mat[i] = Mat.creature
+        nanBuf.oid[i] = 1
+        nanBuf.depth[i] = 5
+        nanBuf.lum[i] = c == 1 ? .nan : 0.4
+    }
+    var scratchNaN = [Float](repeating: 0, count: 12)
+    WildScene.smoothLights(nanBuf, scratch: &scratchNaN, factor: { _ in 1 })
+    let nanLumOK = nanBuf.lum.allSatisfy { $0.isFinite }
+    let nanFactorBuf = CellBuffer(cols: 4, rows: 3)
+    for c in 0..<4 {
+        let i = 1 * 4 + c
+        nanFactorBuf.mat[i] = Mat.creature
+        nanFactorBuf.oid[i] = 1
+        nanFactorBuf.depth[i] = 5
+        nanFactorBuf.lum[i] = 0.4
+    }
+    var scratchNF = [Float](repeating: 0, count: 12)
+    WildScene.smoothLights(nanFactorBuf, scratch: &scratchNF, factor: { _ in .nan })
+    var nanFactorOK = true
+    for i in 0..<nanFactorBuf.count where nanFactorBuf.mat[i] == Mat.creature {
+        if abs(nanFactorBuf.lum[i] - 0.4) >= 1e-6 { nanFactorOK = false }
+    }
+    expect(interiorOK && kernelOK && rimNotPlain && rimBlended > 0, "smoothing kernel",
+           "alternating 0.2/0.8 one part: interior worst |lum - 0.5| = \(String(format: "%.4f", worstInterior)) <= 0.1 = \(interiorOK), all cells match [1,2,1]x[1,2,1] same-oid average with 50/50 rim blend (worst err \(String(format: "%.2e", worstKernel)), \(rimBlended) rim cells) = \(kernelOK), rim cell is half its own = \(rimNotPlain)")
+    expect(zeroOK && mixOK && nanLumOK && nanFactorOK, "smoothing parts",
+           "factor 0 unchanged = \(zeroOK), two adjacent parts (0.2 | 0.8) keep their values, worst drift \(String(format: "%.5f", worstMix)) = \(mixOK), seam cells \(String(format: "%.2f", seamA))/\(String(format: "%.2f", seamB)), NaN light finite = \(nanLumOK), NaN factor leaves lights = \(nanFactorOK)")
+
+    // Species.smoothing: default 1, kept in 0...1
+    let plain = Species(key: "x", name: "x", names: "xs", about: "", realms: [.ground], size: 1)
+    let zeroS = Species(key: "x", name: "x", names: "xs", about: "", realms: [.ground], size: 1, smoothing: 0)
+    let over = Species(key: "x", name: "x", names: "xs", about: "", realms: [.ground], size: 1, smoothing: 2)
+    let neg = Species(key: "x", name: "x", names: "xs", about: "", realms: [.ground], size: 1, smoothing: -1)
+    let nanS = Species(key: "x", name: "x", names: "xs", about: "", realms: [.ground], size: 1, smoothing: .nan)
+    let speciesOK = plain.smoothing == 1 && probeType.species.smoothing == 1 && zeroS.smoothing == 0
+        && over.smoothing == 1 && neg.smoothing == 0 && nanS.smoothing == 0
+    expect(speciesOK, "species smoothing",
+           "default = \(plain.smoothing), probe = \(probeType.species.smoothing), 0 -> \(zeroS.smoothing), 2 -> \(over.smoothing), -1 -> \(neg.smoothing), NaN -> \(nanS.smoothing)")
+}
+
+// MARK: (m) probe and tiger renders: smoothing reduces glyph changes along body rows
+
+do {
+    let big = Grid(cols: 230, rows: 75, cellAspect: 2)
+    // transitions between adjacent cells of one species along each row of the frame
+    func changes(of key: String, _ scene: WildScene) -> (changes: Int, cells: Int) {
+        let n = scene.cols * scene.rows
+        guard scene.glyphs.count == n else { return (0, 0) }
+        let who = scene.cellSpecies()
+        var changes = 0, cells = 0
+        for r in 0..<scene.rows {
+            let base = r * scene.cols
+            var prev: UInt8 = 0
+            var prevOurs = false
+            for c in 0..<scene.cols {
+                let i = base + c
+                let g = scene.glyphs[i]
+                let ours = g != 0 && who[i] == key
+                if ours {
+                    cells += 1
+                    if prevOurs && g != prev { changes += 1 }
+                }
+                prev = g
+                prevOurs = ours
+            }
+        }
+        return (changes, cells)
+    }
+    func probeScene(_ smoothing: Float?) -> WildScene {
+        let s = WildScene(place: testPlace, grid: big, seed: 12_345, options: probeOptions(count: 1, spread: 0.2))
+        s.smoothingOverride = smoothing
+        for _ in 0..<90 { s.advance(1.0 / 60.0) }
+        s.render()
+        return s
+    }
+    let pOff = changes(of: probeKey, probeScene(0))
+    let pOn = changes(of: probeKey, probeScene(nil))
+    let probeDrop = pOff.changes > 0 ? 1 - Double(pOn.changes) / Double(pOff.changes) : 0
+
+    guard let jungle = Places.all.first(where: { $0.place.key == "jungle" }) else {
+        expect(false, "probe and tiger smoothing", "no jungle place in Places.all")
+        exit(1)
+    }
+    func tigerScene(_ smoothing: Float?) -> WildScene {
+        let s = WildScene(place: jungle, grid: big, seed: 12_345)
+        s.smoothingOverride = smoothing
+        for _ in 0..<1200 { s.advance(1.0 / 60.0) }
+        s.render()
+        return s
+    }
+    let tOff = changes(of: "tiger", tigerScene(0))
+    let tOn = changes(of: "tiger", tigerScene(nil))
+    let tigerDrop = tOff.changes > 0 ? 1 - Double(tOn.changes) / Double(tOff.changes) : 0
+
+    // the tiger's shaded fill: the glyphs the ramp picks from its light. Rim and mark glyphs are fixed rules, so
+    // the smoothing pass can only change the fill glyph runs; count changes between neighbouring fill cells.
+    let rimOrMark = Set<UInt8>("()-_/\\|".utf8)
+    func fillChanges(by key: String, _ scene: WildScene) -> (changes: Int, cells: Int, rows: Int) {
+        let who = scene.cellSpecies()
+        var total = 0, cells = 0, rows = 0
+        for r in 0..<scene.rows {
+            let base = r * scene.cols
+            var prev: UInt8 = 0
+            var prevFill = false
+            var rowChanges = 0
+            for c in 0..<scene.cols {
+                let i = base + c
+                let g = scene.glyphs[i]
+                let fill = g != 0 && who[i] == key && !rimOrMark.contains(g)
+                if fill {
+                    cells += 1
+                    if prevFill && g != prev {
+                        total += 1
+                        rowChanges += 1
+                    }
+                }
+                prev = g
+                prevFill = fill
+            }
+            if rowChanges > 0 { rows += 1 }
+        }
+        return (total, cells, rows)
+    }
+    let fOff = fillChanges(by: "tiger", tigerScene(0))
+    let fOn = fillChanges(by: "tiger", tigerScene(nil))
+    let fillDrop = fOff.changes > 0 ? 1 - Double(fOn.changes) / Double(fOff.changes) : 0
+    let ok = fOff.changes > 0 && fOn.cells > 0 && fillDrop >= 0.10 && pOn.changes <= pOff.changes
+    expect(ok, "probe and tiger smoothing",
+           "230x75, seed 12345: probe (test place, 90 steps) \(pOn.cells) cells, glyph changes along its body rows \(pOff.changes) -> \(pOn.changes) (drop \(String(format: "%.1f", probeDrop * 100))%); tiger (Jungle, 20 s, \(tOn.cells) cells) all glyph changes \(tOff.changes) -> \(tOn.changes) (drop \(String(format: "%.1f", tigerDrop * 100))%), shaded-fill glyph changes \(fOff.changes) -> \(fOn.changes) (drop \(String(format: "%.1f", fillDrop * 100))%, must be >= 10%, over \(fOn.rows) rows of \(fOn.cells) fill cells)")
+}
+
+// MARK: (n) cost: smoothing in the Jungle at 230x75 with three tigers
+
+do {
+    if let jungle = Places.all.first(where: { $0.place.key == "jungle" }) {
+        var opts = SceneOptions()
+        for type in Creatures.all {
+            let key = type.species.key
+            if key == "tiger" {
+                opts.species[key] = SpeciesOptions(on: true, count: 3, spread: 0.35)
+            } else {
+                opts.species[key] = SpeciesOptions(on: false)
+            }
+        }
+        let big = Grid(cols: 230, rows: 75, cellAspect: 2)
+        let scene = WildScene(place: jungle, grid: big, seed: 0x5EED_0001, options: opts)
+        for _ in 0..<1200 { scene.advance(1.0 / 60.0) }
+        scene.smoothingOverride = 1
+        for _ in 0..<8 { scene.render() }
+        let cells = scene.drawnCells(of: "tiger")
+        // process CPU time: other work on the machine cannot stretch it the way it stretches the wall clock
+        func cpuNanos() -> UInt64 {
+            var ts = timespec()
+            clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts)
+            return UInt64(ts.tv_sec) * 1_000_000_000 + UInt64(ts.tv_nsec)
+        }
+        func timed(_ smoothing: Float?) -> Double {
+            scene.smoothingOverride = smoothing
+            let t0 = cpuNanos()
+            scene.render()
+            let t1 = cpuNanos()
+            return Double(t1 - t0) / 1_000_000.0
+        }
+        var diffs: [Double] = []
+        var onTimes: [Double] = []
+        var offTimes: [Double] = []
+        let pairs = 120
+        for k in 0..<pairs {
+            if k % 2 == 0 {
+                let a = timed(1), b = timed(0)
+                onTimes.append(a)
+                offTimes.append(b)
+                diffs.append(a - b)
+            } else {
+                let b = timed(0), a = timed(1)
+                onTimes.append(a)
+                offTimes.append(b)
+                diffs.append(a - b)
+            }
+        }
+        let meanDiff = diffs.reduce(0, +) / Double(max(diffs.count, 1))
+        let medOn = onTimes.sorted()[max(onTimes.count / 2, 0)]
+        let medOff = offTimes.sorted()[max(offTimes.count / 2, 0)]
+        let medDiff = medOn - medOff
+        let under = meanDiff < 0.3
+        expect(under, "smoothing cost",
+               "Jungle 230x75, 3 tigers (\(cells) cells) at 20 s: smoothing adds \(String(format: "%.3f", meanDiff)) ms/frame of CPU time (mean of \(pairs) paired renders, on \(String(format: "%.3f", medOn)) ms vs off \(String(format: "%.3f", medOff)) ms, median diff \(String(format: "%.3f", medDiff)) ms); must be under 0.3 ms = \(under)")
+    } else {
+        expect(false, "smoothing cost", "no jungle place in Places.all")
+    }
+}
+
+// MARK: (o) smoothing edges: empty buffer, factor above 1, scene override values
+
+do {
+    // an empty buffer passes through without touching anything
+    let empty = CellBuffer(cols: 0, rows: 0)
+    var scratchEmpty: [Float] = []
+    WildScene.smoothLights(empty, scratch: &scratchEmpty, factor: { _ in 1 })
+    let emptyOK = empty.count == 0 && empty.lum.isEmpty
+
+    // a factor above 1 is the full pass
+    func checkerBuffer() -> CellBuffer {
+        let b = CellBuffer(cols: 12, rows: 8)
+        for r in 1..<7 {
+            for c in 1..<11 {
+                let i = r * 12 + c
+                b.mat[i] = Mat.creature
+                b.oid[i] = 100
+                b.depth[i] = 5
+                b.lum[i] = (c + r) % 2 == 0 ? 0.2 : 0.8
+            }
+        }
+        return b
+    }
+    let one = checkerBuffer(), two = checkerBuffer()
+    var s1 = [Float](repeating: 0, count: 12 * 8), s2 = [Float](repeating: 0, count: 12 * 8)
+    WildScene.smoothLights(one, scratch: &s1, factor: { _ in 1 })
+    WildScene.smoothLights(two, scratch: &s2, factor: { _ in 2.5 })
+    let clampOK = one.lum == two.lum
+
+    // the scene's override: 0, negative and NaN all turn it off; 2 is the same as 1
+    func probeGlyphs(_ override: Float?) -> [UInt8] {
+        let s = WildScene(place: testPlace, grid: smallGrid, seed: 123, options: probeOptions(count: 2, spread: 0.2))
+        s.smoothingOverride = override
+        for _ in 0..<30 { s.advance(1.0 / 60.0) }
+        s.render()
+        return s.glyphs
+    }
+    let offGlyphs = probeGlyphs(0)
+    let nanGlyphs = probeGlyphs(.nan)
+    let negGlyphs = probeGlyphs(-1)
+    let oneGlyphs = probeGlyphs(1)
+    let twoGlyphs = probeGlyphs(2)
+    let defaultGlyphs = probeGlyphs(nil)
+    let overrideOK = offGlyphs == nanGlyphs && offGlyphs == negGlyphs && oneGlyphs == twoGlyphs
+        && oneGlyphs == defaultGlyphs && oneGlyphs != offGlyphs
+    expect(emptyOK && clampOK && overrideOK, "smoothing edges",
+           "empty buffer = \(emptyOK), factor 2.5 same as 1 = \(clampOK), override 0/NaN/-1 alike = \(offGlyphs == nanGlyphs && offGlyphs == negGlyphs), override 1/2/nil alike = \(oneGlyphs == twoGlyphs && oneGlyphs == defaultGlyphs), 1 differs from 0 = \(oneGlyphs != offGlyphs)")
 }
 
 if failures > 0 {

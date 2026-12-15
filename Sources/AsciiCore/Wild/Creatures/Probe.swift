@@ -25,7 +25,10 @@ final class Probe: Creature {
     private var goal: V3
     private var speed: Float = 1
 
-    private static let ramp = Array(".:-=+*#%".utf8)
+    /// the hide, light to heavy: a short ramp with a blank at its dark end
+    private static let ramp = Ramp(" .:-=+*#%@")
+    private static let pale = rgb(224, 206, 150)
+    private static let dark = rgb(120, 104, 70)
 
     init(_ birth: Birth) {
         var dice = birth.dice
@@ -93,13 +96,15 @@ final class Probe: Creature {
         let f = facing
         let up = norm(V3(0, 1, 0) - f * f.y, V3(0, 1, 0))
         let side = simd_cross(f, up)
+        // An oval half a body long and 0.35 of it thick: the light comes from Shade, the shared recipe.
         func point(_ i: Int, _ j: Int) -> Vtx {
             let a = Float.pi * Float(i) / Float(rings), b = TAU * Float(j) / Float(around)
-            let n = f * cos(a) + (up * cos(b) + side * sin(b)) * sin(a)
-            let at = pos + f * (0.5 * s * cos(a)) + (n - f * cos(a)) * (0.35 * s)
+            let radial = up * cos(b) + side * sin(b)
+            let at = pos + f * (0.5 * s * cos(a)) + radial * (0.35 * s * sin(a))
+            let n = norm(f * (cos(a) / 0.5) + radial * (sin(a) / 0.35), f)
             let sp = cam.project(at)
-            let lit = 0.25 + 0.75 * max(0, simd_dot(n, world.light))
-            return Vtx(s: sp, lum: lit * (0.45 + 0.55 * cam.fog(sp.z)), p: V3(Float(j) / Float(around), 0, 0))
+            let lum = Shade.lum(normal: n, at: at, cam: cam, light: world.light)
+            return Vtx(s: sp, lum: lum, p: V3(Float(j) / Float(around), 0, 0))
         }
         for i in 0..<rings {
             for j in 0..<around {
@@ -112,14 +117,11 @@ final class Probe: Creature {
 
     func cell(_ patch: Patch) -> (glyph: UInt8, color: V3) {
         let l = patch.lum.isFinite ? clamp01(patch.lum) : 0
-        let rim = patch.rim()
-        let pale = rgb(224, 206, 150), dark = rgb(120, 104, 70)
-        if rim.edge {
-            let g = rimGlyph(rim.gx, rim.gy, round: true)
-            return (g, lerp(dark, pale, l) * (0.45 + 0.55 * l))
+        let base = lerp(Probe.dark, Probe.pale, l)
+        // the rim where the form turns away from the light; the rim between parts always shows
+        if let g = Shade.rim(patch, lum: l) {
+            return (g, Shade.color(base, lum: l, floor: 0.3, k: 0.6))
         }
-        let ramp = Probe.ramp
-        let idx = min(Int(l * Float(ramp.count)), ramp.count - 1)
-        return (ramp[idx], lerp(dark, pale, l) * (0.3 + 0.7 * l))
+        return (Probe.ramp.glyph(l), Shade.color(base, lum: l))
     }
 }

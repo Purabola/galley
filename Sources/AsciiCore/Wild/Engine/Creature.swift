@@ -52,11 +52,14 @@ public struct Species {
     public let knobs: [Knob]
     /// how many of it a scene has until the user says otherwise, and how far from one size, where that is not one
     public let crowds: [SceneKind: Crowd]
+    /// How much of the scene's light smoothing its cells get: 0 off, 1 the full pass. Kept in 0...1; a value out of
+    /// range is clamped and one that is not a number is 0.
+    public let smoothing: Float
 
     /// `title`: its name with a capital unless it says otherwise.
     public init(key: String, name: String, names: String, title: String? = nil, about: String, realms: Set<Realm>,
                 home: Set<SceneKind> = [], size: Float, sizes: [SceneKind: Float] = [:], most: Int = 5, parts: Int = 8,
-                heft: Float = 1, knobs: [Knob] = [], crowds: [SceneKind: Crowd] = [:]) {
+                heft: Float = 1, knobs: [Knob] = [], crowds: [SceneKind: Crowd] = [:], smoothing: Float = 1) {
         self.key = key
         self.name = name
         self.names = names
@@ -71,6 +74,7 @@ public struct Species {
         self.heft = heft
         self.knobs = knobs
         self.crowds = crowds
+        self.smoothing = smoothing.isFinite ? clampf(smoothing, 0, 1) : 0
     }
 
     /// What a scene has of it until the user says otherwise: in each of its homes, its crowd there, or one of one size.

@@ -42,6 +42,9 @@ public final class WildScene {
     public private(set) var options: SceneOptions
     /// the species in the scene, in the order of Creatures.all
     public private(set) var troupes: [Troupe] = []
+    /// For tools and checks: the smoothing factor every species uses when set (0 off, 1 the full pass); nil uses each
+    /// species' own `Species.smoothing`. Out of range is clamped and a value that is not a number turns it off.
+    public var smoothingOverride: Float? = nil
     /// where the animals may be
     public var room: Room { place.room }
 
@@ -56,6 +59,10 @@ public final class WildScene {
     private var owners: [Creature] = []
     private var idsOf: [Pen.Ids] = []
     private var ownerSpecies: [String] = []
+    /// how much light smoothing each owner's species asks for, 0...1
+    private var ownerSmooth: [Float] = []
+    /// scratch for the smoothing pass, one light per cell; never read before it is written each frame
+    private var smoothScratch: [Float] = []
     private var kept: [Kept] = []
     /// where in `owners` each troupe's animals begin
     private var ownerFrom: [Int] = []
@@ -167,6 +174,7 @@ public final class WildScene {
         var keep: [Kept] = []
         var from: [Int] = []
         var keys: [String] = []
+        var smooth: [Float] = []
         for t in troupes {
             from.append(who.count)
             for (i, a) in t.animals.enumerated() {
@@ -179,6 +187,7 @@ public final class WildScene {
                 ids.append(Pen.Ids(run))
                 keep.append(Kept(a, room: room))
                 keys.append(t.species.key)
+                smooth.append(t.species.smoothing)
             }
         }
         ownerAt = table
@@ -187,6 +196,7 @@ public final class WildScene {
         kept = keep
         ownerFrom = from
         ownerSpecies = keys
+        ownerSmooth = smooth
     }
 
     /// Keeps the animals while the grid changes: the place is made again for the new grid.
@@ -371,6 +381,7 @@ public final class WildScene {
     }
 
     private func resolve() {
+        smoothCreatures()
         var last = (oid: -1, owner: Creature?.none, ids: Pen.Ids(0..<1), key: "")
         var patch = Patch.Cursor(buf)
         cellsBySpecies.removeAll(keepingCapacity: true)
@@ -434,6 +445,124 @@ public final class WildScene {
         if !(buf.lum[i] >= 0 && buf.lum[i] < 1e6) { buf.lum[i] = 0 }
     }
 
+    /// Smooths the light of every animal's cells before any of them is asked for its character, so that a ramp gives
+    /// long even runs of one glyph. Each species' own `smoothing` says how much of the pass it gets; `smoothingOverride`
+    /// replaces it for every species when set. Nothing is done when no animal asks for any.
+    private func smoothCreatures() {
+        let override = smoothingOverride
+        if let o = override {
+            guard o.isFinite && o > 0 else { return }
+        } else {
+            guard ownerSmooth.contains(where: { $0 > 0 }) else { return }
+        }
+        let n = cols * rows
+        if smoothScratch.count != n { smoothScratch = [Float](repeating: 0, count: n) }
+        let at = ownerAt, smooth = ownerSmooth
+        WildScene.smoothLights(buf, scratch: &smoothScratch) { oid in
+            if let o = override { return o }
+            let k = Int(oid)
+            guard k < at.count, at[k] >= 0 else { return 0 }
+            let index = Int(at[k])
+            return index < smooth.count ? smooth[index] : 0
+        }
+    }
+
+    /// The light smoothing pass itself, so that tools and checks can run it on a buffer of their own: every cell of
+    /// `Mat.creature` takes the weighted average of itself and its neighbours of the same object id (same animal, same
+    /// part), weights [1, 2, 1] across columns and [1, 2, 1] across rows. A cell on the rim of its part keeps its own
+    /// value blended 50/50 with that average, so silhouettes and part outlines keep their edge. The values are read
+    /// from `buf` and written to `scratch` first, then copied back: no cell weighs a value already overwritten.
+    /// `factor` is the share of the pass each object id gets, 0...1; 0 leaves its cells as they are, 1 is the full
+    /// pass. A light that is not a number is taken as 0.
+    public static func smoothLights(_ buf: CellBuffer, scratch: inout [Float], factor: (UInt16) -> Float) {
+        let cols = buf.cols, rows = buf.rows
+        let n = cols * rows
+        guard n > 0, cols > 0, rows > 0 else { return }
+        if scratch.count != n { scratch = [Float](repeating: 0, count: n) }
+        // the pass runs on raw pointers to the buffer's arrays, released before the copy back
+        buf.mat.withUnsafeBufferPointer { mp in
+            buf.oid.withUnsafeBufferPointer { op in
+                buf.depth.withUnsafeBufferPointer { dp in
+                    buf.lum.withUnsafeBufferPointer { lp in
+                        scratch.withUnsafeMutableBufferPointer { sp in
+                            // the same rim test as `CellBuffer.rim`, on the cells around (c, r)
+                            @inline(__always) func inside(_ c: Int, _ r: Int, _ dc: Int, _ dr: Int, _ id: UInt16,
+                                                          _ m: UInt8, _ z: Float) -> Int {
+                                let cc = c + dc, rr = r + dr
+                                if cc < 0 || rr < 0 || cc >= cols || rr >= rows { return 1 }
+                                let j = rr * cols + cc
+                                if op[j] == id && mp[j] == m { return 1 }
+                                if mp[j] != Mat.empty && dp[j] < z - 0.02 { return 1 }
+                                return 0
+                            }
+                            @inline(__always) func isEdge(_ c: Int, _ r: Int, _ id: UInt16, _ m: UInt8,
+                                                          _ z: Float) -> Bool {
+                                let l = inside(c, r, -1, 0, id, m, z), rt = inside(c, r, 1, 0, id, m, z)
+                                var edge = l == 0 || rt == 0
+                                if !edge {
+                                    let u = inside(c, r, 0, -1, id, m, z), d = inside(c, r, 0, 1, id, m, z)
+                                    if u == 0 && d == 0 { return false }
+                                    if u == 0 {
+                                        edge = inside(c, r, 0, 2, id, m, z) == 1 && inside(c, r, 0, 3, id, m, z) == 1
+                                    }
+                                    if d == 0 {
+                                        edge = inside(c, r, 0, -2, id, m, z) == 1 && inside(c, r, 0, -3, id, m, z) == 1
+                                    }
+                                }
+                                return edge
+                            }
+                            @inline(__always) func same(_ j: Int, _ id: UInt16) -> Bool {
+                                mp[j] == Mat.creature && op[j] == id
+                            }
+                            @inline(__always) func val(_ j: Int) -> Float {
+                                let v = lp[j]
+                                return v.isFinite ? v : 0
+                            }
+                            for r in 0..<rows {
+                                let rowBase = r * cols
+                                for c in 0..<cols {
+                                    let i = rowBase + c
+                                    let m = mp[i]
+                                    if m != Mat.creature { continue }
+                                    let id = op[i]
+                                    let raw = lp[i]
+                                    let own: Float = raw.isFinite ? raw : 0
+                                    let share = factor(id)
+                                    if !(share.isFinite && share > 0) {
+                                        sp[i] = own
+                                        continue
+                                    }
+                                    var num: Float = 4 * own
+                                    var den: Float = 4
+                                    if c > 0 && same(i - 1, id) { num += 2 * val(i - 1); den += 2 }
+                                    if c + 1 < cols && same(i + 1, id) { num += 2 * val(i + 1); den += 2 }
+                                    if r > 0 && same(i - cols, id) { num += 2 * val(i - cols); den += 2 }
+                                    if r + 1 < rows && same(i + cols, id) { num += 2 * val(i + cols); den += 2 }
+                                    if r > 0 {
+                                        let b = i - cols
+                                        if c > 0 && same(b - 1, id) { num += val(b - 1); den += 1 }
+                                        if c + 1 < cols && same(b + 1, id) { num += val(b + 1); den += 1 }
+                                    }
+                                    if r + 1 < rows {
+                                        let b = i + cols
+                                        if c > 0 && same(b - 1, id) { num += val(b - 1); den += 1 }
+                                        if c + 1 < cols && same(b + 1, id) { num += val(b + 1); den += 1 }
+                                    }
+                                    let avg = num / den
+                                    let target = isEdge(c, r, id, m, dp[i]) ? 0.5 * own + 0.5 * avg : avg
+                                    sp[i] = own + (target - own) * (share < 1 ? share : 1)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for i in 0..<n where buf.mat[i] == Mat.creature {
+            buf.lum[i] = scratch[i]
+        }
+    }
+
     /// The ink weight of a glyph for the glow: 0 for space, 0.3 for `.,'` and 0.6 for the light punctuation, else 1.
     public static func inkWeight(_ g: UInt8) -> Float {
         switch g {
@@ -480,6 +609,21 @@ public final class WildScene {
 
     /// How many cells the last frame drew of a species, by its key.
     public func drawnCells(of key: String) -> Int { cellsBySpecies[key] ?? 0 }
+
+    /// For tools and checks: the species key of the animal drawn in each cell of the last frame, "" where the cell
+    /// is not an animal's or holds no character. One entry per cell in row order.
+    public func cellSpecies() -> [String] {
+        let n = cols * rows
+        var out = [String](repeating: "", count: n)
+        for i in 0..<n where glyphs[i] != 0 {
+            let k = Int(buf.oid[i])
+            guard k < ownerAt.count, ownerAt[k] >= 0 else { continue }
+            let owner = Int(ownerAt[k])
+            guard owner < ownerSpecies.count else { continue }
+            out[i] = ownerSpecies[owner]
+        }
+        return out
+    }
 
     /// The last frame as one view or another of it, one entry per cell in row order.
     public func debugCells(_ view: DebugView) -> [(glyph: UInt8, color: V3)] {
