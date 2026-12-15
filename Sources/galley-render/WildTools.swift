@@ -278,9 +278,51 @@ func turnaroundEye(_ dir: V3, at centre: V3, radius: Float, cols: Int, rows: Int
     return c
 }
 
+/// The box of one species' drawn cells in the scene's last frame, as cell edges `(left, top, right, bottom)` in the
+/// grid's cell units; nil when the species drew nothing.
+func turnaroundBox(_ scene: WildScene, species key: String) -> (x0: Float, y0: Float, x1: Float, y1: Float)? {
+    let cols = scene.cols, rows = scene.rows
+    let who = scene.cellSpecies()
+    var c0 = Int.max, r0 = Int.max, c1 = Int.min, r1 = Int.min
+    for r in 0..<rows {
+        for c in 0..<cols {
+            let i = r * cols + c
+            guard i < who.count, i < scene.glyphs.count, who[i] == key, scene.glyphs[i] != 0 else { continue }
+            if c < c0 { c0 = c }
+            if c > c1 { c1 = c }
+            if r < r0 { r0 = r }
+            if r > r1 { r1 = r }
+        }
+    }
+    guard c1 >= c0, r1 >= r0 else { return nil }
+    return (Float(c0), Float(r0), Float(c1 + 1), Float(r1 + 1))
+}
+
+/// Reframes `cam` so `box` fills `heightFill` of the rows or `widthFill` of the columns, whichever limit is hit
+/// first, and its centre sits in the middle of the tile: scales the focal and shifts the principal point, which
+/// scales and moves the projection exactly. The eye stays where it is, pointed the same way.
+func turnaroundFit(_ cam: Camera, box: (x0: Float, y0: Float, x1: Float, y1: Float), cols: Int, rows: Int,
+                   heightFill: Float, widthFill: Float) -> Camera {
+    var c = cam
+    let bw = max(box.x1 - box.x0, 1e-3), bh = max(box.y1 - box.y0, 1e-3)
+    let s = min(heightFill * Float(rows) / bh, widthFill * Float(cols) / bw)
+    guard s.isFinite, s > 0, s < 1e6, cam.focal.isFinite, cam.focal > 0 else { return c }
+    let midX = (box.x0 + box.x1) * 0.5, midY = (box.y0 + box.y1) * 0.5
+    let focal = cam.focal * s
+    let cx = Float(cols) * 0.5 - s * (midX - cam.cx)
+    let cy = Float(rows) * 0.5 - s * (midY - cam.cy)
+    guard focal.isFinite, cx.isFinite, cy.isFinite else { return c }
+    c.focal = focal
+    c.cx = cx
+    c.cy = cy
+    return c
+}
+
 /// `--turnaround <species>`: the species alone on the stage, simulated to `time` and frozen, then watched from six
 /// eyes around it: the top row in characters as the saver draws them, the bottom row the same views through
-/// `debugCells(.mesh)`. Returns the exit status.
+/// `debugCells(.mesh)`. Each view is fitted to the cells the animal actually drew: the animal alone, no scenery,
+/// filling 0.85 of the tile height or 0.9 of its width, whichever limit is hit first, centred. Returns the exit
+/// status.
 func runTurnaround(species key: String, time rawTime: Double, seed: UInt64, hour: Float?, cell: Double, scale: Double,
                    options base: SceneOptions, out: String) -> Int32 {
     guard let type = Creatures.all.first(where: { $0.species.key == key }) else {
@@ -335,9 +377,40 @@ func runTurnaround(species key: String, time rawTime: Double, seed: UInt64, hour
     var tiles: [(image: CGImage, label: String)] = []
     var meshTiles: [(image: CGImage, label: String)] = []
     for v in views {
-        let cam = turnaroundEye(v.dir, at: ball.centre, radius: ball.radius, cols: layout.cols, rows: layout.rows,
+        var cam = turnaroundEye(v.dir, at: ball.centre, radius: ball.radius, cols: layout.cols, rows: layout.rows,
                                 aspect: scene.grid.cellAspect, fill: 0.8)
-        scene.render(eye: cam)
+        // The animal alone, then fitted to the cells it actually drew; the bounding-ball eye stands when nothing is.
+        // Cells snap to the grid, so the fit can land on either side of the target and jitter: every framing tried is
+        // measured and the one closest to the limit (0.85 of the rows or 0.9 of the columns, whichever comes first)
+        // is rendered at the end.
+        scene.render(eye: cam, animalsOnly: true)
+        var best: (cam: Camera, score: Float)? = nil
+        for _ in 0..<8 {
+            guard let box = turnaroundBox(scene, species: key) else { break }
+            let bh = box.y1 - box.y0, bw = box.x1 - box.x0
+            let lim = max(bh / (0.85 * Float(max(layout.rows, 1))), bw / (0.9 * Float(max(layout.cols, 1))))
+            let score = abs(lim - 1) + (lim > 1 ? 0.001 : 0)
+            if best == nil || score < best!.score - 1e-5 {
+                best = (cam, score)
+            }
+            if score <= 0.02 { break }
+            let fitted = turnaroundFit(cam, box: box, cols: layout.cols, rows: layout.rows,
+                                       heightFill: 0.85, widthFill: 0.9)
+            let same = abs(fitted.focal - cam.focal) <= 1e-4 * max(abs(cam.focal), 1e-6)
+                && abs(fitted.cx - cam.cx) < 0.02 && abs(fitted.cy - cam.cy) < 0.02
+            if same { break }
+            cam = fitted
+            scene.render(eye: cam, animalsOnly: true)
+        }
+        if let b = best, b.cam.focal != cam.focal || b.cam.cx != cam.cx || b.cam.cy != cam.cy {
+            cam = b.cam
+            scene.render(eye: cam, animalsOnly: true)
+        }
+        if let box = turnaroundBox(scene, species: key) {
+            let bh = (box.y1 - box.y0) / Float(max(layout.rows, 1))
+            let bw = (box.x1 - box.x0) / Float(max(layout.cols, 1))
+            print(String(format: "%@ · fills %.0f%% of height, %.0f%% of width", v.name, bh * 100, bw * 100))
+        }
         let chars = sceneCanvas(scene, cols: layout.cols, rows: layout.rows, cellAspect: cellAspect)
         let frozenChars = FrozenPlate(plate: plate, canvas: chars)
         guard let image = renderer.image(plate: frozenChars, width: tileW, height: tileH, time: 0) else {

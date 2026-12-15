@@ -368,7 +368,9 @@ public final class WildScene {
 
     /// Draws the place and every active animal, resolves each cell and packs the frame. `eye`: this frame as that eye
     /// sees it, in place of the place's own, as a turnaround looks around one animal; the place keeps its own eye.
-    public func render(eye: Camera? = nil) {
+    /// `animalsOnly`: a debug view of the animals alone. The place's scenery is not drawn and every cell that is not
+    /// an animal's is left empty; shadows are not cast. The sky gradient and the glow are the plate's, as usual.
+    public func render(eye: Camera? = nil, animalsOnly: Bool = false) {
         cast()
         place.setClock(clock)
         place.look(time)
@@ -377,15 +379,25 @@ public final class WildScene {
         defer { place.cam = own }
         let seen = guests.isEmpty ? nil : makeWorld()
         shadows.updateLight(place.light)
-        if shadowsOn { castShadows(seen) } else { shadows.clear() }
+        if animalsOnly || !shadowsOn { shadows.clear() } else { castShadows(seen) }
         buf.clear()
-        place.draw(buf, t: time, cast: { into, cam in
-            guard let world = seen else { return }
-            for (g, tag) in zip(guests, guestTags) {
-                g.draw(Pen(into, cam, ids: idsOf[tag.k]), world: world)
+        if animalsOnly {
+            // No scenery pass: the animals are drawn straight into the buffer as the place's own cast step draws them.
+            if let world = seen {
+                let cam = place.cam
+                for (g, tag) in zip(guests, guestTags) {
+                    g.draw(Pen(buf, cam, ids: idsOf[tag.k]), world: world)
+                }
             }
-        })
-        resolve()
+        } else {
+            place.draw(buf, t: time, cast: { into, cam in
+                guard let world = seen else { return }
+                for (g, tag) in zip(guests, guestTags) {
+                    g.draw(Pen(into, cam, ids: idsOf[tag.k]), world: world)
+                }
+            })
+        }
+        resolve(animalsOnly: animalsOnly)
         for i in lit.indices { lit[i] = .zero }
         place.finish(buf, backdrop: &lit, t: time)
         pack()
@@ -423,7 +435,7 @@ public final class WildScene {
         }
     }
 
-    private func resolve() {
+    private func resolve(animalsOnly: Bool = false) {
         smoothCreatures()
         var last = (oid: -1, owner: Creature?.none, ids: Pen.Ids(0..<1), key: "")
         var patch = Patch.Cursor(buf)
@@ -431,6 +443,12 @@ public final class WildScene {
         for r in 0..<rows {
             for c in 0..<cols {
                 let i = r * cols + c
+                if animalsOnly && buf.mat[i] != Mat.creature {
+                    // the animal-alone view: everything that is not an animal's is left empty
+                    buf.glyph[i] = 0
+                    buf.color[i] = .zero
+                    continue
+                }
                 switch buf.mat[i] {
                 case Mat.direct:
                     // a colour that is not a number would spread over its row and column in the glow
