@@ -54,14 +54,16 @@ public struct Room {
     /// The landmarks of a kind.
     public func landmarks(_ kind: Landmark.Kind) -> [Landmark] { self.landmarks.filter { $0.kind == kind } }
 
-    /// The nearest point to `p` where a ball of this radius is wholly in view and on or above the ground.
-    public func fit(_ p: V3, radius: Float) -> V3 {
+    /// The nearest point to `p` where a ball of this radius is wholly in view and on or above the ground. `sink` is
+    /// how far below its standing height (the ground plus the radius) the body may be held, for wading or soaking.
+    public func fit(_ p: V3, radius: Float, sink: Float = 0) -> V3 {
         let radius = Room.measure(radius)
+        let sink = Room.measure(sink)
         let zLo = depth.lowerBound + radius, zHi = depth.upperBound - radius
         let z = zLo <= zHi ? clampf(p.z, zLo, zHi) : (depth.lowerBound + depth.upperBound) / 2
         let w = max(halfWidth(z) - radius, 0)
         let x = clampf(p.x, -w, w)
-        let low = groundHere(x, z) + radius
+        let low = groundHere(x, z) + radius - sink
         let high = ceiling(z) - radius
         return V3(x, p.y.isNaN ? low : max(min(p.y, high), low), z)
     }
@@ -94,17 +96,18 @@ public struct Room {
 
     /// The nearest point to `p` where a ball of this radius is within what nothing may pass: not in the ground, and
     /// only `leeway` past the sides, the top and the far end of the room. Unlike `fit` it leaves an animal its own way
-    /// of keeping in view.
-    public func contain(_ p: V3, radius: Float) -> V3 {
+    /// of keeping in view. `sink` is how far below its standing height the body may be held.
+    public func contain(_ p: V3, radius: Float, sink: Float = 0) -> V3 {
         let radius = Room.measure(radius)
-        guard p.x.isFinite, p.y.isFinite, p.z.isFinite else { return fit(p, radius: radius) }
+        let sink = Room.measure(sink)
+        guard p.x.isFinite, p.y.isFinite, p.z.isFinite else { return fit(p, radius: radius, sink: sink) }
         var q = p
         let zLo = depth.lowerBound - Room.leeway + radius, zHi = depth.upperBound + Room.leeway - radius
         q.z = clampf(q.z, zLo, max(zHi, zLo))
         let w = halfWidth(q.z) + Room.leeway - radius
         q.x = clampf(q.x, -w, w)
         q.y = min(q.y, ceiling(q.z) + Room.leeway - radius)
-        q.y = max(q.y, groundHere(q.x, q.z) + radius)
+        q.y = max(q.y, groundHere(q.x, q.z) + radius - sink)
         return q
     }
 

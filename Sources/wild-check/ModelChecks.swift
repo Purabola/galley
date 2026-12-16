@@ -2062,6 +2062,205 @@ func runModelChecks() {
         expect(allOK && squirrelConeOK, "model real animal assets",
                "squirrel prop.cone checked = \(squirrelConeOK); " + pieces.joined(separator: " | "))
     }
+
+    // MARK: look targets are world points, converted to model space (offset, yaw, pitch, scale)
+
+    do {
+        let probe = AssetProbe(compiled: compiled)
+        probe.size = 1.4
+        probe.pos = V3(4.5, 1.3, -3.2)
+        let yaw: Float = 0.9
+        probe.facing = V3(sin(yaw), 0, cos(yaw))
+        probe.bodyPitch = 0.25
+        probe.play("idle", fade: 0)
+        probe.clipTime = 0
+        let f = probe.facing
+        let y = atan2(f.x, f.z)
+        let pitch = probe.bodyPitch
+        let rot = simd_quatf(angle: y, axis: V3(0, 1, 0)) * simd_quatf(angle: -pitch, axis: V3(1, 0, 0))
+        let origin = V3(probe.pos.x, probe.pos.y - probe.radius, probe.pos.z)
+        let sc = probe.modelScale
+        func toWorld(_ m: V3) -> V3 { rot.act(m * sc) + origin }
+        func dirWorld(_ m: V3) -> V3 { norm(rot.act(m), V3(0, 1, 0)) }
+        // modelPoint inverts the drawing transform at an offset, yawed, pitched, scaled body
+        var worstInv: Float = 0
+        for m in [V3(0.3, 0.5, -0.2), V3(-0.7, 1.1, 0.9), V3(0.1, 2.0, 0.4), .zero] {
+            worstInv = max(worstInv, simd_distance(probe.modelPoint(fromWorld: toWorld(m)), m))
+        }
+        let rest = probe.currentPose()
+        guard let headM = rest.worldPosition(ofJoint: "head", skeleton: skel),
+              let fwdM = rest.forward(ofJoint: "head", skeleton: skel) else {
+            expect(false, "model world aim", "no head joint in the testdog skeleton")
+            return
+        }
+        let headW = toWorld(headM)
+        let fwdW = dirWorld(fwdM)
+        // half a radian to the creature's right of its own forward, from the head's world position
+        let cf = V3(sin(y), 0, cos(y))
+        let rt = V3(cos(y), 0, -sin(y))
+        let toTargetDir = norm(cf * cos(0.55) + rt * sin(0.55) + V3(0, 0.12, 0))
+        let target = headW + toTargetDir * 2.0
+        let beforeAngle = angleBetween(fwdW, toTargetDir)
+        probe.lookTarget = target
+        probe.lookWeight = 1
+        let aimed = probe.posedForDraw()
+        let afterW = dirWorld(aimed.forward(ofJoint: "head", skeleton: skel) ?? fwdM)
+        let afterAngle = angleBetween(afterW, toTargetDir)
+        // a world target straight ahead along the creature's facing needs no head turn
+        let aheadW = probe.modelPoint(fromWorld: headW + norm(fwdW, cf) * 2.0)
+        let finiteAhead = finite3(aheadW)
+        probe.lookTarget = V3(.nan, 0, 0)
+        let badPose = probe.posedForDraw()
+        let badOK = badPose.joints.allSatisfy { finite3($0.translation) && finite3($0.scale) && finiteQ($0.rotation) }
+        let ok = worstInv < 1e-3 && beforeAngle > 0.3 && afterAngle < beforeAngle - 0.25 && finiteAhead && badOK
+        expect(ok, "model world aim",
+               "creature at (\(probe.pos.x), \(probe.pos.y), \(probe.pos.z)) yaw \(String(format: "%.2f", y)) pitch \(String(format: "%.2f", pitch)) scale \(String(format: "%.2f", sc)): modelPoint round trip worst \(String(format: "%.2e", worstInv)) m (must be under 1e-3); world target \(String(format: "%.1f", beforeAngle)) rad off the head before -> \(String(format: "%.1f", afterAngle)) rad after aim (must drop over 0.25, before over 0.3); NaN target pose finite = \(badOK)")
+    }
+
+    // MARK: movement API: moveToward reaches a target in the room, clipRate matches feet, turnToward, stopMoving
+
+    do {
+        let scene = WildScene(place: testPlace, grid: smallGrid, seed: 31415, options: dogOnlyOptions(count: 1, spread: 0))
+        guard let dog = scene.troupe("testdog")?.animals.first as? ModelCreature else {
+            expect(false, "model movement api", "no testdog in the scene")
+            return
+        }
+        let room = scene.room
+        let start = room.landmarks(.start(.ground)).first?.at ?? room.stand(room.eye)
+        let gy = room.ground(start.x, start.z)
+        dog.sink = 0
+        dog.pos = V3(start.x, gy + dog.radius, start.z)
+        dog.facing = V3(0, 0, 1)
+        dog.stopMoving()
+        let stopOK = dog.vel == .zero
+        let raw = V3(start.x + 0.9, 0, start.z - 0.6)
+        let fitted = room.fit(V3(raw.x, gy + dog.radius, raw.z), radius: dog.radius)
+        let target = V3(fitted.x, room.ground(fitted.x, fitted.z) + dog.radius, fitted.z)
+        let targetDist = simd_distance(V3(target.x, 0, target.z), V3(dog.pos.x, 0, dog.pos.z))
+        var steps = 0
+        var inRoom = true
+        var finiteState = true
+        var closest: Float = .greatestFiniteMagnitude
+        while steps < 900 {
+            dog.moveToward(target, speed: dog.walkSpeed, dt: 1.0 / 60.0, turnRate: 2.4)
+            steps += 1
+            if !finite3(dog.pos) || !finite3(dog.vel) || !finite3(dog.facing) { finiteState = false }
+            let c = room.contain(dog.pos, radius: dog.radius, sink: dog.sink)
+            if simd_distance(c, dog.pos) > 0.02 { inRoom = false }
+            let d = simd_distance(V3(target.x, 0, target.z), V3(dog.pos.x, 0, dog.pos.z))
+            closest = min(closest, d)
+            if d <= max(dog.radius * 0.25, 0.01) + 1e-3 { break }
+        }
+        let reachedOK = closest <= max(dog.radius * 0.3, 0.05) && steps < 900
+
+        // at the clip's own speed the walk clip plays at rate 1, at half that rate 0.5
+        dog.stopMoving()
+        dog.pos = V3(start.x, gy + dog.radius, start.z)
+        let dir = norm(V3(target.x - dog.pos.x, 0, target.z - dog.pos.z), V3(0, 0, 1))
+        dog.facing = dir
+        dog.moveToward(target, speed: dog.walkSpeed, dt: 1.0 / 600.0, turnRate: 2.4)
+        let fullSpeed = simd_length(dog.vel)
+        let fullRate = dog.clipRate("walk")
+        dog.facing = dir
+        dog.moveToward(target, speed: dog.walkSpeed * 0.5, dt: 1.0 / 600.0, turnRate: 2.4)
+        let halfRate = dog.clipRate("walk")
+        let rateOK = abs(fullSpeed - dog.walkSpeed) < 1e-3 && abs(fullRate - 1) < 0.02 && abs(halfRate - 0.5) < 0.02
+
+        // turnToward turns at 2.4 rad/s
+        dog.facing = V3(0, 0, 1)
+        dog.turnToward(V3(1, 0, 0), dt: 0.1)
+        let turned = atan2(dog.facing.x, dog.facing.z)
+        let turnOK = abs(turned - 0.24) < 0.01 && finite3(dog.facing)
+        let beforeTurn = dog.facing
+        dog.turnToward(V3(.nan, 0, .nan), dt: 0.1)
+        let badTurnOK = simd_distance(dog.facing, beforeTurn) < 1e-6
+
+        // a target outside the room never takes it out, and bad numbers are safe
+        dog.stopMoving()
+        dog.pos = V3(start.x, gy + dog.radius, start.z)
+        var outsideRoom = true
+        for _ in 0..<240 {
+            dog.moveToward(V3(100, 0, 100), speed: dog.walkSpeed, dt: 1.0 / 60.0, turnRate: 2.4)
+            if !finite3(dog.pos) { outsideRoom = false }
+            let c = room.contain(dog.pos, radius: dog.radius, sink: dog.sink)
+            if simd_distance(c, dog.pos) > 0.02 { outsideRoom = false }
+        }
+        dog.stopMoving()
+        dog.pos = V3(start.x, gy + dog.radius, start.z)
+        let beforeBad = dog.pos
+        dog.moveToward(V3(.nan, 0, 0), speed: 1, dt: 1.0 / 60.0, turnRate: 2.4)
+        let nanTargetOK = finite3(dog.pos) && simd_distance(dog.pos, beforeBad) < 1e-6 && dog.vel == .zero
+        dog.moveToward(target, speed: .nan, dt: 1.0 / 60.0, turnRate: .nan)
+        let nanSpeedOK = finite3(dog.pos) && finite3(dog.vel) && simd_distance(dog.pos, beforeBad) < 1e-6
+        dog.moveToward(target, speed: 1, dt: .nan, turnRate: 2.4)
+        let nanDtOK = finite3(dog.pos) && simd_distance(dog.pos, beforeBad) < 1e-6
+
+        let ok = stopOK && targetDist > 0.3 && reachedOK && inRoom && finiteState && rateOK && turnOK
+            && badTurnOK && outsideRoom && nanTargetOK && nanSpeedOK && nanDtOK
+        expect(ok, "model movement api",
+               "stopMoving vel zero = \(stopOK); target \(String(format: "%.2f", targetDist)) m away reached in \(steps) steps, closest \(String(format: "%.3f", closest)) m, always in room = \(inRoom), finite = \(finiteState) = \(reachedOK); speed walkSpeed -> vel \(String(format: "%.3f", fullSpeed)) m/s, clipRate \(String(format: "%.3f", fullRate)) (want 1), half speed -> \(String(format: "%.3f", halfRate)) (want 0.5) = \(rateOK); turnToward 0.1 s -> \(String(format: "%.3f", turned)) rad (want 0.24), NaN dir no change = \(turnOK && badTurnOK); target outside stays in room = \(outsideRoom); NaN target/speed/dt finite and still = \(nanTargetOK && nanSpeedOK && nanDtOK)")
+    }
+
+    // MARK: sink: 0.3 m lower, drawn lower, the scene does not push it back up
+
+    do {
+        let sceneA = WildScene(place: testPlace, grid: smallGrid, seed: 2024, options: dogOnlyOptions(count: 1, spread: 0))
+        let sceneB = WildScene(place: testPlace, grid: smallGrid, seed: 2024, options: dogOnlyOptions(count: 1, spread: 0))
+        guard let da = sceneA.troupe("testdog")?.animals.first as? ModelCreature,
+              let db = sceneB.troupe("testdog")?.animals.first as? ModelCreature else {
+            expect(false, "model sink", "no testdog in the scene")
+            return
+        }
+        let room = sceneA.room
+        let start = room.landmarks(.start(.ground)).first?.at ?? room.stand(room.eye)
+        let gy = room.ground(start.x, start.z)
+        da.pos = V3(start.x, gy + da.radius, start.z)
+        db.pos = da.pos
+        da.facing = V3(0, 0, 1)
+        db.facing = V3(0, 0, 1)
+        da.sink = 0
+        db.sink = 0.3
+        let setOK = da.sink == 0 && db.sink == 0.3
+        db.sink = -1
+        let negSink = db.sink
+        db.sink = .nan
+        let nanSink = db.sink
+        db.sink = 0.3
+        let sinkSanitiseOK = negSink == 0 && nanSink == 0 && db.sink == 0.3
+        for _ in 0..<40 {
+            sceneA.advance(1.0 / 60.0)
+            sceneB.advance(1.0 / 60.0)
+        }
+        let ga = room.ground(da.pos.x, da.pos.z), gb = room.ground(db.pos.x, db.pos.z)
+        let holdA = abs(da.pos.y - (ga + da.radius)) < 0.02
+        let holdB = abs(db.pos.y - (gb + db.radius - 0.3)) < 0.02
+        let lowerOK = abs((da.pos.y - db.pos.y) - 0.3) < 0.02
+        for _ in 0..<120 {
+            sceneA.advance(1.0 / 60.0)
+            sceneB.advance(1.0 / 60.0)
+        }
+        let gb2 = room.ground(db.pos.x, db.pos.z)
+        let stillLow = abs(db.pos.y - (gb2 + db.radius - 0.3)) < 0.02
+        let ba = sceneA.bounds(of: "testdog"), bb = sceneB.bounds(of: "testdog")
+        var drawnOK = false
+        if let ba = ba, let bb = bb {
+            drawnOK = abs((ba.centre.y - bb.centre.y) - 0.3) < 0.03
+        }
+        // the room's own fit honours sink, and ignores a negative one
+        let lowP = V3(start.x, -100, start.z)
+        let fitZero = room.fit(lowP, radius: 0.2).y
+        let fitSunk = room.fit(lowP, radius: 0.2, sink: 0.3).y
+        let fitNeg = room.fit(lowP, radius: 0.2, sink: -0.4).y
+        let fitOK = abs((fitZero - fitSunk) - 0.3) < 1e-4 && abs(fitNeg - fitZero) < 1e-6 && fitZero.isFinite
+        // back to 0: rises to its standing height again
+        db.sink = 0
+        for _ in 0..<5 { sceneB.advance(1.0 / 60.0) }
+        let gr = room.ground(db.pos.x, db.pos.z)
+        let raisedOK = abs(db.pos.y - (gr + db.radius)) < 0.02
+        let ok = setOK && sinkSanitiseOK && holdA && holdB && lowerOK && stillLow && drawnOK && fitOK && raisedOK
+        expect(ok, "model sink",
+               "sink 0 vs 0.3: properties set = \(setOK), -1 -> \(negSink), NaN -> \(nanSink) = \(sinkSanitiseOK); after 40 steps standing \(String(format: "%.3f", da.pos.y)) (ground+radius \(String(format: "%.3f", ga + da.radius))), sunk \(String(format: "%.3f", db.pos.y)) (want \(String(format: "%.3f", gb + db.radius - 0.3))), difference \(String(format: "%.3f", da.pos.y - db.pos.y)) = \(holdA && holdB && lowerOK); after 160 steps still low (want \(String(format: "%.3f", gb2 + db.radius - 0.3))) = \(stillLow); drawn centres y difference \(ba != nil && bb != nil ? String(format: "%.3f", (ba?.centre.y ?? 0) - (bb?.centre.y ?? 0)) : "none") (want 0.3) = \(drawnOK); room.fit sink 0.3 is \(String(format: "%.3f", fitZero - fitSunk)) m lower than sink 0, negative same as 0 = \(fitOK); sink back to 0 rises to \(String(format: "%.3f", db.pos.y)) = \(raisedOK)")
+    }
 }
 
 /// Options with only one species on, the rest off.

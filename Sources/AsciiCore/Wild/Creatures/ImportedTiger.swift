@@ -48,7 +48,6 @@ final class ImportedTiger: ModelCreature {
     private var speed: Float = 0
     private var yaw: Float = 0
     private var yawRate: Float = 0
-    private var moved = V3.zero
     private var lastRest = Leg.walk
     private var sinceSniff = 1
     private var sincePool = 1
@@ -59,8 +58,6 @@ final class ImportedTiger: ModelCreature {
     /// in the pool: the heading it lies at
     private var restYaw: Float = 0
     private var turned = false
-    /// how far it has sunk into the mud of the pool
-    private var sunk: Float = 0
 
     // the head: where it looks, and for how long
     private var gazeLeft: Float = 0
@@ -78,7 +75,6 @@ final class ImportedTiger: ModelCreature {
     private var night: Float = 0
     private var eyeAt = V3.zero
 
-    override var vel: V3 { get { moved } set { moved = newValue } }
     /// Turned from outside (a tool, a check), it keeps that heading.
     override var facing: V3 {
         get { super.facing }
@@ -131,7 +127,7 @@ final class ImportedTiger: ModelCreature {
         eyeAt = room.eye
         if !(pos.x.isFinite && pos.y.isFinite && pos.z.isFinite && yaw.isFinite && speed.isFinite) {
             let p = room.stand(room.eye)
-            pos = V3(p.x, room.ground(p.x, p.z) + radius, p.z)
+            pos = V3(p.x, room.ground(p.x, p.z) + radius - sink, p.z)
             yaw = .pi / 2
             yawRate = 0
             speed = 0
@@ -480,16 +476,18 @@ final class ImportedTiger: ModelCreature {
         if !(speed >= 0) { speed = 0 }
         let dir = V3(sin(yaw), 0, cos(yaw))
         let was = pos
-        var next = pos + dir * (speed * dt)
-        next = room.fit(next, radius: radius)
-        let g = room.ground(next.x, next.z)
         // lying in the pool it settles into the soft mud of the bottom, so only its head and shoulders stay out
         let sinkTo: Float = leg == .soak && (settle == .down || settle == .hold) ? 0.3 * k : 0
-        sunk += (sinkTo - sunk) * min(1, dt * (sinkTo > sunk ? 0.8 : 1.6))
-        next.y = (g.isFinite ? g : 0) + radius
+        var s = sink
+        s += (sinkTo - s) * min(1, dt * (sinkTo > s ? 0.8 : 1.6))
+        sink = max(s, 0)
+        var next = pos + dir * (speed * dt)
+        next = room.fit(next, radius: radius, sink: sink)
+        let g = room.ground(next.x, next.z)
+        next.y = (g.isFinite ? g : 0) + radius - sink
         pos = next
         facing = dir
-        moved = dt > 0 ? V3(next.x - was.x, 0, next.z - was.z) / dt : .zero
+        vel = dt > 0 ? V3(next.x - was.x, 0, next.z - was.z) / dt : .zero
     }
 
     override func clipRate(_ name: String) -> Float {
@@ -539,19 +537,8 @@ final class ImportedTiger: ModelCreature {
 
     // MARK: the head
 
-    /// A world point in the model's own space: where `Pose.aimHead` wants its target.
-    private func toModel(_ w: V3) -> V3 {
-        let origin = V3(pos.x, pos.y - radius, pos.z)
-        let d = w - origin
-        let c = cos(-yaw), s = sin(-yaw)
-        // the inverse of the yaw about +Y
-        let x = d.x * c + d.z * s
-        let z = -d.x * s + d.z * c
-        let sc = max(modelScale, 1e-3)
-        return V3(x, d.y, z) / sc
-    }
-
     /// Where it looks: at you, at what alarms it, at the trunk it sniffs, or a glance about; eased in and out.
+    /// Targets are world points: `ModelCreature` converts them to the model's space when the head is aimed.
     private func aimHead(_ dt: Float, _ world: World) {
         // a yawn now and then, when it stands about
         yawnIn -= dt
@@ -599,11 +586,10 @@ final class ImportedTiger: ModelCreature {
             }
         }
         if let t = target {
-            let local = toModel(t)
             if let old = lookTarget, lookWeight > 0.05 {
-                lookTarget = old + (local - old) * min(1, dt * 3)
+                lookTarget = old + (t - old) * min(1, dt * 3)
             } else {
-                lookTarget = local
+                lookTarget = t
             }
         }
         let rate: Float = gazeLeft > 0 ? 2.2 : 1.6
@@ -612,16 +598,6 @@ final class ImportedTiger: ModelCreature {
             lookWeight = 0
             lookTarget = nil
         }
-    }
-
-    /// Draws it sunk into the mud of the pool when it soaks. The room keeps a walker's body on the ground, so the sink
-    /// is applied only for the drawing, and taken off again at once.
-    override func draw(_ pen: Pen, world: World) {
-        guard sunk > 0.002 else { return super.draw(pen, world: world) }
-        let at = pos
-        pos.y -= sunk
-        super.draw(pen, world: world)
-        pos = at
     }
 
     // MARK: characters

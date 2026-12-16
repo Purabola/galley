@@ -142,7 +142,7 @@ do {
                     allOK = false
                     details.append("\(place.place.key)/\(s.key): non-finite position")
                 } else {
-                    let c = room.contain(a.pos, radius: a.radius)
+                    let c = room.contain(a.pos, radius: a.radius, sink: a.sink)
                     if simd_distance(c, a.pos) > 0.01 {
                         allOK = false
                         details.append("\(place.place.key)/\(s.key): outside room.contain by \(String(format: "%.4f", simd_distance(c, a.pos)))")
