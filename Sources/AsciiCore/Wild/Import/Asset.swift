@@ -118,7 +118,9 @@ public struct ModelSkeleton {
     }
 }
 
-/// One animation of an animal, in place: the root stays still and the engine moves the body.
+/// One animation of an animal. In place, the root stays still and the engine moves the body; a clip marked
+/// `rootMotion` instead carries the body's own movement on the `root` joint (see `docs/ASSETS.md`, "Clips that
+/// move the body (root motion)"), and the engine moves and turns the body by what the root does.
 public struct ModelClip {
     public enum Path: String {
         case translation, rotation, scale
@@ -143,6 +145,14 @@ public struct ModelClip {
     public var fadeIn: Float
     /// seconds of cross-fade out of this clip, from `extras.galley.fadeOut` (default 0.25)
     public var fadeOut: Float
+    /// true when the clip carries the body's own movement on the `root` joint, from `extras.galley.rootMotion`
+    /// (default false): the engine applies the root's change of X/Z translation and yaw to the body each step and
+    /// draws the pose with the root held at the clip's start values in X/Z and yaw (root Y, pitch and roll stay)
+    public var rootMotion: Bool
+    /// planted-foot contact ranges in seconds, per foot part (for example `"leg.FL": [[0.0, 0.35], ...]`), from
+    /// `extras.galley.contacts`: each range is `(start, end)` with `0 <= start <= end`; malformed entries are
+    /// dropped by the loader. Empty when the clip gives none. The engine stores them; nothing locks feet to them yet.
+    public var contacts: [String: [SIMD2<Float>]]
     public var channels: [Channel]
 
     /// The default cross-fade, in seconds, for a clip whose extras do not give one.
@@ -150,6 +160,7 @@ public struct ModelClip {
 
     public init(name: String, duration: Float = 0, loop: Bool = false, speed: Float = 0,
                 fadeIn: Float = ModelClip.defaultFade, fadeOut: Float = ModelClip.defaultFade,
+                rootMotion: Bool = false, contacts: [String: [SIMD2<Float>]] = [:],
                 channels: [Channel] = []) {
         self.name = name
         self.duration = duration
@@ -157,6 +168,8 @@ public struct ModelClip {
         self.speed = speed
         self.fadeIn = fadeIn
         self.fadeOut = fadeOut
+        self.rootMotion = rootMotion
+        self.contacts = contacts
         self.channels = channels
     }
 }

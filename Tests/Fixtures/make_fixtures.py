@@ -121,6 +121,417 @@ def write_glb(path, js, bin_chunk):
 
 
 # ---------------------------------------------------------------------------
+# Root-motion clips (post-processed into the exported glB)
+#
+# turn.L90 and walk.stop carry the body's own movement on the root joint, per docs/ASSETS.md. They are
+# authored here, after the Blender export, by solving each leg's hip/knee rotations so the knee joint
+# (the joint the engine's foot-slide measurement reads) stays fixed in the world while planted and steps
+# to a new place while lifted: over a 1.2 s, 90-degree turn each foot can only stay planted for roughly
+# 20 degrees of body yaw before its hip travels further than the leg reaches, so the feet step in diagonal
+# pairs (the walk gait), 0.25 s lifts, three steps per foot in the turn and one step per foot in the stop.
+# The lower leg is kept vertical in body space, so the foot sits under the knee joint.
+# ---------------------------------------------------------------------------
+
+def _vadd(a, b):
+    return (a[0] + b[0], a[1] + b[1], a[2] + b[2])
+
+
+def _vsub(a, b):
+    return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
+
+
+def _vcross(a, b):
+    return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+
+def _vdot(a, b):
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def _vlen(a):
+    return math.sqrt(max(_vdot(a, a), 0.0))
+
+
+def _vunit(a, fallback=(0.0, -1.0, 0.0)):
+    n = _vlen(a)
+    if n < 1e-12:
+        return fallback
+    return (a[0] / n, a[1] / n, a[2] / n)
+
+
+def _qnorm(q):
+    n = math.sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3])
+    if n < 1e-12:
+        return (0.0, 0.0, 0.0, 1.0)
+    return (q[0] / n, q[1] / n, q[2] / n, q[3] / n)
+
+
+def _qmul(a, b):
+    """Quaternion product (a after b): rotating a vector applies b first, then a."""
+    ax, ay, az, aw = a
+    bx, by, bz, bw = b
+    return _qnorm((aw * bx + ax * bw + ay * bz - az * by,
+                   aw * by - ax * bz + ay * bw + az * bx,
+                   aw * bz + ax * by - ay * bx + az * bw,
+                   aw * bw - ax * bx - ay * by - az * bz))
+
+
+def _qconj(q):
+    return (-q[0], -q[1], -q[2], q[3])
+
+
+def _qrot(q, v):
+    x, y, z, w = _qnorm(q)
+    # v' = v + 2 * cross(q.xyz, cross(q.xyz, v) + w * v)
+    c1 = _vcross((x, y, z), v)
+    c2 = (c1[0] + w * v[0], c1[1] + w * v[1], c1[2] + w * v[2])
+    c3 = _vcross((x, y, z), c2)
+    return (v[0] + 2 * c3[0], v[1] + 2 * c3[1], v[2] + 2 * c3[2])
+
+
+def _qaxis(axis, angle):
+    a = _vunit(axis, (0.0, 1.0, 0.0))
+    s = math.sin(angle / 2.0)
+    return (a[0] * s, a[1] * s, a[2] * s, math.cos(angle / 2.0))
+
+
+def _qarc(a_unit, b_unit):
+    """Shortest-arc rotation taking unit vector a to unit vector b."""
+    d = max(-1.0, min(1.0, _vdot(a_unit, b_unit)))
+    if d > 0.999999:
+        return (0.0, 0.0, 0.0, 1.0)
+    axis = _vcross(a_unit, b_unit)
+    if _vlen(axis) < 1e-9:      # opposite vectors: any axis square to a
+        axis = _vcross(a_unit, (0.0, 1.0, 0.0) if abs(a_unit[1]) < 0.9 else (1.0, 0.0, 0.0))
+    return _qaxis(axis, math.acos(d))
+
+
+def _rot_y(v, angle):
+    """Rotate (x, z) about +Y by angle (positive turns +Z toward +X, a left turn)."""
+    c, s = math.cos(angle), math.sin(angle)
+    return (v[0] * c + v[2] * s, v[1], -v[0] * s + v[2] * c)
+
+
+def _smooth(u):
+    u = max(0.0, min(1.0, u))
+    return u * u * u * (u * (u * 6.0 - 15.0) + 10.0)
+
+
+def _smooth_inv(s):
+    lo, hi = 0.0, 1.0
+    for _ in range(60):
+        mid = 0.5 * (lo + hi)
+        if _smooth(mid) < s:
+            lo = mid
+        else:
+            hi = mid
+    return 0.5 * (lo + hi)
+
+
+def _wrap_pi(a):
+    while a > math.pi:
+        a -= 2 * math.pi
+    while a <= -math.pi:
+        a += 2 * math.pi
+    return a
+
+
+def _rest_world(js):
+    """Rest world (position, quaternion) of every node, scales ignored (all 1 in this fixture)."""
+    nodes = js["nodes"]
+    parent = {}
+    for i, n in enumerate(nodes):
+        for c in n.get("children", []):
+            parent[c] = i
+    memo = {}
+
+    def solve(i):
+        if i in memo:
+            return memo[i]
+        n = nodes[i]
+        t = tuple(n.get("translation", [0.0, 0.0, 0.0]))
+        q = _qnorm(tuple(n.get("rotation", [0.0, 0.0, 0.0, 1.0])))
+        p = parent.get(i, -1)
+        if p >= 0:
+            pp, pq = solve(p)
+            pos = _vadd(pp, _qrot(pq, t))
+            quat = _qmul(pq, q)
+        else:
+            pos, quat = t, q
+        memo[i] = (pos, _qnorm(quat))
+        return memo[i]
+
+    for i in range(len(nodes)):
+        solve(i)
+    return memo, parent
+
+
+def _append_accessor(js, bin_data, flat, comps, typ):
+    """Append packed float32 data to the binary chunk and add a bufferView + accessor for it."""
+    raw = struct.pack("<%df" % len(flat), *flat)
+    while len(bin_data) % 4:
+        bin_data.append(0)
+    offset = len(bin_data)
+    bin_data.extend(raw)
+    views = js.setdefault("bufferViews", [])
+    views.append({"buffer": 0, "byteOffset": offset, "byteLength": len(raw)})
+    accs = js.setdefault("accessors", [])
+    mins, maxs = [], []
+    for c in range(comps):
+        col = flat[c::comps]
+        mins.append(min(col) if col else 0.0)
+        maxs.append(max(col) if col else 0.0)
+    accs.append({"bufferView": len(views) - 1, "componentType": 5126,
+                 "count": len(flat) // comps, "type": typ, "min": mins, "max": maxs})
+    return len(accs) - 1
+
+
+def add_root_motion_clips(js, bin_chunk):
+    """Append the turn.L90 and walk.stop root-motion animations to an exported testdog glTF.
+
+    Only appends accessors, bufferViews and animations: every existing mesh, clip and accessor keeps its
+    place in the file. Returns the (grown) binary chunk.
+    """
+    bin_data = bytearray(bin_chunk)
+    nodes = js["nodes"]
+    world, parent = _rest_world(js)
+    by_name = {}
+    for ji, ni in enumerate(js["skins"][0]["joints"]):
+        by_name[nodes[ni].get("name", "")] = ni
+    root_node = by_name["root"]
+    root_rest_t = tuple(nodes[root_node].get("translation", [0.0, 0.0, 0.0]))
+    root_rest_q = _qnorm(tuple(nodes[root_node].get("rotation", [0.0, 0.0, 0.0, 1.0])))
+
+    legs = {}
+    for leg in ("FL", "FR", "BL", "BR"):
+        hip_node = by_name["leg." + leg]
+        knee_node = by_name["leg." + leg + ".2"]
+        hip_pos = world[hip_node][0]
+        knee_pos = world[knee_node][0]
+        legs[leg] = {
+            "name": "leg." + leg, "hip": hip_node, "knee": knee_node, "H": hip_pos, "K0": knee_pos,
+            "seg": _vlen(_vsub(knee_pos, hip_pos)),
+            "parent_q": world[parent[hip_node]][1],
+            "hip_rest_q": world[hip_node][1], "knee_rest_q": world[knee_node][1],
+            "d_rest": _vunit(_vsub(knee_pos, hip_pos)),
+        }
+
+    def swing_knee_xz(hip_xz, p_old, p_new, t0, t1, t, mid_angle):
+        """Knee XZ while stepping: the offset from the hip rotates to its new place, bulging out to the
+        side so the knee rises clear of the ground (its height follows from the fixed leg segment)."""
+        u = _smooth((t - t0) / max(t1 - t0, 1e-9))
+        at0, at1 = hip_xz(t0), hip_xz(t1)
+        o0 = (p_old[0] - at0[0], p_old[1] - at0[1])
+        o1 = (p_new[0] - at1[0], p_new[1] - at1[1])
+        m0, m1 = math.hypot(*o0), math.hypot(*o1)
+        rad0 = math.atan2(at0[0], at0[1])
+        rad1 = math.atan2(at1[0], at1[1])
+        a0 = math.atan2(o0[0], o0[1]) if m0 > 1e-6 else rad0
+        a1 = math.atan2(o1[0], o1[1]) if m1 > 1e-6 else rad1
+        base = _wrap_pi(a1 - a0)
+        best = None
+        for cand in (base, base - 2 * math.pi, base + 2 * math.pi):
+            mid = _wrap_pi(a0 + cand / 2.0)
+            dist = abs(_wrap_pi(mid - mid_angle(0.5 * (t0 + t1))))
+            if best is None or dist < best[0]:
+                best = (dist, cand)
+        mag = m0 + (m1 - m0) * u
+        mag += math.sin(math.pi * max(0.0, min(1.0, (t - t0) / max(t1 - t0, 1e-9)))) \
+            * max(0.0, 0.13 - max(m0, m1))
+        mag = min(mag, 0.15)
+        ang = a0 + best[1] * u
+        hx, hz = hip_xz(t)
+        return (hx + mag * math.sin(ang), hz + mag * math.cos(ang))
+
+    def knee_height(leg, hip_xz_t, kxz):
+        h = math.hypot(kxz[0] - hip_xz_t[0], kxz[1] - hip_xz_t[1])
+        seg = leg["seg"]
+        return leg["H"][1] - math.sqrt(max(seg * seg - min(h, seg) ** 2, 0.0))
+
+    def leg_quats(leg, k_body):
+        d = _vunit(_vsub(k_body, leg["H"]), leg["d_rest"])
+        r_desired = _qmul(_qarc(leg["d_rest"], d), leg["hip_rest_q"])
+        q_hip = _qmul(_qconj(leg["parent_q"]), r_desired)
+        q_knee = _qmul(_qconj(r_desired), leg["knee_rest_q"])
+        return q_hip, q_knee
+
+    def continuous(prev, q):
+        if prev is not None and sum(a * b for a, b in zip(prev, q)) < 0:
+            return tuple(-c for c in q)
+        return q
+
+    def build_clip(name, duration, root_fn, knee_raw_fn, contacts, extra_junk_foot=None):
+        """root_fn(t) -> (translation, quaternion); knee_raw_fn(leg_name, t) -> knee position in raw clip
+        space (root transform included); contacts: {foot: [[t0, t1], ...]} plant ranges in seconds."""
+        steps = int(round(duration * 60))
+        times = [i / 60.0 for i in range(steps + 1)]
+        times[-1] = duration
+        in_acc = _append_accessor(js, bin_data, times, 1, "SCALAR")
+        flat = {key: [] for key in ["root_t", "root_q"]}
+        leg_flat = {leg: {"hip": [], "knee": []} for leg in legs}
+        prev_q = {}
+        for t in times:
+            rt, rq = root_fn(t)
+            rq = continuous(prev_q.get("root"), rq)
+            prev_q["root"] = rq
+            flat["root_t"].extend(rt)
+            flat["root_q"].extend(rq)
+            for leg_name, leg in legs.items():
+                k_raw = knee_raw_fn(leg_name, t)
+                k_body = knee_raw_fn.body_of(k_raw, t)
+                q_hip, q_knee = leg_quats(leg, k_body)
+                kh = ("hip", leg_name)
+                kk = ("knee", leg_name)
+                q_hip = continuous(prev_q.get(kh), q_hip)
+                q_knee = continuous(prev_q.get(kk), q_knee)
+                prev_q[kh] = q_hip
+                prev_q[kk] = q_knee
+                leg_flat[leg_name]["hip"].extend(q_hip)
+                leg_flat[leg_name]["knee"].extend(q_knee)
+        samplers, channels = [], []
+
+        def add_channel(node, path, values, comps, typ):
+            out_acc = _append_accessor(js, bin_data, values, comps, typ)
+            samplers.append({"input": in_acc, "output": out_acc, "interpolation": "LINEAR"})
+            channels.append({"sampler": len(samplers) - 1,
+                             "target": {"node": node, "path": path}})
+
+        add_channel(root_node, "translation", flat["root_t"], 3, "VEC3")
+        add_channel(root_node, "rotation", flat["root_q"], 4, "VEC4")
+        for leg_name, leg in legs.items():
+            add_channel(leg["hip"], "rotation", leg_flat[leg_name]["hip"], 4, "VEC4")
+            add_channel(leg["knee"], "rotation", leg_flat[leg_name]["knee"], 4, "VEC4")
+        galley = {"loop": False, "rootMotion": True, "fadeIn": 0.25, "fadeOut": 0.25,
+                  "contacts": {foot: [[round(a, 6), round(b, 6)] for a, b in ranges]
+                               for foot, ranges in contacts.items()}}
+        if extra_junk_foot is not None:
+            # Deliberately malformed contact entries in one foot's list: the loader must drop "junk" and
+            # the reversed [0.9, 0.2] range and keep the good ranges (covered by wild-check).
+            galley["contacts"][extra_junk_foot] = \
+                galley["contacts"].get(extra_junk_foot, []) + ["junk", [0.9, 0.2]]
+        js.setdefault("animations", []).append({
+            "name": name, "samplers": samplers, "channels": channels,
+            "extras": {"galley": galley}})
+
+    # --- turn.L90: yaw +90 degrees (left) over 1.2 s, pairs stepping in 0.2 s slots -------------------
+    turn_dur = 1.2
+
+    def turn_theta(t):
+        return (math.pi / 2.0) * _smooth(t / turn_dur)
+
+    def turn_hip_xz(leg, t):
+        h = _rot_y(leg["H"], turn_theta(t))
+        return (h[0], h[2])
+
+    turn_segments = {}
+    for leg_name, leg in legs.items():
+        pair_a = leg_name in ("FL", "BR")
+        segs = []          # ("plant", t0, t1, P) | ("swing", t0, t1, Pold, Pnew)
+        p_cur = (leg["K0"][0], leg["K0"][2])
+        plant_start = 0.0
+        for slot in range(6):
+            t0, t1 = slot * 0.2, (slot + 1) * 0.2
+            is_mine = (slot % 2 == 0) == pair_a
+            if not is_mine:
+                continue
+            if t0 > plant_start:
+                segs.append(("plant", plant_start, t0, p_cur))
+            if slot == 5:
+                p_new = _rot_y(leg["K0"], math.pi / 2.0)
+                p_new = (p_new[0], p_new[2])
+            else:
+                land, nxt = turn_hip_xz(leg, t1), turn_hip_xz(leg, min(t1 + 0.2, turn_dur))
+                p_new = (0.5 * (land[0] + nxt[0]), 0.5 * (land[1] + nxt[1]))
+            segs.append(("swing", t0, t1, p_cur, p_new))
+            p_cur = p_new
+            plant_start = t1
+        if plant_start < turn_dur:
+            segs.append(("plant", plant_start, turn_dur, p_cur))
+        turn_segments[leg_name] = segs
+
+    def turn_knee_raw(leg_name, t):
+        leg = legs[leg_name]
+        hip_t = turn_hip_xz(leg, t)
+        for seg in turn_segments[leg_name]:
+            if seg[1] - 1e-9 <= t <= seg[2] + 1e-9:
+                if seg[0] == "plant":
+                    kxz = seg[3]
+                else:
+                    kxz = swing_knee_xz(lambda tt: turn_hip_xz(leg, tt), seg[3], seg[4],
+                                        seg[1], seg[2], t,
+                                        lambda tm: math.atan2(turn_hip_xz(leg, tm)[0],
+                                                              turn_hip_xz(leg, tm)[1]))
+                return (kxz[0], knee_height(leg, hip_t, kxz), kxz[1])
+        leg0 = turn_segments[leg_name][-1]
+        kxz = leg0[3] if leg0[0] == "plant" else leg0[4]
+        return (kxz[0], knee_height(leg, hip_t, kxz), kxz[1])
+
+    def turn_body_of(k_raw, t):
+        return _rot_y(k_raw, -turn_theta(t))
+
+    turn_knee_raw.body_of = turn_body_of
+
+    def turn_root(t):
+        q = _qmul(_qaxis((0.0, 1.0, 0.0), turn_theta(t)), root_rest_q)
+        return (root_rest_t, q)
+
+    turn_contacts = {leg["name"]: [[s[1], s[2]] for s in turn_segments[ln] if s[0] == "plant" and s[2] > s[1]]
+                     for ln, leg in legs.items()}
+    build_clip("turn.L90", turn_dur, turn_root, turn_knee_raw, turn_contacts, extra_junk_foot="leg.FL")
+
+    # --- walk.stop: root travels +Z 0.3 m over 0.8 s, each foot steps once ---------------------------
+    stop_dur = 0.8
+    stop_travel = 0.3
+    stop_triggers = {"FL": 0.06, "BR": 0.08, "FR": 0.10, "BL": 0.12}
+
+    def stop_root_z(t):
+        return stop_travel * _smooth(t / stop_dur)
+
+    def stop_hip_xz(leg, t):
+        return (leg["H"][0], leg["H"][2] + stop_root_z(t))
+
+    stop_segments = {}
+    for leg_name, leg in legs.items():
+        s0 = stop_triggers[leg_name]
+        t_lift = stop_dur * _smooth_inv(s0 / stop_travel)
+        # land with at most 0.10 m of travel remaining, so the foot plants no higher than ~3 cm
+        t_land = stop_dur * _smooth_inv(min(max(s0 + 0.10, 0.20), stop_travel) / stop_travel)
+        p0 = (leg["K0"][0], leg["K0"][2])
+        p1 = (p0[0], p0[1] + stop_travel)
+        stop_segments[leg_name] = [("plant", 0.0, t_lift, p0),
+                                   ("swing", t_lift, t_land, p0, p1),
+                                   ("plant", t_land, stop_dur, p1)]
+
+    def stop_knee_raw(leg_name, t):
+        leg = legs[leg_name]
+        hip_t = stop_hip_xz(leg, t)
+        side = math.pi / 2.0 if leg["H"][0] > 0 else -math.pi / 2.0
+        for seg in stop_segments[leg_name]:
+            if seg[1] - 1e-9 <= t <= seg[2] + 1e-9:
+                if seg[0] == "plant":
+                    kxz = seg[3]
+                else:
+                    kxz = swing_knee_xz(lambda tt: stop_hip_xz(leg, tt), seg[3], seg[4],
+                                        seg[1], seg[2], t, lambda tm: side)
+                return (kxz[0], knee_height(leg, hip_t, kxz), kxz[1])
+        return (leg["K0"][0], knee_height(leg, hip_t, (leg["K0"][0], leg["K0"][2])), leg["K0"][2])
+
+    def stop_body_of(k_raw, t):
+        return (k_raw[0], k_raw[1], k_raw[2] - stop_root_z(t))
+
+    stop_knee_raw.body_of = stop_body_of
+
+    def stop_root(t):
+        return ((root_rest_t[0], root_rest_t[1], root_rest_t[2] + stop_root_z(t)), root_rest_q)
+
+    stop_contacts = {leg["name"]: [[s[1], s[2]] for s in stop_segments[ln] if s[0] == "plant"]
+                     for ln, leg in legs.items()}
+    build_clip("walk.stop", stop_dur, stop_root, stop_knee_raw, stop_contacts)
+
+    return bytes(bin_data)
+
+
+# ---------------------------------------------------------------------------
 # Scene helpers
 # ---------------------------------------------------------------------------
 
@@ -535,6 +946,8 @@ def build_dog(outdir):
         if meta is not None:
             anim.setdefault("extras", {})
             anim["extras"]["galley"] = meta
+    # Root-motion clips, authored in glTF space (see add_root_motion_clips): appended accessors only.
+    bin_chunk = add_root_motion_clips(js, bin_chunk)
     write_glb(glb_path, js, bin_chunk)
 
     # Clean the temporary baseColor PNG (it is embedded in the .glb)
@@ -835,6 +1248,14 @@ def verify_dog(path, outdir):
     check(walk_extras.get("loop") is True and abs(walk_extras.get("speed", 0) - 0.8) < 1e-6,
           "walk loop=true, speed=0.8")
     check(sit_extras.get("loop") is False, "sit loop=false (non-loop)")
+    for clip in ("turn.L90", "walk.stop"):
+        check(clip in anim_names, "animation %s present" % clip)
+        g = (by_name.get(clip, {}).get("extras") or {}).get("galley", {})
+        check(g.get("rootMotion") is True and g.get("loop") is False,
+              "%s rootMotion=true, loop=false" % clip)
+        check(sorted((g.get("contacts") or {}).keys()) ==
+              ["leg.BL", "leg.BR", "leg.FL", "leg.FR"],
+              "%s contacts for all four feet" % clip)
 
     # Skin / joints
     skins = js.get("skins", [])
@@ -860,6 +1281,9 @@ def verify_dog(path, outdir):
         rb = root_bone_nodes[0]
         moving = []
         for anim in anims:
+            # Root-motion clips move the root on purpose; every other clip stays in place.
+            if (anim.get("extras") or {}).get("galley", {}).get("rootMotion"):
+                continue
             for ch in anim.get("channels", []):
                 if ch["target"].get("node") == rb:
                     out = read_accessor(js, bin_chunk,
@@ -868,7 +1292,7 @@ def verify_dog(path, outdir):
                                for v in out)
                     if span > 1e-5:
                         moving.append((anim.get("name"), ch["target"]["path"], span))
-        check(not moving, "root joint stays still in every clip (%s)" % moving)
+        check(not moving, "root joint stays still in every non-root-motion clip (%s)" % moving)
         check(any(ch["target"].get("node") == rb
                   for a in anims for ch in a.get("channels", [])),
               "root joint is animated (constant) in the clips")
