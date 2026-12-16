@@ -79,6 +79,15 @@ public struct ModelLook {
 
     public var eyeGlyph: UInt8 = ch("o")
     public var eyeColor: V3 = rgb(242, 196, 67)
+    /// Draw each eye as a multi-cell feature, not one dot. On, every cell whose mask blue is at or above `eyeMin`
+    /// draws as iris (`irisGlyph`, `irisColor` shaded a little by light), and the region's centre dot keeps
+    /// `eyeGlyph` and `eyeColor`, which become the pupil. The dark rim round the eye comes from the mask's red. Off by
+    /// default (the single dot), on for the tiger, whose eyes are big enough at 6 pt to show iris and pupil.
+    public var eyeCells: Bool = false
+    public var irisGlyph: UInt8 = ch("@")
+    public var irisColor: V3 = rgb(242, 196, 67)
+    /// with `eyeCells`, the iris colour is `irisColor * (irisShade + (1 - irisShade) * lum)`
+    public var irisShade: Float = 0.75
     public var noseGlyph: UInt8 = ch("v")
     public var noseGain: Float = 0.6
     public var mouthGlyph: UInt8 = ch("=")
@@ -105,7 +114,7 @@ public struct ModelLook {
     /// The character and colour of one cell. `lum` is its light, `base` its material colour (linear 0...1, the
     /// averaged texture colour when the caller has a palette), `mask` the red, green and blue of the mask at the
     /// cell, `rim` the rim glyph `Shade.rim` gave it or nil, and `stroke` the glyph a mark runs in (0 falls back to
-    /// `stripeFallback`). Order: dots, marks, rim, pale, fill.
+    /// `stripeFallback`). Order: dots (or the iris with `eyeCells`), marks, rim, pale, fill.
     public func cell(lum: Float, base: V3, mask: V3, rim: UInt8?, stroke: UInt8 = 0) -> (glyph: UInt8, color: V3) {
         let l = lum.isFinite ? clamp01(lum) : 0
         let b = clamped(V3(base.x.isFinite ? base.x : 0, base.y.isFinite ? base.y : 0, base.z.isFinite ? base.z : 0))
@@ -116,6 +125,10 @@ public struct ModelLook {
             if m.z >= eyeMin { return (eyeGlyph, eyeColor) }
             if noseRange.contains(m.z) { return (noseGlyph, clamped(b * noseGain)) }
             if mouthRange.contains(m.z) { return (mouthGlyph, clamped(b * mouthGain)) }
+        } else if eyeCells && m.z >= eyeMin {
+            // 1b. the iris of a multi-cell eye (the pupil is the region's centre dot)
+            let k = irisShade.isFinite ? clamp01(irisShade) : 0.75
+            return (irisGlyph, clamped(irisColor * (k + (1 - k) * l)))
         }
 
         // the base colour of the area this cell is in: the palette's fill or pale, tinted by the averaged texture

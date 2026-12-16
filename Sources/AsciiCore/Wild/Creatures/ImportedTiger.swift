@@ -88,6 +88,11 @@ final class ImportedTiger: ModelCreature {
 
     private var k: Float { modelScale }
 
+    /// the pupil by day: near black, a touch warm
+    static let pupilDay = rgb(26, 15, 8)
+    /// the iris by day: a deep amber, warmer than the hand-coded tiger's single eye dot
+    static let irisDay = rgb(246, 182, 58)
+
     required init(_ birth: Birth) {
         dice = RNG(UInt64(truncatingIfNeeded: birth.id) &* 0x9E37_79B9_7F4A_7C15
                    &+ UInt64(truncatingIfNeeded: birth.index) &* 0x2545_F491 ^ 0x71_6E5E)
@@ -104,6 +109,14 @@ final class ImportedTiger: ModelCreature {
         striped.partGap = 0.04
         // broad stripes read as painted bands, not as cracks of thin strokes
         striped.stripeAsFill = true
+        // eyes as a multi-cell feature: amber iris cells over the mask's eye, a dark pupil at its centre, the dark
+        // rim and the white fur round it from the mask
+        striped.eyeCells = true
+        striped.irisGlyph = ch("@")
+        striped.eyeGlyph = ch("@")
+        striped.irisColor = ImportedTiger.irisDay
+        striped.irisShade = 0.9
+        striped.eyeColor = ImportedTiger.pupilDay
         look = striped
         aimLimit = 0.95
 
@@ -140,8 +153,9 @@ final class ImportedTiger: ModelCreature {
         pickClip(h)
         advanceClips(h)
         aimHead(h, world)
-        // eyeshine at night
-        look.eyeColor = lerp(Tiger.eyeDay, Tiger.eyeNight * 1.4, night)
+        // eyeshine at night: the iris turns from amber to the night shine, the pupil, dark by day, shines brightest
+        look.irisColor = lerp(ImportedTiger.irisDay, Tiger.eyeNight * 1.4, night)
+        look.eyeColor = lerp(ImportedTiger.pupilDay, Tiger.eyeNight * 1.7, night)
     }
 
     /// Anything alarmed near it: it stops and looks up at it.

@@ -38,6 +38,33 @@ STRIPES = [
 TAIL_RINGS = [0.18, 0.31, 0.43, 0.54, 0.64, 0.73, 0.81]
 
 
+# eye shape: half width along the eye, half height, the rim's outer edge as a multiple of the almond, the slant
+EYE_HW, EYE_HH, EYE_RIM, EYE_SLANT = 0.034, 0.019, 1.45, 0.12
+
+
+def eye_frame(P, e):
+    """The eye at spec point `e` in its own frame: along the eye (outward and back), up, and out of the face.
+    Returns (r, inside, ring, above, below): r the almond radius (1 at the iris edge), the iris, the dark rim, and the
+    pale patches above and below."""
+    e = np.asarray(e, float); sx = 1.0 if e[0] >= 0 else -1.0
+    nrm = np.array((0.45 * sx, -0.85, 0.25)); nrm /= np.linalg.norm(nrm)
+    h = np.array((0.85 * sx, 0.45, 0.0)); h -= nrm * (h @ nrm); h /= np.linalg.norm(h)
+    v = np.cross(nrm, h) * sx; v /= np.linalg.norm(v)
+    if v[2] < 0:
+        v = -v
+    d = P - e
+    dh, dv, dn = d @ h, d @ v, d @ nrm
+    dv = dv - EYE_SLANT * dh                          # the outer corner sits higher
+    r = np.sqrt((dh / EYE_HW) ** 2 + (dv / EYE_HH) ** 2)
+    near = np.abs(dn) < 0.03
+    inside = near & (r < 1)
+    ring = near & (r >= 1) & (r < EYE_RIM)
+    rr = EYE_RIM * EYE_HH
+    above = near & ~inside & ~ring & (np.abs(dh) < 1.25 * EYE_HW) & (dv > 0) & (dv < rr + 0.024)
+    below = near & ~inside & ~ring & (np.abs(dh) < 1.1 * EYE_HW) & (dv < 0) & (dv > -(rr + 0.018))
+    return r, inside, ring, above, below
+
+
 def fields(P, N, part, cap):
     n = len(P)
     X, Y, Z = P[:, 0], P[:, 1], P[:, 2]
@@ -163,19 +190,23 @@ def fields(P, N, part, cap):
         # the cheek ruff: big and clean, back onto the neck below the jaw line
         q = (P - np.array((0.13 * sx, -0.72, 0.915))) / np.array((0.11, 0.13, 0.085))
         green |= (head | (body & (Y < -0.60))) & (X * sx > 0.05) & (np.linalg.norm(q, axis=1) < 1)
-        # the white patch above each eye
-        q = (P - np.array((0.072 * sx, -0.835, 1.058))) / np.array((0.036, 0.04, 0.024))
-        green |= head & (np.linalg.norm(q, axis=1) < 1)
-    near_eye = np.zeros(n, bool)
+    # the eyes (owner pass, 2026-12-15): an almond of blue (the iris, 5 cm wide), a dark rim round it (red), and
+    # clean white fur above and below it (green), so each eye reads as a multi-cell feature at 6 pt
+    in_eye = np.zeros(n, bool); rim_eye = np.zeros(n, bool)
     for e in spec.EYES:
-        near_eye |= np.linalg.norm(P - np.array(e), axis=1) < 0.024
+        er, inside, ring, above, below = eye_frame(P, e)
+        in_eye |= head & inside
+        rim_eye |= head & ring
+        green |= head & (above | below)
+    near_eye = in_eye | rim_eye
     ear_spot = np.zeros(n, bool)
     for sx in (1, -1):
         ear_spot |= ears & (N[:, 1] > 0.1) & (np.linalg.norm((P - np.array((0.15 * sx, -0.655, 1.158))) * np.array((1, 1.6, 1)), axis=1) < 0.03)
     stripe = red > 0
     stripe &= ~(green & body & (phi > bl))       # no stripes on the belly
     stripe &= ~ear_spot
-    stripe &= ~near_eye
+    stripe &= ~in_eye
+    stripe |= rim_eye
     green &= ~near_eye
     # folds inside the mouth corners face into the head: no marks there
     inward = (head | jaw) & (np.sum(N * (P - np.array((0.0, -0.78, 0.95))), axis=1) < 0)
@@ -186,7 +217,7 @@ def fields(P, N, part, cap):
     # blue: eyes, nose, lip line (head only)
     blue = np.zeros(n)
     for e in spec.EYES:
-        blue = np.where(head & (np.linalg.norm(P - np.array(e), axis=1) < 0.02), 1.0, blue)
+        blue = np.where(head & eye_frame(P, e)[1], 1.0, blue)
     d = np.linalg.norm((P - np.array(spec.NOSE)) * np.array((0.8, 1.0, 1.3)), axis=1)
     blue = np.where(head & (d < 0.028) & (blue == 0), 2 / 3, blue)
     for sx in (1, -1):

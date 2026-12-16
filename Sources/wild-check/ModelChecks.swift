@@ -1191,7 +1191,9 @@ func runModelChecks() {
         tiger.look = savedLook
 
         let minRatio = stats.minFillLuma / max(cellLuma(tigerOrange), 1e-6)
-        let dotsOK = eyes == 2 && noses == 1 && mouths == 1 && stats.dotCells >= 1
+        // the tiger draws its eyes as multi-cell features: every eye-region cell that is not the pupil dot is iris
+        let dotsOK = eyes == 2 && noses == 1 && mouths == 1 && stats.dotCells >= 1 && tiger.look.eyeCells
+            && stats.irisBad == 0
         let paletteOK = stats.total > 50 && stats.stripeBad == 0 && stats.darkBad == 0 && minRatio >= 0.25 - 1e-4
             && stats.fillCells > 0 && stats.paleCells > 0 && stats.stripeCells > 0
             && stats.fillHueG >= 0.35 && stats.fillHueG <= 0.7 && stats.fillHueB <= 0.4
@@ -1207,13 +1209,36 @@ func runModelChecks() {
         let beforeOutline = before.total > 0 ? Float(before.rimCells) / Float(before.total) : 0
         let outlineOK = outlineShare < beforeOutline * 0.75 && outlineShare < 0.25
         expect(paletteOK && stripesOK && outlineOK && scaleOK && dotsOK, "imported tiger look",
-               "tiger (imported) side-on on the stage, 160x50 (scale \(String(format: "%.3f", scale)) = size/Species.size): \(stats.total) cells = \(stats.fillCells) orange fill, \(stats.paleCells) pale, \(stats.stripeCells) stripe marks (\(String(format: "%.1f", stripeShare * 100))% of visible cells; \(stats.bodyStripes)/\(stats.bodyCells) = \(String(format: "%.1f", flankShare * 100))% of flank cells, want 18-35%), \(stats.rimCells) outline (\(String(format: "%.1f", outlineShare * 100))% vs \(String(format: "%.1f", beforeOutline * 100))% with the old seam rule), \(stats.dotCells) dots drawn of \(eyes) eyes/\(noses) nose/\(mouths) mouth features; stripe colour wrong \(stats.stripeBad), cells darker than fill*0.25 (except stripes and rims) \(stats.darkBad), darkest fill/pale cell \(String(format: "%.2f", minRatio)) x fill luma; orange fill G/R \(String(format: "%.2f", stats.fillHueG)) B/R \(String(format: "%.2f", stats.fillHueB)); mean lum on the visible cells \(String(format: "%.3f", stats.meanLum)) (before, Shade.lum 0.3/0.5/0.3: \(String(format: "%.3f", beforeLum)))")
+               "tiger (imported) side-on on the stage, 160x50 (scale \(String(format: "%.3f", scale)) = size/Species.size): \(stats.total) cells = \(stats.fillCells) orange fill, \(stats.paleCells) pale, \(stats.stripeCells) stripe marks (\(String(format: "%.1f", stripeShare * 100))% of visible cells; \(stats.bodyStripes)/\(stats.bodyCells) = \(String(format: "%.1f", flankShare * 100))% of flank cells, want 18-35%), \(stats.rimCells) outline (\(String(format: "%.1f", outlineShare * 100))% vs \(String(format: "%.1f", beforeOutline * 100))% with the old seam rule), \(stats.dotCells) dots drawn of \(eyes) eyes/\(noses) nose/\(mouths) mouth features, \(stats.irisCells) iris cells (\(stats.irisBad) not the iris glyph); stripe colour wrong \(stats.stripeBad), cells darker than fill*0.25 (except stripes and rims) \(stats.darkBad), darkest fill/pale cell \(String(format: "%.2f", minRatio)) x fill luma; orange fill G/R \(String(format: "%.2f", stats.fillHueG)) B/R \(String(format: "%.2f", stats.fillHueB)); mean lum on the visible cells \(String(format: "%.3f", stats.meanLum)) (before, Shade.lum 0.3/0.5/0.3: \(String(format: "%.3f", beforeLum)))")
 
         // stripe runs: how wide a stripe comes out across the body rows
         let runs = stats.stripeRowRuns
         let meanRun = runs.isEmpty ? 0 : Float(runs.reduce(0, +)) / Float(runs.count)
         expect(meanRun >= 2.0 - 0.15 && meanRun <= 3.0 + 0.15, "imported tiger stripe width",
                "tiger (imported) side-on at 160x50: \(runs.count) stripe runs along rows, mean width \(String(format: "%.2f", meanRun)) cells (2-3 cells), longest \(runs.max() ?? 0)")
+    }
+
+    // MARK: ModelLook eyeCells: the iris of a multi-cell eye
+
+    do {
+        var look = ModelLook()
+        let base = V3(0.5, 0.4, 0.3)
+        let offEye = look.cell(lum: 0.6, base: base, mask: V3(0, 0, 1), rim: nil)
+        look.eyeCells = true
+        look.irisColor = V3(0.9, 0.6, 0.2)
+        look.irisShade = 0.8
+        let iris = look.cell(lum: 0.6, base: base, mask: V3(0, 0, 1), rim: nil)
+        let wantIris = look.irisColor * (0.8 + 0.2 * 0.6)
+        let irisOK = iris.glyph == look.irisGlyph && simd_distance(iris.color, wantIris) < 1e-5
+        let below = look.cell(lum: 0.6, base: base, mask: V3(0, 0, look.eyeMin - 0.001), rim: nil)
+        let rimOver = look.cell(lum: 0.6, base: base, mask: V3(0, 0, 1), rim: ch("("))
+        var dots = look
+        dots.dotsFromMask = true
+        let dot = dots.cell(lum: 0.6, base: base, mask: V3(0, 0, 1), rim: nil)
+        let ok = offEye.glyph == look.fill.glyph(0.6) && irisOK && below.glyph != look.irisGlyph
+            && rimOver.glyph == look.irisGlyph && dot.glyph == look.eyeGlyph
+        expect(ok, "model look eye cells",
+               "eyeCells off: blue 1 is fill '\(String(UnicodeScalar(offEye.glyph)))' = \(offEye.glyph == look.fill.glyph(0.6)); on: iris glyph and shaded colour = \(irisOK), just below eyeMin not iris = \(below.glyph != look.irisGlyph), iris over a rim = \(rimOver.glyph == look.irisGlyph), dotsFromMask still gives the eye (pupil) dot = \(dot.glyph == look.eyeGlyph)")
     }
 
     // MARK: imported tiger normals point outward after skinning, scaling and yaw
@@ -2310,6 +2335,9 @@ private struct TigerLookStats {
     var bodyStripes = 0
     var rimCells = 0
     var dotCells = 0
+    /// with `eyeCells`: cells of the mask's eye regions, and those not drawn as the look's iris glyph
+    var irisCells = 0
+    var irisBad = 0
     var stripeBad = 0
     var darkBad = 0
     var minFillLuma: Float = 1
@@ -2374,6 +2402,11 @@ private func tigerLookStats(_ a: ModelCreature, scene: WildScene, grid: Grid) ->
             }
             if isDot {
                 out.dotCells += 1
+                continue
+            }
+            if look.eyeCells && m.z >= look.eyeMin {
+                out.irisCells += 1
+                if g != look.irisGlyph { out.irisBad += 1 }
                 continue
             }
             if rimGlyphs.contains(g) {

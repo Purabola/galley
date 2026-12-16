@@ -1549,7 +1549,8 @@ open class ModelCreature: Creature {
             }
         }
 
-        // everything else: blue is ignored here (feature dots come from draw), red and green from the mask
+        // everything else: red and green from the mask; blue only as the iris of a look with `eyeCells` (the
+        // feature dots, and with `eyeCells` the pupil, come from draw)
         let mask = maskColor(at: uv)
         var stroke: UInt8 = 0
         if mask.x > L.stripeThreshold {
