@@ -1291,6 +1291,10 @@ runModelChecks()
 
 runPlaceChecks()
 
+// MARK: (s) imported-animal foot slide
+
+runFootChecks()
+
 if failures > 0 {
     print("\(failures) check(s) failed")
     exit(1)

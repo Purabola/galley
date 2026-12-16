@@ -38,6 +38,8 @@ func usage() -> Never {
       --turnaround <species>  one animal alone on the stage, simulated to T (default 6) then frozen and
                         rendered from six eyes around it, in characters and as mesh, on a 2-row sheet:
                         [--time T] [--seed N] [--hour H] [--detail PT] --out file.png
+      --footslide <species> measure how much the animal's feet slide while planted, by body motion and clip:
+                        [--scene S] --time <seconds> [--seed N] [--hour H], prints a table and exits
 
     Pre-rendered Blender pass frames (tools/split_passes.py output):
       --passes <dir>    convert the pass frames in this folder into ASCII
@@ -78,6 +80,7 @@ var mesh = false
 var depth = false
 var metrics = false
 var turnaround: String? = nil
+var footslide: String? = nil
 var passesDir: String? = nil
 var passFrame: Int? = nil
 var framesOut: String? = nil
@@ -172,6 +175,8 @@ while i < args.count {
         v2Flags.append("--metrics")
     case "--turnaround":
         turnaround = value()
+    case "--footslide":
+        footslide = value()
     case "--passes":
         passesDir = value()
     case "--frame":
@@ -284,6 +289,18 @@ func hexString(_ ink: Ink) -> String {
         Int((max(0, min(1, Double(v))) * 255).rounded())
     }
     return String(format: "#%02X%02X%02X", byte(ink.r), byte(ink.g), byte(ink.b))
+}
+
+// MARK: --footslide
+
+if let species = footslide {
+    guard let wild else { failUsage("--footslide needs a V2 scene") }
+    if metrics || shots != nil || frameCount != nil || bench || ascii {
+        failUsage("--footslide cannot be used with --metrics, --shots, --frames, --bench or --ascii")
+    }
+    let status = runFootSlide(plate: plate, wild: wild, species: species, seconds: time,
+                              options: options, seed: seed)
+    exit(status)
 }
 
 // MARK: --metrics

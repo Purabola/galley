@@ -943,6 +943,84 @@ open class ModelCreature: Creature {
         return out.x.isFinite && out.y.isFinite && out.z.isFinite ? out : .zero
     }
 
+    /// The WORLD position of every joint of this animal, by joint name, for the pose drawn now: the clips'
+    /// pose (with the aim at `lookTarget`, as `posedForDraw` gives it) carried through the body transform of
+    /// `draw` — `pos`, the yaw of `facing`, `bodyPitch`, `modelScale` and the `sink` already held in `pos` —
+    /// so this is exactly where the drawn mesh puts each joint. Computed only when asked, from the current
+    /// state; it changes nothing about rendering, determinism or the draw path.
+    public func worldJointPositions() -> [String: V3] {
+        guard let skel = compiled.asset.skeleton, skel.jointCount > 0 else { return [:] }
+        let pose = posedForDraw()
+        let worlds = pose.worldMatrices(skel)
+        let f = norm(V3(faceDir.x, 0, faceDir.z), V3(0, 0, 1))
+        let yaw = atan2(f.x, f.z)
+        let pitch = bodyPitch.isFinite ? bodyPitch : 0
+        let rot = simd_quatf(angle: yaw, axis: V3(0, 1, 0))
+            * simd_quatf(angle: -pitch, axis: V3(1, 0, 0))
+        let rc = simd_float3x3(rot).columns
+        let s = modelScale.isFinite && modelScale > 0 ? modelScale : 1
+        let rad = radius.isFinite ? radius : 0
+        let origin = V3(pos.x.isFinite ? pos.x : 0, (pos.y.isFinite ? pos.y : rad) - rad, pos.z.isFinite ? pos.z : 0)
+        var out: [String: V3] = [:]
+        out.reserveCapacity(min(skel.names.count, pose.joints.count))
+        for j in 0..<min(skel.names.count, pose.joints.count) {
+            let p = j < skel.parents.count ? skel.parents[j] : -1
+            let parent = (p >= 0 && p < worlds.count && p != j) ? worlds[p] : matrix_identity_float4x4
+            let local = Pose.point(parent, pose.joints[j].translation)
+            let wp = rc.0 * (local.x * s) + rc.1 * (local.y * s) + rc.2 * (local.z * s) + origin
+            if wp.x.isFinite && wp.y.isFinite && wp.z.isFinite { out[skel.names[j]] = wp }
+        }
+        return out
+    }
+
+    /// The WORLD position of one named joint for the pose drawn now, or nil when there is no such joint.
+    public func worldJointPosition(_ name: String) -> V3? {
+        worldJointPositions()[name]
+    }
+
+    /// The paw (end) joint of each leg chain of a skeleton: joints named `leg.<group>.<n>` are grouped by
+    /// `<group>`, and each group's deepest joint (the longest ancestor chain; ties broken by the lowest rest
+    /// height, then the highest index) is its paw. Names come back in skeleton order. A skeleton with no
+    /// `leg.` joints gives an empty array.
+    public static func pawJointNames(in skeleton: ModelSkeleton) -> [String] {
+        var groups: [String: [Int]] = [:]
+        for (i, name) in skeleton.names.enumerated() {
+            let parts = name.split(separator: ".", omittingEmptySubsequences: true).map(String.init)
+            guard parts.count >= 3, parts[0] == "leg" else { continue }
+            groups[parts[1], default: []].append(i)
+        }
+        guard !groups.isEmpty else { return [] }
+        let restWorld = Pose(rest: skeleton).worldMatrices(skeleton)
+        func depth(_ j: Int) -> Int {
+            var d = 0, cur = j, guardSteps = 0
+            while cur >= 0, cur < skeleton.parents.count, guardSteps <= skeleton.jointCount {
+                let p = skeleton.parents[cur]
+                if p < 0 || p >= skeleton.jointCount || p == cur { break }
+                d += 1
+                cur = p
+                guardSteps += 1
+            }
+            return d
+        }
+        func restY(_ j: Int) -> Float {
+            guard j >= 0, j < restWorld.count else { return .greatestFiniteMagnitude }
+            let y = restWorld[j].columns.3.y
+            return y.isFinite ? y : .greatestFiniteMagnitude
+        }
+        var chosen: [Int] = []
+        for members in groups.values {
+            guard let best = members.max(by: { a, b in
+                let da = depth(a), db = depth(b)
+                if da != db { return da < db }
+                let ya = restY(a), yb = restY(b)
+                if ya != yb { return ya > yb }
+                return a < b
+            }) else { continue }
+            chosen.append(best)
+        }
+        return chosen.sorted().map { skeleton.names[$0] }
+    }
+
     /// What kind of feature a mask blue value is, by this species' look: 1 eye, 2 nose, 3 mouth, 0 none.
     public func featureKind(blue: Float) -> Int {
         guard blue.isFinite else { return 0 }
@@ -1567,5 +1645,271 @@ open class ModelCreature: Creature {
         var cellLook = L
         cellLook.dotsFromMask = false
         return cellLook.cell(lum: l, base: base, mask: mask, rim: rim, stroke: stroke)
+    }
+}
+
+// MARK: foot-slide measurement (tools only: nothing here moves or draws an animal)
+
+/// What the body was doing while a foot was planted, classified from public state alone (`pos`, `facing`,
+/// `sink` and the walk clip's declared speed). The order is the precedence: wading first (a distinct
+/// medium), then turning, standing, stopping, straight walk, and anything else.
+public enum FootSlideClass: String, CaseIterable {
+    case straightWalk = "straight walk"
+    case turning
+    case stopping
+    case standing
+    case wading
+    case other
+
+    /// Table order for reports.
+    public var order: Int {
+        switch self {
+        case .straightWalk: return 0
+        case .turning: return 1
+        case .stopping: return 2
+        case .standing: return 3
+        case .wading: return 4
+        case .other: return 5
+        }
+    }
+}
+
+/// One bucket of planted-foot samples: a class of body motion under one clip (or every clip for a class
+/// total). `slides` holds the horizontal slide speeds in world metres a second.
+public struct FootSlideBucket {
+    public let classification: FootSlideClass
+    public let clip: String
+    public private(set) var slides: [Float] = []
+    public private(set) var bodySpeedSum: Float = 0
+
+    public init(classification: FootSlideClass, clip: String) {
+        self.classification = classification
+        self.clip = clip
+    }
+
+    public var samples: Int { slides.count }
+    public var meanSlide: Float {
+        guard !slides.isEmpty else { return 0 }
+        return slides.reduce(0, +) / Float(slides.count)
+    }
+    /// The 90th percentile, nearest-rank: the smallest value at least 90% of the samples are at or below.
+    public var p90Slide: Float {
+        guard !slides.isEmpty else { return 0 }
+        let s = slides.sorted()
+        let idx = max(0, min(s.count - 1, Int((0.9 * Float(s.count)).rounded(.up)) - 1))
+        return s[idx]
+    }
+    public var meanBodySpeed: Float {
+        guard !slides.isEmpty else { return 0 }
+        return bodySpeedSum / Float(slides.count)
+    }
+    /// Mean slide as a share of the mean body speed in this bucket; nil when the body barely moved.
+    public var shareOfBodySpeed: Float? {
+        let b = meanBodySpeed
+        guard b.isFinite, b > 1e-6 else { return nil }
+        return meanSlide / b
+    }
+
+    mutating func add(slide: Float, bodySpeed: Float) {
+        slides.append(slide)
+        bodySpeedSum += bodySpeed
+    }
+    mutating func merge(_ other: FootSlideBucket) {
+        slides.append(contentsOf: other.slides)
+        bodySpeedSum += other.bodySpeedSum
+    }
+}
+
+/// The result of a `FootSlideSampler` run: the paw joints it measured, the contact rule it used, the
+/// per-class-and-clip buckets, the per-class totals, and the walk clip's stride speed.
+public struct FootSlideReport {
+    /// the paw joint names measured, one per leg chain (empty when the rig has no `leg.` joints)
+    public let pawJoints: [String]
+    /// the contact height used, world metres above `room.ground`
+    public let contactHeight: Float
+    /// the walk clip's declared speed in the world: its `speed` times `modelScale`
+    public let declaredWalkSpeed: Float
+    /// one bucket per (class, clip) pair that had planted samples, in table order
+    public let buckets: [FootSlideBucket]
+    /// one merged bucket per class that had planted samples, clip "(all)"
+    public let classTotals: [FootSlideBucket]
+    /// planted samples counted for the stride speed (straight walk under the `walk` clip)
+    public let strideSamples: Int
+    /// mean speed of planted feet relative to the body there, world metres a second; nil when none
+    public let strideMeanSpeed: Float?
+    /// mean body speed over those same samples; nil when none
+    public let strideBodyMeanSpeed: Float?
+    /// the lowest any measured foot came above the room's ground, over every observed step; nil when
+    /// no foot was ever observed. Tells a perched species (feet never near the ground) from a contact
+    /// rule the paw joint always sits above.
+    public let minFootHeight: Float?
+
+    public var totalContactSamples: Int { buckets.reduce(0) { $0 + $1.samples } }
+
+    public func samples(in classification: FootSlideClass) -> Int {
+        classTotals.first { $0.classification == classification }?.samples ?? 0
+    }
+    public func total(in classification: FootSlideClass) -> FootSlideBucket? {
+        classTotals.first { $0.classification == classification }
+    }
+    public var allFinite: Bool {
+        buckets.allSatisfy { $0.slides.allSatisfy { $0.isFinite } }
+            && (strideMeanSpeed?.isFinite ?? true) && (strideBodyMeanSpeed?.isFinite ?? true)
+            && declaredWalkSpeed.isFinite && contactHeight.isFinite
+    }
+}
+
+/// Measures how much one imported animal's feet slide while they should be planted. Feed it one
+/// `observe(dt:)` after each fixed step the animal took, and read `report()` at the end. A foot counts
+/// as planted on a step when its world position is within `contactHeight` above the room's ground there
+/// and its vertical speed is under 0.15 m/s; a slide sample needs the foot planted on two steps in a
+/// row. It never moves the animal, plays a clip or touches a cell buffer.
+public final class FootSlideSampler {
+    /// vertical speed under which a low foot counts as planted, world metres a second
+    public static let maxPlantedVerticalSpeed: Float = 0.15
+
+    public let pawJoints: [String]
+    /// 0.03 m plus 2% of the animal's size, in world metres
+    public let contactHeight: Float
+    public let declaredWalkSpeed: Float
+
+    private let creature: ModelCreature
+    private let room: Room
+    private var prevFeet: [String: V3] = [:]
+    private var prevPlanted: [String: Bool] = [:]
+    private var prevPos: V3?
+    private var prevYaw: Float?
+    private var prevBodySpeed: Float = 0
+    private var buckets: [FootSlideKey: FootSlideBucket] = [:]
+    private var strideSum: Float = 0
+    private var strideBodySum: Float = 0
+    private var strideSamples = 0
+    private var minFootHeight: Float?
+
+    private struct FootSlideKey: Hashable {
+        var classification: FootSlideClass
+        var clip: String
+    }
+
+    public init(creature: ModelCreature, room: Room) {
+        self.creature = creature
+        self.room = room
+        if let skel = creature.compiled.asset.skeleton {
+            pawJoints = ModelCreature.pawJointNames(in: skel)
+        } else {
+            pawJoints = []
+        }
+        let sz = creature.size.isFinite && creature.size > 0 ? creature.size : 1
+        contactHeight = 0.03 + 0.02 * sz
+        let w = creature.walkSpeed
+        declaredWalkSpeed = w.isFinite && w > 0 ? w : 0
+    }
+
+    /// The class of one step from the body's public state: `speed` and `prevSpeed` are the horizontal
+    /// world speeds now and last step, `yawRate` the turn rate in radians a second, `walkSpeed` the
+    /// walk clip's declared speed in the world.
+    public static func classify(speed: Float, prevSpeed: Float, yawRate: Float, sink: Float,
+                                walkSpeed: Float) -> FootSlideClass {
+        let ws = walkSpeed.isFinite && walkSpeed > 0 ? walkSpeed : 0
+        if sink.isFinite && sink > 0.02 { return .wading }
+        if abs(yawRate) >= 0.15 { return .turning }
+        if speed <= 0.02 && abs(yawRate) < 0.05 { return .standing }
+        if speed > 0.02 && ws > 0 && speed < 0.5 * ws && speed < prevSpeed { return .stopping }
+        if ws > 0 && speed > 0.3 * ws && abs(yawRate) < 0.15 { return .straightWalk }
+        return .other
+    }
+
+    /// One step of the animal, `dt` seconds after the last observed one. A bad `dt` or a missing joint
+    /// leaves the previous state untouched for that foot.
+    public func observe(dt: Float) {
+        guard pawJoints.isEmpty == false, dt.isFinite, dt > 0 else { return }
+        let c = creature
+        let pos = c.pos
+        guard pos.x.isFinite && pos.y.isFinite && pos.z.isFinite else { return }
+        let joints = c.worldJointPositions()
+        let bodyDeltaH: V3
+        let bodySpeed: Float
+        if let pp = prevPos {
+            var d = pos - pp
+            d.y = 0
+            let dOK = d.x.isFinite && d.z.isFinite
+            bodyDeltaH = dOK ? d : .zero
+            bodySpeed = dOK ? simd_length(d) / dt : 0
+        } else {
+            bodyDeltaH = .zero
+            let v = c.vel
+            var hv = v
+            hv.y = 0
+            bodySpeed = hv.x.isFinite && hv.z.isFinite ? simd_length(hv) : 0
+        }
+        let facing = c.facing
+        let yaw = atan2(facing.x.isFinite ? facing.x : 0, facing.z.isFinite ? facing.z : 1)
+        let yawRate: Float = prevYaw.map { wrapAngle(yaw - $0) / dt } ?? 0
+        let speedForClass = bodySpeed.isFinite && bodySpeed >= 0 ? bodySpeed : 0
+        let prevSpeed = prevPos != nil ? prevBodySpeed : speedForClass
+        let classification = FootSlideSampler.classify(
+            speed: speedForClass, prevSpeed: prevSpeed,
+            yawRate: yawRate.isFinite ? yawRate : 0, sink: c.sink, walkSpeed: declaredWalkSpeed)
+        let clip = c.currentClip.isEmpty ? "(none)" : c.currentClip
+        for name in pawJoints {
+            guard let cur = joints[name], cur.x.isFinite, cur.y.isFinite, cur.z.isFinite else { continue }
+            let gRaw = room.ground(cur.x, cur.z)
+            let g = gRaw.isFinite ? gRaw : 0
+            let height = cur.y - g
+            if height.isFinite { minFootHeight = min(minFootHeight ?? height, height) }
+            var planted = false
+            if let prev = prevFeet[name] {
+                let vy = (cur.y - prev.y) / dt
+                planted = (cur.y - g) < contactHeight
+                    && vy.isFinite && abs(vy) < FootSlideSampler.maxPlantedVerticalSpeed
+                if prevPlanted[name] == true && planted {
+                    var dh = cur - prev
+                    dh.y = 0
+                    let slide = (dh.x.isFinite && dh.z.isFinite) ? simd_length(dh) / dt : 0
+                    if slide.isFinite && slide >= 0 {
+                        let key = FootSlideKey(classification: classification, clip: clip)
+                        var bucket = buckets[key] ?? FootSlideBucket(classification: classification, clip: clip)
+                        bucket.add(slide: slide, bodySpeed: speedForClass)
+                        buckets[key] = bucket
+                        if classification == .straightWalk && clip == "walk" && prevPos != nil {
+                            let rel = dh - bodyDeltaH
+                            let stride = rel.x.isFinite && rel.z.isFinite ? simd_length(rel) / dt : 0
+                            if stride.isFinite && stride >= 0 {
+                                strideSum += stride
+                                strideBodySum += speedForClass
+                                strideSamples += 1
+                            }
+                        }
+                    }
+                }
+            }
+            prevFeet[name] = cur
+            prevPlanted[name] = planted
+        }
+        prevPos = pos
+        prevYaw = yaw
+        prevBodySpeed = speedForClass
+    }
+
+    /// The buckets gathered so far, with the class totals merged and the walk stride speed.
+    public func report() -> FootSlideReport {
+        let sorted = buckets.values.sorted { a, b in
+            if a.classification.order != b.classification.order {
+                return a.classification.order < b.classification.order
+            }
+            return a.clip < b.clip
+        }
+        var totals: [FootSlideBucket] = []
+        for cls in FootSlideClass.allCases.sorted(by: { $0.order < $1.order }) {
+            var merged = FootSlideBucket(classification: cls, clip: "(all)")
+            for b in sorted where b.classification == cls { merged.merge(b) }
+            if merged.samples > 0 { totals.append(merged) }
+        }
+        return FootSlideReport(
+            pawJoints: pawJoints, contactHeight: contactHeight, declaredWalkSpeed: declaredWalkSpeed,
+            buckets: sorted, classTotals: totals, strideSamples: strideSamples,
+            strideMeanSpeed: strideSamples > 0 ? strideSum / Float(strideSamples) : nil,
+            strideBodyMeanSpeed: strideSamples > 0 ? strideBodySum / Float(strideSamples) : nil,
+            minFootHeight: minFootHeight)
     }
 }
