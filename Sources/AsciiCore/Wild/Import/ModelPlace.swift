@@ -166,7 +166,30 @@ open class ModelPlace: Habitat {
     public var firstEye = Camera()
     public var flight = Flight()
     public private(set) var clock = Clock()
-    public let room: Room
+
+    /// How near to the eye a walker may come, in metres. The room's near edge is built so that a body on the ground
+    /// stays at least this far from the eye. A negative or non-number value is taken as the default 2.5.
+    open var nearestWalk: Float { 2.5 }
+
+    /// Override to give the room its own depth range (z). Nil, the default, builds it from the eye, the terrain
+    /// bounds and `nearestWalk`. A range whose bounds are not numbers is ignored.
+    open var roomDepth: ClosedRange<Float>? { nil }
+
+    /// Where the animals may be. Built the first time it is read, after init, from `nearestWalk`, `roomDepth`, the
+    /// camera and the layout's landmarks, so a subclass can set its own values in its init.
+    public lazy var room: Room = {
+        let range = self.depthRange()
+        let converted = ModelPlace.convertedLandmarks(self.layout.landmarks, groundY: self.roomGround,
+                                                      field: self.heights, eyeZ: self.eye.z,
+                                                      forwardZ: self.roomForwardZ, range: range,
+                                                      halfWidthAt: self.roomHalfWidth, ceilingAt: self.roomCeiling)
+        return Room(depth: range, eye: self.eye,
+                    ground: self.roomGround,
+                    halfWidthAt: self.roomHalfWidth,
+                    ceilingAt: self.roomCeiling,
+                    landmarks: converted.marks,
+                    lookoutHero: converted.hero)
+    }()
 
     /// how far up the flight may take the eye without it going into the ground in front
     private let sink: Float
@@ -174,12 +197,20 @@ open class ModelPlace: Habitat {
     private let fovTan: Float
     /// picture width / height
     private let picAspect: Float
+    /// what the room needs after init: where the eye looks, the terrain's z bounds, and the ground, width and
+    /// ceiling functions at each depth
+    private let roomForwardZ: Float
+    private let roomBoundsZMin: Float
+    private let roomBoundsZMax: Float
+    private let roomGround: (Float, Float) -> Float
+    private let roomHalfWidth: (Float) -> Float
+    private let roomCeiling: (Float) -> Float
     /// the object ids whose cells were drawn from loose edges (threads, not triangles)
     private var lineOids: Set<UInt16> = []
     /// the variant of each scenery mesh, in the order of `layout.scenery`; "" where the mesh has none
     public let sceneryVariants: [String]
     /// the main hero's close spot, `lm.lookout.0`, also given to creatures as `room.lookoutHero`
-    public let lookoutHero: Landmark?
+    public var lookoutHero: Landmark? { room.lookoutHero }
     /// the object id of the terrain mesh; scenery starts after it
     public static let terrainOid: UInt16 = 1
     public static let sceneryOidBase = 10
@@ -301,14 +332,10 @@ open class ModelPlace: Habitat {
         let fallbackSun = norm(V3(-0.42, 0.78, 0.35))
         self.noonSun = norm(layout.sun ?? fallbackSun, fallbackSun)
 
-        // Depth range and half widths from the hero camera's frustum at each depth.
+        // Depth range and half widths from the hero camera's frustum at each depth. The room itself is built lazily,
+        // after init, so a subclass can tune `nearestWalk` or `roomDepth` first.
         let forwardZ: Float = c.fwd.z < -0.05 ? c.fwd.z : -1
         let boundsZMin = field?.zMin ?? -10, boundsZMax = field?.zMax ?? 10
-        let zNearRaw = c.pos.z + forwardZ * 1.0
-        let zNear = min(zNearRaw, boundsZMax)
-        let zFarRaw = max(boundsZMin, c.pos.z + forwardZ * 60)
-        let zFar = min(zFarRaw, zNear - 0.5)
-        let range = min(zFar, zNear)...max(zFar, zNear)
         let tanH = tanV * picAspect
         let topRay = c.fwd + c.up * tanV
         let topZ: Float = topRay.z < -0.01 ? topRay.z : -1
@@ -321,12 +348,12 @@ open class ModelPlace: Habitat {
             let y = c.pos.y + topRay.y * ((z - c.pos.z) / topZ)
             return y.isFinite ? y : c.pos.y
         }
-
-        let converted = ModelPlace.convertedLandmarks(layout.landmarks, groundY: groundY, field: field,
-                                                      cam: c, forwardZ: forwardZ, range: range,
-                                                      halfWidthAt: halfWidthAt, ceilingAt: ceilingAt)
-        let marks = converted.marks
-        self.lookoutHero = converted.hero
+        self.roomForwardZ = forwardZ
+        self.roomBoundsZMin = boundsZMin
+        self.roomBoundsZMax = boundsZMax
+        self.roomGround = groundY
+        self.roomHalfWidth = halfWidthAt
+        self.roomCeiling = ceilingAt
 
         // how far the flight may take the eye down without it going into the ground in front
         var ahead = -Float.greatestFiniteMagnitude
@@ -348,13 +375,6 @@ open class ModelPlace: Habitat {
         }
         self.sink = ahead.isFinite ? clampf(c.pos.y - 0.03 - ahead - 0.06, 0, 0.1) : 0
 
-        self.room = Room(depth: range, eye: c.pos,
-                         ground: groundY,
-                         halfWidthAt: halfWidthAt,
-                         ceilingAt: ceilingAt,
-                         landmarks: marks,
-                         lookoutHero: converted.hero)
-
         self.sceneryVariants = layout.scenery.map { $0.variant }
         var lines = Set<UInt16>()
         if let t = layout.terrain, t.isLines { lines.insert(ModelPlace.terrainOid) }
@@ -367,10 +387,26 @@ open class ModelPlace: Habitat {
         firstEye = cam
     }
 
+    /// The depth range of the room: the subclass's `roomDepth` when it gives one that is finite and ordered, else the
+    /// terrain bounds trimmed to the camera's view, with its near edge `nearestWalk` metres from the eye.
+    private func depthRange() -> ClosedRange<Float> {
+        if let custom = roomDepth, custom.lowerBound.isFinite, custom.upperBound.isFinite,
+           custom.lowerBound <= custom.upperBound {
+            return custom
+        }
+        let rawNear = nearestWalk
+        let nearWalk = rawNear.isFinite ? max(rawNear, 0) : 2.5
+        let zNearRaw = eye.z + roomForwardZ * nearWalk
+        let zNear = min(zNearRaw, roomBoundsZMax)
+        let zFarRaw = max(roomBoundsZMin, eye.z + roomForwardZ * 60)
+        let zFar = min(zFarRaw, zNear - 0.5)
+        return min(zFar, zNear)...max(zFar, zNear)
+    }
+
     // MARK: landmarks
 
     private static func convertedLandmarks(_ layout: [LayoutLandmark], groundY: @escaping (Float, Float) -> Float,
-                                           field: PlaceHeights?, cam: Camera, forwardZ: Float,
+                                           field: PlaceHeights?, eyeZ: Float, forwardZ: Float,
                                            range: ClosedRange<Float>,
                                            halfWidthAt: (Float) -> Float,
                                            ceilingAt: (Float) -> Float) -> (marks: [Landmark], hero: Landmark?) {
@@ -426,7 +462,7 @@ open class ModelPlace: Habitat {
                 return false
             }
         }
-        let midZ = clampf(cam.pos.z + forwardZ * 3.0, range.lowerBound + 0.5, max(range.upperBound - 0.5, range.lowerBound + 0.5))
+        let midZ = clampf(eyeZ + forwardZ * 3.0, range.lowerBound + 0.5, max(range.upperBound - 0.5, range.lowerBound + 0.5))
         let groundStart: V3
         if let s = marks.first(where: { if case .start(.ground) = $0.kind { return true }; return false }) {
             groundStart = s.at

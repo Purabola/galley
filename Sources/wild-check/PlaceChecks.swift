@@ -94,6 +94,27 @@ private final class ParsedLayoutPlace: ModelPlace {
     }
 }
 
+/// A test-layout place whose `nearestWalk` and `roomDepth` are set after `super.init`, to prove the room is built
+/// lazily, after a subclass has had its say.
+private final class NearEdgePlace: ModelPlace {
+    static var nearWalk: Float = 2.5
+    static var depth: ClosedRange<Float>? = nil
+    override class var place: Place {
+        Place(key: "near_edge_probe", title: "Near edge probe",
+              about: "A test layout with a tunable near walk edge and room depth.", listed: false)
+    }
+    override class var layoutFile: String { "testplace.glb" }
+    private var walkSetting: Float = 2.5
+    private var depthSetting: ClosedRange<Float>? = nil
+    required init(grid: Grid, seed: UInt64) {
+        super.init(grid: grid, seed: seed)
+        walkSetting = NearEdgePlace.nearWalk
+        depthSetting = NearEdgePlace.depth
+    }
+    override var nearestWalk: Float { walkSetting }
+    override var roomDepth: ClosedRange<Float>? { depthSetting }
+}
+
 func runPlaceChecks() {
     guard let layoutType = Places.all.first(where: { $0.place.key == "testlayout" }) else {
         expect(false, "model place setup", "no place with key testlayout in Places.all")
@@ -449,7 +470,7 @@ func runPlaceChecks() {
             for a in t.animals {
                 let p = a.pos
                 if !(p.x.isFinite && p.y.isFinite && p.z.isFinite) { ok = false; inside = false; continue }
-                if simd_distance(room.contain(p, radius: a.radius), p) > 0.01 { inside = false; ok = false }
+                if simd_distance(room.contain(p, radius: a.radius, sink: a.sink), p) > 0.01 { inside = false; ok = false }
             }
             let drawn = sc.drawnCells(of: key)
             if drawn < 1 { ok = false }
@@ -713,5 +734,69 @@ func runPlaceChecks() {
             lines.append("\(key): \(tris) tris, \(lineSegs) lines, \(layout.scenery.count) scenery meshes; load median \(String(format: "%.1f", loadMs)) ms; \(kindSummary); hero lookout \(hero != nil ? "yes" : "no"); variants found: \(variantSummary)\(rawVariantNames.isEmpty ? "" : " (" + rawVariantNames.joined(separator: ", ") + ")"); 230x75 (cell 6) render median \(String(format: "%.3f", med)) ms, mean \(String(format: "%.3f", mean)) ms, fill \(String(format: "%.1f", fill * 100))% = \(okHere)")
         }
         expect(allOK, "real place layouts", lines.joined(separator: " | "))
+    }
+
+    // MARK: room near edge: nearestWalk (default 2.5), roomDepth override, room built after init
+
+    do {
+        let eyeZ = place.eye.z
+        let defaultOK = abs(place.nearestWalk - 2.5) < 1e-6
+            && abs(place.room.depth.upperBound - (eyeZ - 2.5)) < 0.01
+
+        // set after super.init: the room must see 3.5, not the stored default 2.5
+        NearEdgePlace.nearWalk = 3.5
+        NearEdgePlace.depth = nil
+        let p = NearEdgePlace(grid: grid, seed: 1)
+        let r = p.room
+        let e = r.eye
+        let customUpperOK = abs(r.depth.upperBound - (eyeZ - 3.5)) < 0.01
+        let near = r.fit(V3(e.x, e.y, e.z - 0.2), radius: 0.2)
+        let nearDX = near.x - e.x, nearDZ = near.z - e.z
+        let nearD = (nearDX * nearDX + nearDZ * nearDZ).squareRoot()
+        let fitNearOK = nearD >= 3.5 - 0.01
+
+        var opts = SceneOptions()
+        for type in Creatures.all {
+            opts.species[type.species.key] = SpeciesOptions(on: type.species.key == "testdog", count: 2, spread: 0.2)
+        }
+        let sc = WildScene(place: NearEdgePlace.self, grid: Grid(cols: 160, rows: 50, cellAspect: 2), seed: 11, options: opts)
+        let countOK = sc.troupe("testdog")?.animals.count == 2
+        var minD = Float.greatestFiniteMagnitude
+        var finiteOK = true
+        for _ in 0..<600 {
+            sc.advance(1.0 / 60.0)
+            let eye = sc.room.eye
+            for a in sc.troupe("testdog")?.animals ?? [] {
+                if !(a.pos.x.isFinite && a.pos.y.isFinite && a.pos.z.isFinite) { finiteOK = false; continue }
+                let dx = a.pos.x - eye.x, dz = a.pos.z - eye.z
+                minD = min(minD, (dx * dx + dz * dz).squareRoot())
+            }
+        }
+        let walkerOK = countOK && finiteOK && minD >= 3.5 - 0.02
+
+        // roomDepth overrides the built range, and nearestWalk is ignored with it
+        NearEdgePlace.nearWalk = 3.5
+        NearEdgePlace.depth = -6 ... -1
+        let pd = NearEdgePlace(grid: grid, seed: 2)
+        let rd = pd.room.depth
+        let depthOK = abs(rd.lowerBound + 6) < 1e-5 && abs(rd.upperBound + 1) < 1e-5
+        let standZ = pd.room.stand(V3(0, 0, 3), radius: 0).z
+        let standOK = abs(standZ + 1) < 1e-5
+
+        // edges: nearestWalk 0, negative and NaN
+        NearEdgePlace.depth = nil
+        NearEdgePlace.nearWalk = 0
+        let upperZero = NearEdgePlace(grid: grid, seed: 3).room.depth.upperBound
+        NearEdgePlace.nearWalk = -4
+        let upperNeg = NearEdgePlace(grid: grid, seed: 3).room.depth.upperBound
+        NearEdgePlace.nearWalk = .nan
+        let upperNaN = NearEdgePlace(grid: grid, seed: 3).room.depth.upperBound
+        NearEdgePlace.nearWalk = 3.5
+        let edgeOK = abs(upperZero - eyeZ) < 0.01 && abs(upperNeg - eyeZ) < 0.01
+            && abs(upperNaN - (eyeZ - 2.5)) < 0.01
+
+        expect(defaultOK && customUpperOK && fitNearOK && walkerOK && depthOK && standOK && edgeOK,
+               "model place near edge",
+               "default nearestWalk \(place.nearestWalk) (want 2.5), depth upper \(String(format: "%.3f", place.room.depth.upperBound)) (eye z \(eyeZ), want \(eyeZ - 2.5)) = \(defaultOK); override 3.5 set after super.init: upper \(String(format: "%.3f", r.depth.upperBound)) (want \(eyeZ - 3.5)) = \(customUpperOK), fit near point \(String(format: "%.2f", nearD)) m from eye (must be >= 3.5) = \(fitNearOK); 2 testdogs, 600 steps: closest \(String(format: "%.3f", minD)) m (must be >= 3.5) finite = \(finiteOK), 2 animals = \(countOK) = \(walkerOK); roomDepth -6...-1 -> \(rd) = \(depthOK), stand z \(String(format: "%.2f", standZ)) clamped to -1 = \(standOK); nearestWalk 0 -> upper \(String(format: "%.2f", upperZero)), -4 -> \(String(format: "%.2f", upperNeg)), NaN -> \(String(format: "%.2f", upperNaN)) = \(edgeOK)")
     }
 }

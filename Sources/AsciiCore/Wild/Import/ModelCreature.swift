@@ -376,15 +376,34 @@ open class ModelCreature: Creature {
     public var asset: ModelAsset { compiled.asset }
 
     public var pos: V3
-    public private(set) var vel: V3 = .zero
+    private var velValue: V3 = .zero
+    /// Its velocity over the ground, world metres a second. Settable by subclasses and by the movement methods.
+    open var vel: V3 {
+        get { velValue }
+        set {
+            let v = newValue
+            velValue = v.x.isFinite && v.y.isFinite && v.z.isFinite ? v : .zero
+        }
+    }
     private var faceDir: V3 = V3(0, 0, 1)
     /// a unit vector, level: where its front points
-    public var facing: V3 {
+    open var facing: V3 {
         get { faceDir }
         set {
             let x = newValue.x.isFinite ? newValue.x : 0
             let z = newValue.z.isFinite ? newValue.z : 1
             faceDir = norm(V3(x, 0, z), V3(0, 0, 1))
+        }
+    }
+    private var sinkValue: Float = 0
+    /// Metres the body is drawn and held below its standing height, for wading or soaking. The room clamp for this
+    /// creature lets it down that far, and the drawing follows its lowered position. A negative or non-number value
+    /// is 0; the default is 0.
+    open var sink: Float {
+        get { sinkValue }
+        set {
+            let s = newValue
+            sinkValue = s.isFinite && s > 0 ? min(s, 100) : 0
         }
     }
     public var size: Float
@@ -459,6 +478,8 @@ open class ModelCreature: Creature {
     private var groundSpeed: Float = 0
     private var lookLeft: Float = 0
     private var nextLookIn: Float = 5
+    /// the room last seen (at birth or on the last step), so the movement methods can keep the body in it
+    private var lastRoom: Room? = nil
 
     /// What the skinned geometry of the last draw was for: the clips, their clocks, the fade and the aim. A frame
     /// draws the animal twice (the shadow map and the picture), so the second draw skins nothing again.
@@ -471,10 +492,18 @@ open class ModelCreature: Creature {
         var target: V3
         var weight: Float
         var limit: Float
+        /// the body transform a world look target is converted through, so a turn or move re-aims the head
+        var pos: V3
+        var facing: V3
+        var pitch: Float
+        var scale: Float
+        var radius: Float
     }
     private var skinKey: SkinKey? = nil
     private var skinPos: [[V3]] = []
     private var skinNrm: [[V3]] = []
+    /// scratch for one mesh's projected vertices, kept between draws rather than allocated each time
+    private var vtxScratch: [Vtx] = []
     /// the winding of each mesh's triangles against its vertex normals: +1 for the usual, -1 for a mirrored mesh
     private var windings: [Float] = []
 
@@ -521,6 +550,7 @@ open class ModelCreature: Creature {
         if birth.scattered { at = room.somewhereOnGround(&dice) }
         let g = room.ground(at.x, at.z)
         pos = V3(at.x, (g.isFinite ? g : 0) + r, at.z)
+        lastRoom = room
         let yaw = dice.range(-0.35, 0.35) + (dice.uni() < 0.5 ? 0 : .pi)
         faceDir = V3(sin(yaw), 0, cos(yaw))
         goal = room.somewhereOnGround(&dice)
@@ -646,10 +676,11 @@ open class ModelCreature: Creature {
 
     open func wake(world: World) {
         let room = world.room
+        lastRoom = room
         let r = radius
         if !(pos.x.isFinite && pos.y.isFinite && pos.z.isFinite) {
             let at = room.stand(room.eye)
-            pos = V3(at.x, groundHeight(room, at.x, at.z) + r, at.z)
+            pos = V3(at.x, groundHeight(room, at.x, at.z) + r - sink, at.z)
         } else {
             pos = keepOnGround(pos, room, r)
         }
@@ -667,8 +698,82 @@ open class ModelCreature: Creature {
     }
 
     open func step(dt: Float, world: World) {
+        lastRoom = world.room
         let h = dt.isFinite && dt > 0 ? min(dt, 0.1) : 0
         stepBase(h, world: world)
+    }
+
+    // MARK: movement for subclasses
+
+    /// Turns the body towards `dir` at the usual turning pace (2.4 radians a second), keeping its heading level.
+    /// `dt` is the time step in seconds; a non-positive or non-number value does nothing.
+    open func turnToward(_ dir: V3, dt: Float) {
+        let h = dt.isFinite && dt > 0 ? dt : 0
+        guard h > 0, dir.x.isFinite, dir.z.isFinite else { return }
+        let flat = V3(dir.x, 0, dir.z)
+        guard simd_length_squared(flat) > 1e-12 else { return }
+        let want = norm(flat, facing)
+        _ = faceToward(want, h: h, rate: 2.4)
+    }
+
+    /// Walks towards `target` at `speed` world metres a second, turning towards it at up to `turnRate` radians a
+    /// second, and eases to a stop as it arrives. The room keeps the body in view and on the ground (minus `sink`),
+    /// and `clipRate` matches the walk clip's feet to the ground speed. `vel` and `facing` are updated. Bad numbers
+    /// stop it rather than crashing.
+    open func moveToward(_ target: V3, speed: Float, dt: Float, turnRate: Float) {
+        let h = dt.isFinite && dt > 0 ? dt : 0
+        guard h > 0, target.x.isFinite, target.y.isFinite, target.z.isFinite else {
+            if !(target.x.isFinite && target.z.isFinite) { stopMoving() }
+            return
+        }
+        let sp = speed.isFinite && speed > 0 ? min(speed, 100) : 0
+        let rate = turnRate.isFinite ? max(turnRate, 0) : 2.4
+        var to = target - pos
+        to.y = 0
+        let dist = simd_length(to)
+        guard dist.isFinite else { stopMoving(); return }
+        if dist <= max(radius * 0.25, 0.01) {
+            stopMoving()
+            return
+        }
+        let want = norm(to, facing)
+        let align = faceToward(want, h: h, rate: rate)
+        let slow = max(radius * 0.75, 0.05)
+        let arrive = dist < slow ? clampf(dist / slow, 0, 1) : 1
+        let going = sp * align * arrive
+        groundSpeed = going
+        let f = facing
+        vel = f * groundSpeed
+        var next = pos + V3(f.x, 0, f.z) * (groundSpeed * h)
+        if !(next.x.isFinite && next.z.isFinite) { stopMoving(); return }
+        if let room = lastRoom {
+            next = room.fit(next, radius: radius, sink: sink)
+            next.y = groundHeight(room, next.x, next.z) + radius - sink
+        }
+        guard next.x.isFinite && next.y.isFinite && next.z.isFinite else { stopMoving(); return }
+        pos = next
+    }
+
+    /// Stops walking: velocity and clip gait go to zero, leaving the heading and position as they are.
+    open func stopMoving() {
+        vel = .zero
+        groundSpeed = 0
+    }
+
+    /// Turns `facing` towards the level direction `want` by at most `rate * h` radians and returns how well it is
+    /// lined up with it now, cos(angle to want), never below 0.
+    @discardableResult
+    private func faceToward(_ want: V3, h: Float, rate: Float) -> Float {
+        let cur = facing
+        let curYaw = atan2(cur.x, cur.z)
+        let tgtYaw = atan2(want.x, want.z)
+        let d = wrapAngle(tgtYaw - curYaw)
+        let maxTurn = max(rate, 0) * h
+        let turn = clampf(d, -maxTurn, maxTurn)
+        let y = curYaw + turn
+        let nf = V3(sin(y), 0, cos(y))
+        if nf.x.isFinite && nf.z.isFinite { facing = nf }
+        return max(0, cos(d))
     }
 
     // MARK: clips
@@ -807,9 +912,35 @@ open class ModelCreature: Creature {
         var pose = currentPose()
         if let skel = compiled.asset.skeleton, let target = lookTarget {
             let w = lookWeight.isFinite ? clamp01(lookWeight) : 0
-            if w > 0.001 { pose.aimHead(at: target, weight: w, limit: aimLimit, skeleton: skel) }
+            if w > 0.001 {
+                pose.aimHead(at: modelPoint(fromWorld: target), weight: w, limit: aimLimit, skeleton: skel)
+            }
         }
         return pose
+    }
+
+    /// A world point in the model's own space, where `Pose.aimHead` wants its target: the inverse of the drawing
+    /// transform (the body's position, yaw, `bodyPitch` and `modelScale`). A point that is not a number gives zero.
+    public func modelPoint(fromWorld w: V3) -> V3 {
+        guard w.x.isFinite && w.y.isFinite && w.z.isFinite else { return .zero }
+        let f = norm(V3(faceDir.x, 0, faceDir.z), V3(0, 0, 1))
+        let yaw = atan2(f.x, f.z)
+        let pitch = bodyPitch.isFinite ? bodyPitch : 0
+        let rad = radius.isFinite ? radius : 0
+        let ox = pos.x.isFinite ? pos.x : 0
+        let oy = (pos.y.isFinite ? pos.y : rad) - rad
+        let oz = pos.z.isFinite ? pos.z : 0
+        let dx = w.x - ox, dy = w.y - oy, dz = w.z - oz
+        // the inverse of the drawing rotation (yaw about +Y, then -pitch about +X): -yaw first, then +pitch
+        let cy = cos(yaw), sy = sin(yaw)
+        let x1 = dx * cy - dz * sy
+        let z1 = dx * sy + dz * cy
+        let cp = cos(pitch), sp = sin(pitch)
+        let y2 = dy * cp - z1 * sp
+        let z2 = dy * sp + z1 * cp
+        let sc = modelScale.isFinite && modelScale > 1e-3 ? modelScale : 1e-3
+        let out = V3(x1, y2, z2) / sc
+        return out.x.isFinite && out.y.isFinite && out.z.isFinite ? out : .zero
     }
 
     /// What kind of feature a mask blue value is, by this species' look: 1 eye, 2 nose, 3 mouth, 0 none.
@@ -824,7 +955,7 @@ open class ModelCreature: Creature {
     // MARK: base behaviour
 
     /// The base look routine: now and then, when not walking, it turns to look at the eye for a moment and then
-    /// looks away again. The weight eases in and out.
+    /// looks away again. The weight eases in and out. `lookTarget` is a world point, as everywhere else.
     open func updateLook(dt: Float, world: World) {
         let h = dt.isFinite && dt > 0 ? dt : 0
         if lookLeft > 0 { lookLeft -= h }
@@ -857,8 +988,8 @@ open class ModelCreature: Creature {
     }
 
     private func keepOnGround(_ p: V3, _ room: Room, _ r: Float) -> V3 {
-        let q = room.fit(p, radius: r)
-        return V3(q.x, groundHeight(room, q.x, q.z) + r, q.z)
+        let q = room.fit(p, radius: r, sink: sink)
+        return V3(q.x, groundHeight(room, q.x, q.z) + r - sink, q.z)
     }
 
     private func pickGoal(_ room: Room) {
@@ -874,16 +1005,15 @@ open class ModelCreature: Creature {
 
     private func stepBase(_ h: Float, world: World) {
         let room = world.room
+        lastRoom = room
         let s = modelSize
         let r = radius
         if !(pos.x.isFinite && pos.y.isFinite && pos.z.isFinite) || (pos.x.isFinite && abs(pos.x) > 100) {
             let at = room.stand(room.eye)
-            pos = V3(at.x, groundHeight(room, at.x, at.z) + r, at.z)
-            vel = .zero
-            groundSpeed = 0
+            pos = V3(at.x, groundHeight(room, at.x, at.z) + r - sink, at.z)
+            stopMoving()
         }
         if !(faceDir.x.isFinite && faceDir.z.isFinite) { faceDir = V3(0, 0, 1) }
-        var f = norm(V3(faceDir.x, 0, faceDir.z), V3(0, 0, 1))
 
         modeLeft -= h
         switch activity {
@@ -894,10 +1024,9 @@ open class ModelCreature: Creature {
             if dist < 0.22 * s || modeLeft <= 0 {
                 activity = .idle
                 modeLeft = dice.range(1.2, 4.0)
-                groundSpeed = 0
-                vel = .zero
+                stopMoving()
             } else {
-                var want = norm(V3(gx, 0, gz), f)
+                var want = norm(V3(gx, 0, gz), facing)
                 if let o = world.nearest(to: pos, not: id), o.size > s, simd_length(o.pos - pos) < 2 * o.size {
                     var away = pos - o.pos
                     away.y = 0
@@ -905,28 +1034,13 @@ open class ModelCreature: Creature {
                         want = norm(want + norm(away, V3(1, 0, 0)) * 2, want)
                     }
                 }
-                let cur = atan2(f.x, f.z), tgt = atan2(want.x, want.z)
-                let d = wrapAngle(tgt - cur)
-                let maxTurn = 2.4 * h
-                let turn = clampf(d, -maxTurn, maxTurn)
-                f = V3(sin(cur + turn), 0, cos(cur + turn))
-                let align = max(0, cos(d))
                 let w = walkSpeed * (speedKnob.isFinite ? speedKnob : 1)
                 let arrive = dist < 0.7 * s ? clampf(dist / (0.7 * s), 0, 1) : 1
-                let target = w * align * arrive
-                groundSpeed += (target - groundSpeed) * min(h * 5, 1)
-                if !(groundSpeed >= 0) { groundSpeed = 0 }
-                vel = f * groundSpeed
-                var next = pos + V3(f.x * groundSpeed, 0, f.z * groundSpeed) * h
-                if !(next.x.isFinite && next.z.isFinite) { next = pos }
-                next = room.fit(next, radius: r)
-                next.y = groundHeight(room, next.x, next.z) + r
-                pos = next
+                let target = pos + want * max(dist, 1)
+                moveToward(target, speed: w * arrive, dt: h, turnRate: 2.4)
             }
         case .idle:
-            groundSpeed += (0 - groundSpeed) * min(h * 8, 1)
-            if groundSpeed < 1e-3 { groundSpeed = 0 }
-            vel = f * groundSpeed
+            stopMoving()
             pos = keepOnGround(pos, room, r)
             if modeLeft <= 0 {
                 if hasClip("sit") && dice.uni() < 0.28 {
@@ -939,8 +1053,7 @@ open class ModelCreature: Creature {
                 }
             }
         case .sit:
-            groundSpeed = 0
-            vel = .zero
+            stopMoving()
             pos = keepOnGround(pos, room, r)
             if modeLeft <= 0 {
                 if hasClip("stand") {
@@ -952,15 +1065,13 @@ open class ModelCreature: Creature {
                 }
             }
         case .stand:
-            groundSpeed = 0
-            vel = .zero
+            stopMoving()
             pos = keepOnGround(pos, room, r)
             if modeLeft <= 0 {
                 activity = .idle
                 modeLeft = dice.range(0.8, 2.2)
             }
         }
-        faceDir = f
 
         let want = chooseClip(world: world)
         if resolveClip(want) != currentClip {
@@ -980,18 +1091,20 @@ open class ModelCreature: Creature {
         -> Float {
         let d = cam.pos - wp
         let l2 = simd_length_squared(d)
-        let f: Float = l2 > 1e-12 ? max(0, simd_dot(wn, d) / l2.squareRoot()) : 0
-        let lit = amb + sun * max(0, simd_dot(wn, light)) + face * f * f
+        let dn = simd_dot(wn, d)
+        let f2: Float = l2 > 1e-12 && dn > 0 ? dn * dn / l2 : 0
+        let lit = amb + sun * max(0, simd_dot(wn, light)) + face * f2
         let v = min(lit, 1) * (0.45 + 0.55 * cam.fog(z))
         return v.isFinite ? clamp01(v) : 0
     }
 
-    /// A world point and its light for one skinned vertex.
+    /// A world point and its light for one skinned vertex, given the body rotation as a 3x3 matrix.
     @inline(__always)
-    private func worldVertex(_ p: V3, _ n: V3, rot: simd_quatf, scale s: Float, origin: V3, cam: Camera, light: V3,
-                             amb: Float, sun: Float, face: Float) -> (s: V3, lum: Float) {
-        let wp = rot.act(p * s) + origin
-        let wn = norm(rot.act(n), V3(0, 1, 0))
+    private func worldVertex(_ p: V3, _ n: V3, rot m: simd_float3x3, scale s: Float, origin: V3, cam: Camera,
+                             light: V3, amb: Float, sun: Float, face: Float) -> (s: V3, lum: Float) {
+        let c = m.columns
+        let wp = c.0 * (p.x * s) + c.1 * (p.y * s) + c.2 * (p.z * s) + origin
+        let wn = norm(c.0 * n.x + c.1 * n.y + c.2 * n.z, V3(0, 1, 0))
         let proj = cam.project(wp)
         return (proj, shadeLum(wn, at: wp, z: proj.z, cam: cam, light: light, amb: amb, sun: sun, face: face))
     }
@@ -1022,8 +1135,13 @@ open class ModelCreature: Creature {
     /// fade and the aim have not changed since: the shadow pass and the picture see the same pose in one frame.
     private func skinnedGeometry() -> ([[V3]], [[V3]]) {
         let target = lookTarget ?? .zero
+        // the body transform only matters for the pose while the aim is applied; without it the key ignores it
+        let aiming = lookTarget != nil && lookWeight.isFinite && lookWeight > 0.001
         let key = SkinKey(clip: currentClip, time: clipTime, prev: previousClip, prevTime: previousTime, fade: fade,
-                          target: target, weight: lookWeight, limit: aimLimit)
+                          target: target, weight: lookWeight, limit: aimLimit,
+                          pos: aiming ? pos : .zero, facing: aiming ? faceDir : V3(0, 0, 1),
+                          pitch: aiming ? bodyPitch : 0, scale: aiming ? modelScale : 1,
+                          radius: aiming ? radius : 0)
         if skinKey == key, skinPos.count == compiled.asset.meshes.count { return (skinPos, skinNrm) }
         let asset = compiled.asset
         let pose = posedForDraw()
@@ -1036,12 +1154,98 @@ open class ModelCreature: Creature {
         for mesh in asset.meshes {
             var sp: [V3] = []
             var sn: [V3] = []
-            Skinning.apply(mesh, matrices: mats, positions: &sp, normals: &sn)
+            ModelCreature.skinMesh(mesh, matrices: mats, positions: &sp, normals: &sn)
             skinPos.append(sp)
             skinNrm.append(sn)
         }
         skinKey = key
         return (skinPos, skinNrm)
+    }
+
+    /// The same linear-blend skinning as `Skinning.apply`, unrolled for the draw loop: four weights per vertex,
+    /// clamped to positive and normalised, the bind pose kept where they name no joint, normals normalised.
+    private static func skinMesh(_ mesh: ModelMesh, matrices: [simd_float4x4], positions: inout [V3],
+                                 normals: inout [V3]) {
+        let n = mesh.positions.count
+        positions.removeAll(keepingCapacity: true)
+        normals.removeAll(keepingCapacity: true)
+        positions.reserveCapacity(n)
+        normals.reserveCapacity(n)
+        guard let joints = mesh.joints, let weights = mesh.weights, !matrices.isEmpty,
+              joints.count >= n, weights.count >= n else {
+            positions.append(contentsOf: mesh.positions)
+            normals.append(contentsOf: mesh.normals)
+            if normals.count < n { normals.append(contentsOf: [V3](repeating: V3(0, 1, 0), count: n - normals.count)) }
+            return
+        }
+        let jc = matrices.count
+        let hasNormals = mesh.normals.count >= n
+        let srcPos = mesh.positions
+        let srcNrm = mesh.normals
+        for i in 0..<n {
+            let p = srcPos[i]
+            let jj = joints[i]
+            let ww = weights[i]
+            let w0 = ww.x.isFinite && ww.x > 0 ? ww.x : 0
+            let w1 = ww.y.isFinite && ww.y > 0 ? ww.y : 0
+            let w2 = ww.z.isFinite && ww.z > 0 ? ww.z : 0
+            let w3 = ww.w.isFinite && ww.w > 0 ? ww.w : 0
+            let sum = w0 + w1 + w2 + w3
+            if !(sum > 1e-8) {
+                positions.append(p)
+                normals.append(hasNormals ? srcNrm[i] : V3(0, 1, 0))
+                continue
+            }
+            let k = 1 / sum
+            let n0 = hasNormals ? srcNrm[i] : V3(0, 1, 0)
+            var pos = V3.zero
+            var nrm = V3.zero
+            let j0 = Int(jj.x), j1 = Int(jj.y), j2 = Int(jj.z), j3 = Int(jj.w)
+            if w0 > 0 && j0 >= 0 && j0 < jc {
+                let c = matrices[j0].columns
+                let w = w0 * k
+                pos += V3(c.0.x * p.x + c.1.x * p.y + c.2.x * p.z + c.3.x,
+                          c.0.y * p.x + c.1.y * p.y + c.2.y * p.z + c.3.y,
+                          c.0.z * p.x + c.1.z * p.y + c.2.z * p.z + c.3.z) * w
+                nrm += V3(c.0.x * n0.x + c.1.x * n0.y + c.2.x * n0.z,
+                          c.0.y * n0.x + c.1.y * n0.y + c.2.y * n0.z,
+                          c.0.z * n0.x + c.1.z * n0.y + c.2.z * n0.z) * w
+            }
+            if w1 > 0 && j1 >= 0 && j1 < jc {
+                let c = matrices[j1].columns
+                let w = w1 * k
+                pos += V3(c.0.x * p.x + c.1.x * p.y + c.2.x * p.z + c.3.x,
+                          c.0.y * p.x + c.1.y * p.y + c.2.y * p.z + c.3.y,
+                          c.0.z * p.x + c.1.z * p.y + c.2.z * p.z + c.3.z) * w
+                nrm += V3(c.0.x * n0.x + c.1.x * n0.y + c.2.x * n0.z,
+                          c.0.y * n0.x + c.1.y * n0.y + c.2.y * n0.z,
+                          c.0.z * n0.x + c.1.z * n0.y + c.2.z * n0.z) * w
+            }
+            if w2 > 0 && j2 >= 0 && j2 < jc {
+                let c = matrices[j2].columns
+                let w = w2 * k
+                pos += V3(c.0.x * p.x + c.1.x * p.y + c.2.x * p.z + c.3.x,
+                          c.0.y * p.x + c.1.y * p.y + c.2.y * p.z + c.3.y,
+                          c.0.z * p.x + c.1.z * p.y + c.2.z * p.z + c.3.z) * w
+                nrm += V3(c.0.x * n0.x + c.1.x * n0.y + c.2.x * n0.z,
+                          c.0.y * n0.x + c.1.y * n0.y + c.2.y * n0.z,
+                          c.0.z * n0.x + c.1.z * n0.y + c.2.z * n0.z) * w
+            }
+            if w3 > 0 && j3 >= 0 && j3 < jc {
+                let c = matrices[j3].columns
+                let w = w3 * k
+                pos += V3(c.0.x * p.x + c.1.x * p.y + c.2.x * p.z + c.3.x,
+                          c.0.y * p.x + c.1.y * p.y + c.2.y * p.z + c.3.y,
+                          c.0.z * p.x + c.1.z * p.y + c.2.z * p.z + c.3.z) * w
+                nrm += V3(c.0.x * n0.x + c.1.x * n0.y + c.2.x * n0.z,
+                          c.0.y * n0.x + c.1.y * n0.y + c.2.y * n0.z,
+                          c.0.z * n0.x + c.1.z * n0.y + c.2.z * n0.z) * w
+            }
+            if !(pos.x.isFinite && pos.y.isFinite && pos.z.isFinite) { pos = p }
+            let nn = norm(nrm, V3(0, 1, 0))
+            positions.append(pos)
+            normals.append(nn.x.isFinite && nn.y.isFinite && nn.z.isFinite ? nn : V3(0, 1, 0))
+        }
     }
 
     open func draw(_ pen: Pen, world: World) {
@@ -1059,6 +1263,14 @@ open class ModelCreature: Creature {
         let pitch = bodyPitch.isFinite ? bodyPitch : 0
         let rot = simd_quatf(angle: yaw, axis: V3(0, 1, 0))
             * simd_quatf(angle: -pitch, axis: V3(1, 0, 0))
+        // the same rotation as a 3x3 matrix: a vertex is a single matrix-vector product plus the body's origin
+        let rotM = simd_float3x3(rot)
+        let rc = rotM.columns
+        let sc0 = rc.0 * s, sc1 = rc.1 * s, sc2 = rc.2 * s
+        @inline(__always) func scaledRotate(_ p: V3) -> V3 {
+            sc0 * p.x + sc1 * p.y + sc2 * p.z
+        }
+        @inline(__always) func rotate(_ n: V3) -> V3 { rc.0 * n.x + rc.1 * n.y + rc.2 * n.z }
         let rad = radius.isFinite ? radius : 0
         let origin = V3(pos.x.isFinite ? pos.x : 0, (pos.y.isFinite ? pos.y : rad) - rad, pos.z.isFinite ? pos.z : 0)
         let (allPos, allNrm) = skinnedGeometry()
@@ -1067,13 +1279,21 @@ open class ModelCreature: Creature {
         }
         let lookNow = look
         let amb = lookNow.lumAmbient, sun = lookNow.lumSun, face = lookNow.lumFacing
-        let featKinds: [(ModelFeature, Int)] = compiled.features.map { feat in
-            (feat, featureKind(blue: feat.blue))
-        }
         // a map of the light keeps the far side of what casts it: draw its back faces there, and the side facing
         // the picture in a picture
         let forShadowMap = pen.isShadowMap
-        var vtx: [Vtx] = []
+        let camFwd = cam.fwd, camRight = cam.right, camUp = cam.up
+        let originRel = origin - cam.pos
+        let camFocal = cam.focal, camAspect = cam.aspect, camCx = cam.cx, camCy = cam.cy
+        // the camera axes and the light brought into the model's own space: dot(M p, a) = dot(p, M^T a)
+        let rightInModel = V3(simd_dot(rc.0, camRight), simd_dot(rc.1, camRight), simd_dot(rc.2, camRight))
+        let upInModel = V3(simd_dot(rc.0, camUp), simd_dot(rc.1, camUp), simd_dot(rc.2, camUp))
+        let fwdInModel = V3(simd_dot(rc.0, camFwd), simd_dot(rc.1, camFwd), simd_dot(rc.2, camFwd))
+        let lightInModel = V3(simd_dot(rc.0, light), simd_dot(rc.1, light), simd_dot(rc.2, light))
+        let originInModel = V3(simd_dot(rc.0, originRel), simd_dot(rc.1, originRel), simd_dot(rc.2, originRel))
+        let cRight = simd_dot(originRel, camRight)
+        let cUp = simd_dot(originRel, camUp)
+        let cFwd = simd_dot(originRel, camFwd)
         for (mi, mesh) in asset.meshes.enumerated() {
             let n = mesh.positions.count
             guard n > 0, mi < allPos.count, mi < allNrm.count else { continue }
@@ -1093,9 +1313,9 @@ open class ModelCreature: Creature {
                     let ia = Int(mesh.indices[k]), ib = Int(mesh.indices[k + 1])
                     k += 2
                     guard ia >= 0, ia < n, ib >= 0, ib < n else { continue }
-                    let a = worldVertex(sp[ia], sn[ia], rot: rot, scale: s, origin: origin, cam: cam, light: light,
+                    let a = worldVertex(sp[ia], sn[ia], rot: rotM, scale: s, origin: origin, cam: cam, light: light,
                                         amb: amb, sun: sun, face: face)
-                    let b = worldVertex(sp[ib], sn[ib], rot: rot, scale: s, origin: origin, cam: cam, light: light,
+                    let b = worldVertex(sp[ib], sn[ib], rot: rotM, scale: s, origin: origin, cam: cam, light: light,
                                         amb: amb, sun: sun, face: face)
                     let ua = ia < mesh.uvs.count ? mesh.uvs[ia] : SIMD2<Float>(0, 0)
                     let ub = ib < mesh.uvs.count ? mesh.uvs[ib] : SIMD2<Float>(0, 0)
@@ -1104,53 +1324,88 @@ open class ModelCreature: Creature {
                     pen.thread(a.s, b.s, lumA: a.lum, lumB: b.lum, par: V3(u, v, threadCode), part: part)
                 }
             } else {
-                vtx.removeAll(keepingCapacity: true)
-                vtx.reserveCapacity(n)
+                if vtxScratch.count < n {
+                    vtxScratch.append(contentsOf: [Vtx](repeating: Vtx(s: .zero, lum: 0, p: .zero),
+                                                        count: n - vtxScratch.count))
+                }
+                let uvs = mesh.uvs
+                let hasUV = uvs.count >= n
                 if forShadowMap {
                     // a map of the light reads only the projected points: skip the shading and parameter work
                     for i in 0..<n {
-                        let wp = rot.act(sp[i] * s) + origin
-                        vtx.append(Vtx(s: cam.project(wp), lum: 0, p: .zero))
+                        let p = sp[i]
+                        let dr = simd_dot(p, rightInModel) * s + cRight
+                        let du = simd_dot(p, upInModel) * s + cUp
+                        let df = simd_dot(p, fwdInModel) * s + cFwd
+                        let z = max(df, 0.05)
+                        let k = camFocal / z
+                        let proj = V3(camCx + dr * k * camAspect, camCy - du * k, z)
+                        vtxScratch[i] = Vtx(s: proj, lum: 0, p: .zero)
                     }
                 } else {
                     for i in 0..<n {
-                        let wp = rot.act(sp[i] * s) + origin
-                        let wn = norm(rot.act(sn[i]), V3(0, 1, 0))
-                        let proj = cam.project(wp)
-                        let lum = shadeLum(wn, at: wp, z: proj.z, cam: cam, light: light, amb: amb, sun: sun, face: face)
-                        let uv = i < mesh.uvs.count ? mesh.uvs[i] : SIMD2<Float>(0, 0)
-                        let u = uv.x.isFinite ? uv.x : 0
-                        let v = uv.y.isFinite ? uv.y : 0
-                        vtx.append(Vtx(s: proj, lum: lum, p: V3(u, v, 0)))
+                        let p = sp[i]
+                        let dr = simd_dot(p, rightInModel) * s + cRight
+                        let du = simd_dot(p, upInModel) * s + cUp
+                        let df = simd_dot(p, fwdInModel) * s + cFwd
+                        let z = max(df, 0.05)
+                        let k = camFocal / z
+                        let proj = V3(camCx + dr * k * camAspect, camCy - du * k, z)
+                        // skinned normals come out unit length, so the rotation keeps them unit; dot products
+                        // with world vectors are taken in model space
+                        let nr = sn[i]
+                        let l2 = dr * dr + du * du + df * df
+                        let dn = s * simd_dot(nr, p) + simd_dot(nr, originInModel)
+                        let f2: Float = l2 > 1e-12 && dn > 0 ? dn * dn / l2 : 0
+                        let lit = amb + sun * max(0, simd_dot(nr, lightInModel)) + face * f2
+                        let v = min(lit, 1) * (0.45 + 0.55 * cam.fog(z))
+                        let lum = v.isFinite ? clamp01(v) : 0
+                        let u: Float, vv: Float
+                        if hasUV {
+                            let uv = uvs[i]
+                            u = uv.x.isFinite ? uv.x : 0
+                            vv = uv.y.isFinite ? uv.y : 0
+                        } else {
+                            u = 0
+                            vv = 0
+                        }
+                        vtxScratch[i] = Vtx(s: proj, lum: lum, p: V3(u, vv, 0))
                     }
                 }
                 let wind = mi < windings.count ? windings[mi] : 1
                 let wantFront: Float = forShadowMap ? -1 : 1
-                var k = 0
-                while k + 2 < mesh.indices.count {
-                    let i0 = Int(mesh.indices[k]), i1 = Int(mesh.indices[k + 1]), i2 = Int(mesh.indices[k + 2])
-                    k += 3
-                    guard i0 >= 0, i0 < n, i1 >= 0, i1 < n, i2 >= 0, i2 < n else { continue }
-                    // triangles that face away from the eye never show in a picture; a shadow map keeps the far
-                    // side of the animal, so there it is the faces towards the eye that never show
-                    let a = vtx[i0].s, b = vtx[i1].s, c = vtx[i2].s
-                    let cross = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)
-                    if !(cross * wind * wantFront < -1e-6) { continue }
-                    pen.surface(vtx[i0], vtx[i1], vtx[i2], part: part)
+                let indices = mesh.indices
+                indices.withUnsafeBufferPointer { ip in
+                    vtxScratch.withUnsafeBufferPointer { vp in
+                        let count = ip.count
+                        var k = 0
+                        while k + 2 < count {
+                            let i0 = Int(ip[k]), i1 = Int(ip[k + 1]), i2 = Int(ip[k + 2])
+                            k += 3
+                            guard i0 >= 0, i0 < n, i1 >= 0, i1 < n, i2 >= 0, i2 < n else { continue }
+                            // triangles that face away from the eye never show in a picture; a shadow map keeps
+                            // the far side of the animal, so there it is the faces towards the eye that never show
+                            let a = vp[i0].s, b = vp[i1].s, c = vp[i2].s
+                            let cross = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)
+                            if !(cross * wind * wantFront < -1e-6) { continue }
+                            pen.surface(vp[i0], vp[i1], vp[i2], part: part)
+                        }
+                    }
                 }
             }
             // the feature dots of this mesh: one single cell each, at its mask region's centre
-            for (feat, kind) in featKinds where feat.mesh == mi {
+            for feat in compiled.features where feat.mesh == mi {
+                let kind = featureKind(blue: feat.blue)
                 guard kind != 0 else { continue }
                 let c = feat.corners
                 guard c.0 >= 0, c.0 < sp.count, c.1 >= 0, c.1 < sp.count, c.2 >= 0, c.2 < sp.count else { continue }
                 let b = feat.bary
                 let px = sp[c.0] * b.x + sp[c.1] * b.y
-                let lp = (px + sp[c.2] * b.z) * s
+                let lp = px + sp[c.2] * b.z
                 let nx = sn[c.0] * b.x + sn[c.1] * b.y
                 let ln = norm(nx + sn[c.2] * b.z, V3(0, 1, 0))
-                let wp = rot.act(lp) + origin
-                let wn = norm(rot.act(ln), V3(0, 1, 0))
+                let wp = scaledRotate(lp) + origin
+                let wn = norm(rotate(ln), V3(0, 1, 0))
                 let proj = cam.project(wp)
                 let lum = shadeLum(wn, at: wp, z: proj.z, cam: cam, light: light, amb: amb, sun: sun, face: face)
                 let u = feat.uv.x.isFinite ? feat.uv.x : 0

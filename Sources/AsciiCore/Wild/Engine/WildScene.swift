@@ -318,8 +318,11 @@ public final class WildScene {
     /// `leashed` false: within what nothing may pass only.
     private func putBack(_ i: Int, leashed: Bool = true) {
         let at = spots[i], t = trunks[i]
+        let rawSink = guests[i].sink
+        let sink = rawSink.isFinite && rawSink > 0 ? rawSink : 0
         func hold(_ p: V3) -> V3 {
-            t.walks ? room.fit(p, radius: t.radius) : room.contain(leashed ? room.keep(p, t.leash) : p, radius: 0)
+            t.walks ? room.fit(p, radius: t.radius, sink: sink)
+                : room.contain(leashed ? room.keep(p, t.leash) : p, radius: 0, sink: sink)
         }
         let to = hold(at)
         guard to != at else { return }

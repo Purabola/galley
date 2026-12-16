@@ -358,6 +358,8 @@ public protocol Creature: AnyObject {
     var vel: V3 { get }
     /// a unit vector: where its front points
     var facing: V3 { get }
+    /// metres its body is held and drawn below its standing height (wading, soaking); 0 unless it says otherwise
+    var sink: Float { get }
     /// across its body, as the options and the spread set it; setting it may rebuild what depends on it
     var size: Float { get set }
     /// how thick its trunk is, from the line through its middle; 0.5 × size unless it says otherwise
@@ -391,6 +393,7 @@ public extension Creature {
     var radius: Float { 0.5 * size }
     var reach: Float { 0 }
     var alarm: Float { 0 }
+    var sink: Float { 0 }
     var mood: String { "" }
     func set(_ knob: String, to value: Float) {}
     func set(_ knob: String, to word: String) {}
