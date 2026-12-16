@@ -1514,6 +1514,11 @@ open class ModelCreature: Creature {
         return rimGlyph(e.gx, e.gy, round: true)
     }
 
+    /// Whether its cells give the glow extra light; a species with eyeshine overrides this and `glow`.
+    open var glows: Bool { false }
+    /// The extra glow light behind a cell, given the glyph and colour `cell` chose; zero for none.
+    open func glow(glyph: UInt8, color: V3) -> V3 { .zero }
+
     open func cell(_ patch: Patch) -> (glyph: UInt8, color: V3) {
         let L = look
         let p = patch.par

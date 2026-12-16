@@ -39,6 +39,11 @@ public final class WildScene {
     public private(set) var colors: [V3]
     /// per cell: how much ink its glyph has, for the glow
     public private(set) var ink: [Float]
+    /// per cell: extra glow light behind its glyph (an animal's eyeshine), zero for almost every cell
+    public private(set) var glows: [V3]
+    /// the extra glow the animals ask for while the frame resolves, moved into `glows` by `pack`
+    private var emit: [V3]
+    private var emitting = false
     public private(set) var options: SceneOptions
     /// the species in the scene, in the order of Creatures.all
     public private(set) var troupes: [Troupe] = []
@@ -93,6 +98,8 @@ public final class WildScene {
         self.glyphs = [UInt8](repeating: 0, count: n)
         self.colors = [V3](repeating: .zero, count: n)
         self.ink = [Float](repeating: 0, count: n)
+        self.glows = [V3](repeating: .zero, count: n)
+        self.emit = [V3](repeating: .zero, count: n)
         self.lit = [V3](repeating: .zero, count: n)
         self.shadows = ShadowMap(p.light)
         let d = WildScene.normalizeDrift(options.drift)
@@ -138,7 +145,10 @@ public final class WildScene {
                 glyphs[i] = 0
                 colors[i] = .zero
                 ink[i] = 0
+                glows[i] = .zero
+                emit[i] = .zero
             }
+            emitting = false
             troupes = []
             guests.removeAll(keepingCapacity: true)
             guestTags.removeAll(keepingCapacity: true)
@@ -223,6 +233,9 @@ public final class WildScene {
         glyphs = [UInt8](repeating: 0, count: n)
         colors = [V3](repeating: .zero, count: n)
         ink = [Float](repeating: 0, count: n)
+        glows = [V3](repeating: .zero, count: n)
+        emit = [V3](repeating: .zero, count: n)
+        emitting = false
         lit = [V3](repeating: .zero, count: n)
         charCount = 0
         cellsBySpecies.removeAll(keepingCapacity: true)
@@ -501,6 +514,13 @@ public final class WildScene {
         guard g != 0 && col.x.isFinite && col.y.isFinite && col.z.isFinite else { return false }
         buf.glyph[i] = g
         buf.color[i] = col
+        if who.glows {
+            let e = who.glow(glyph: g, color: col)
+            if e.x.isFinite && e.y.isFinite && e.z.isFinite && (e.x > 0 || e.y > 0 || e.z > 0) {
+                emit[i] = V3(max(e.x, 0), max(e.y, 0), max(e.z, 0))
+                emitting = true
+            }
+        }
         return true
     }
 
@@ -655,7 +675,22 @@ public final class WildScene {
             }
         }
         charCount = filled
+        // the extra glow: copied out and cleared for the next frame; most frames have none and skip the loop
+        if emitting || glows.count != n {
+            if glows.count != n { glows = [V3](repeating: .zero, count: n) }
+            for i in 0..<n {
+                glows[i] = glyphs[i] != 0 ? emit[i] : .zero
+                emit[i] = .zero
+            }
+            emitting = false
+            hasGlow = true
+        } else if hasGlow {
+            for i in 0..<n { glows[i] = .zero }
+            hasGlow = false
+        }
     }
+    /// whether `glows` holds any light from the last frame that had some
+    private var hasGlow = false
 
     // MARK: diagnostics for the tools and the checks
 

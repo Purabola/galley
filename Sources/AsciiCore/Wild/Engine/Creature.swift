@@ -387,6 +387,11 @@ public protocol Creature: AnyObject {
     func draw(_ pen: Pen, world: World)
     /// The character and colour of one of its cells, once everything is drawn.
     func cell(_ patch: Patch) -> (glyph: UInt8, color: V3)
+    /// Whether any of its cells give the glow extra light (`glow`); false skips the call for every cell.
+    var glows: Bool { get }
+    /// The extra glow light behind one of its cells, given the glyph and colour `cell` chose: a halo that the glow
+    /// pass blurs, while the glyph keeps its own colour. Zero for none.
+    func glow(glyph: UInt8, color: V3) -> V3
 }
 
 public extension Creature {
@@ -399,4 +404,6 @@ public extension Creature {
     func set(_ knob: String, to word: String) {}
     func wake(world: World) {}
     func shove(_ by: V3) { pos += by }
+    var glows: Bool { false }
+    func glow(glyph: UInt8, color: V3) -> V3 { .zero }
 }

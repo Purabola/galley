@@ -178,9 +178,9 @@ public struct StillRenderer {
         for i in 0..<(gw * gh) {
             let cell = canvas.cells[i]
             if cell.glyph > 0 {
-                glowR[i] = cell.ink.r * cell.density
-                glowG[i] = cell.ink.g * cell.density
-                glowB[i] = cell.ink.b * cell.density
+                glowR[i] = cell.ink.r * cell.density + cell.glow.r
+                glowG[i] = cell.ink.g * cell.density + cell.glow.g
+                glowB[i] = cell.ink.b * cell.density + cell.glow.b
             }
         }
         boxBlur(&glowR, gw, gh, radius: 3, passes: 2)

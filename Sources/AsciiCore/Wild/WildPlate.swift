@@ -114,6 +114,10 @@ public final class WildPlate<H: Habitat>: WildPlateProtocol {
             guard idx > 0 else { continue }
             let c = scene.colors[i]
             canvas.put(x: col, y: row, glyph: idx, ink: Ink(r: c.x, g: c.y, b: c.z), density: scene.ink[i])
+            let e = scene.glows[i]
+            if e.x > 0 || e.y > 0 || e.z > 0 {
+                canvas.cells[row * canvas.cols + col].glow = Ink(r: e.x, g: e.y, b: e.z)
+            }
         }
     }
 

@@ -5,6 +5,9 @@ public struct Cell {
     /// 1-based glyph index into the ramp. 0 means an empty cell.
     public var glyph: UInt8 = 0
     public var density: Float = 0
+    /// Extra light this cell gives the glow, apart from its own ink: a soft halo behind a glyph (an animal's eyeshine)
+    /// that does not change the glyph's colour. Clear for almost every cell.
+    public var glow: Ink = .clear
 
     public init() {}
 }

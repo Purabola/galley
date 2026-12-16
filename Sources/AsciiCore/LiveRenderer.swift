@@ -286,9 +286,9 @@ public final class LiveRenderer {
                         glow[o + 1] = 0
                         glow[o + 2] = 0
                     } else {
-                        glow[o] = Float16(cell.ink.r * cell.density)
-                        glow[o + 1] = Float16(cell.ink.g * cell.density)
-                        glow[o + 2] = Float16(cell.ink.b * cell.density)
+                        glow[o] = Float16(cell.ink.r * cell.density + cell.glow.r)
+                        glow[o + 1] = Float16(cell.ink.g * cell.density + cell.glow.g)
+                        glow[o + 2] = Float16(cell.ink.b * cell.density + cell.glow.b)
                     }
                     glow[o + 3] = 1
                 }
