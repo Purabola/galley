@@ -1343,8 +1343,16 @@ func runModelChecks() {
         let lay = StillRenderer(atlas: atlas, ramp: .ascii).layout(width: 1512, height: 982)
         let detailGrid = Grid(cols: lay.cols, rows: lay.rows, cellAspect: Float(atlas.cellH) / Float(atlas.cellW))
         let detail = perTigerCost(grid: detailGrid, label: "Detail 6, 1512x982 (\(detailGrid.cols)x\(detailGrid.rows) cells)")
-        expect(big.per < 0.5 && detail.per < 1.0 && big.cells > 50 && detail.cells > 50, "model imported tiger cost",
-               "3 imported tigers: \(big.text); \(detail.text); must be under 0.5 ms per tiger at 230x75 and under 1.0 ms at Detail 6 = \(big.per < 0.5 && detail.per < 1.0)")
+        // The cost of a tiger follows how many cells it draws, and that follows its pose at the sampled moment (a
+        // tiger turned side-on by a turn clip draws more than one walking away). So the bar is per drawn cell, at
+        // the efficiency of the original limits: 0.5 ms for the 3149 cells three tigers drew at 230x75, and 1.0 ms
+        // for 6707 cells at Detail 6.
+        let bigPer1k = big.cells > 0 ? big.per * 3 / Double(big.cells) * 1000 : .infinity
+        let detailPer1k = detail.cells > 0 ? detail.per * 3 / Double(detail.cells) * 1000 : .infinity
+        let bigLimit = 0.5 * 3 / 3149 * 1000, detailLimit = 1.0 * 3 / 6707 * 1000
+        let fast = bigPer1k < bigLimit && detailPer1k < detailLimit
+        expect(fast && big.cells > 50 && detail.cells > 50, "model imported tiger cost",
+               "3 imported tigers: \(big.text); \(detail.text); per 1000 drawn cells \(String(format: "%.3f", bigPer1k)) ms at 230x75 (must be under \(String(format: "%.3f", bigLimit))) and \(String(format: "%.3f", detailPer1k)) ms at Detail 6 (must be under \(String(format: "%.3f", detailLimit))) = \(fast)")
     }
 
     // MARK: skinned thread lines: a synthetic skinned line follows its bone; flycatcher's ribbon moves in fly

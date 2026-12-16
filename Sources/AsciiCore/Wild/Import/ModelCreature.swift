@@ -533,8 +533,17 @@ open class ModelCreature: Creature {
         let yawA = Pose.yaw(aboutUpOf: a.rotation, relativeTo: start.rotation)
         let yawB = Pose.yaw(aboutUpOf: b.rotation, relativeTo: start.rotation)
         let dYaw = wrapAngle(yawB - yawA)
-        let dx = b.translation.x - a.translation.x
-        let dz = b.translation.z - a.translation.z
+        let mx = b.translation.x - a.translation.x
+        let mz = b.translation.z - a.translation.z
+        // The root's translation is in the frame the clip starts in, but the body has already turned by the yaw
+        // the clip made so far: express the step in the root's own frame (turned back by that yaw, taken at the
+        // middle of the step), so that rotating it by the body's yaw puts it where the clip puts it. Without this
+        // a clip that both moves and turns (a curving stride, a turn about a point ahead of the middle) drifts off
+        // its path and its planted feet slide.
+        let a0 = yawA + dYaw * 0.5
+        let ca = cos(a0), sa = sin(a0)
+        let dx = mx * ca - mz * sa
+        let dz = mx * sa + mz * ca
         guard dYaw.isFinite, dx.isFinite, dz.isFinite else { return nil }
         return (dYaw, V3(dx, 0, dz))
     }

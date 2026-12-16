@@ -58,6 +58,17 @@ final class ImportedTiger: ModelCreature {
     /// in the pool: the heading it lies at
     private var restYaw: Float = 0
     private var turned = false
+    /// The clip that is carrying the body now (`turn.L90`, `walk.stop`, ...), nil when none: while it plays, the clip
+    /// moves and turns the body itself (root motion), and the tiger's own steering waits.
+    private var gaitMove: String? = nil
+    /// rate the gait clip plays at, so a start or stop keeps the stride of the walk it joins
+    private var gaitRate: Float = 1
+    /// after `walk.stop`, it has arrived where it was going
+    private var arriveAfterStop = false
+    /// a turn clip has just turned it: a rest settles for a heading within half a radian, not a hair's breadth
+    private var gaitTurned = false
+    /// where in its stride the walk was last step, to start a stop at the stride's start
+    private var lastWalkPhase: Float = 0
 
     // the head: where it looks, and for how long
     private var gazeLeft: Float = 0
@@ -88,6 +99,15 @@ final class ImportedTiger: ModelCreature {
 
     private var k: Float { modelScale }
 
+    /// the least turn, in radians, that it makes with a turn clip on the spot: past 45° a quarter turn brings it nearer
+    static let spotTurnFrom: Float = 0.8
+    /// the change of heading, in radians, past which a walking stride curves with `walk.L` / `walk.R` (30° each)
+    static let curveFrom: Float = 0.3
+    /// Off for now: measured in the engine, `walk.L` / `walk.R` slide their planted paws 0.2-0.4 m/s (0.4-0.9 at full
+    /// rate), while the turns and the start and stop clips are under 0.03 m/s; walking turns keep the curve rule.
+    static let curveStrides = false
+    /// the cross-fade into a turn on the spot
+    static let turnFade: Float = 0
     /// the tightest curve it walks round, in metres at its own size
     static let turnRadius: Float = 1.1
     /// the pupil: near black, a touch warm
@@ -154,10 +174,15 @@ final class ImportedTiger: ModelCreature {
             speed = 0
         }
         react(world, h)
-        think(h, world)
+        if gaitMove == nil { think(h, world) }
         move(h, world)
         pickClip(h)
         advanceClips(h)
+        if gaitMove != nil {
+            // the clip moved and turned the body (and `facing` set `yaw`): keep the steering's state in step with it
+            speed = (vel.x * vel.x + vel.z * vel.z).squareRoot()
+            yawRate = 0
+        }
         aimHead(h, world)
         // at night the eye white dims a little; the eyeshine is a halo behind it (`glow`), not a colour on the glyphs
         look.irisColor = ImportedTiger.eyeWhite * (1 - 0.25 * night)
@@ -449,6 +474,27 @@ final class ImportedTiger: ModelCreature {
 
     private func move(_ dt: Float, _ world: World) {
         let room = world.room
+        // a clip that carries the body runs to its end; then the tiger carries on from where it put it
+        if let g = gaitMove {
+            if !clipDone(g) { return }
+            gaitMove = nil
+            switch g {
+            case "walk.start", "walk.L", "walk.R":
+                speed = g == "walk.start" ? pace : max(speed, 0.25 * pace)
+                play("walk", fade: 0)
+            case "walk.stop":
+                speed = 0
+                play("idle", fade: 0.25)
+                if arriveAfterStop {
+                    arriveAfterStop = false
+                    if leg == .walk { arrive(world) }
+                }
+            default:
+                speed = 0
+                gaitTurned = true
+                play("idle", fade: 0.2)
+            }
+        }
         var want: Float = 0
         var wantYaw = yaw
         // the goal lies inside the curve it can walk: it would circle it for ever, so it turns on the spot instead
@@ -492,13 +538,14 @@ final class ImportedTiger: ModelCreature {
         if resting && settle == .none { settleTo = restYaw }
         if let target = settleTo {
             let d = wrapAngle(target - yaw)
-            if abs(d) > 0.06 {
+            if abs(d) > (gaitTurned ? ImportedTiger.spotTurnFrom : 0.06) {
                 wantYaw = target
             } else if resting {
                 turned = true
             }
         }
         let dyaw = wrapAngle(wantYaw - yaw)
+        if startGait(dyaw: dyaw, want: &want, settling: settleTo != nil, dt: dt) { return }
         let turning = (leg == .walk && alarmLeft <= 0) || settleTo != nil
         // walking, it turns no tighter than a curve of radius `turnRadius` at the speed it goes, so the planted paws
         // are not swept round under it; settling on the spot keeps the old rate until turn clips with root motion exist
@@ -525,7 +572,81 @@ final class ImportedTiger: ModelCreature {
         vel = dt > 0 ? V3(next.x - was.x, 0, next.z - was.z) / dt : .zero
     }
 
+    /// Starts a clip that carries the body when one fits what the tiger is about to do, and says whether it did:
+    /// a turn on the spot (`turn.L90` ... `turn.R180`) when it stands and must face well away; `walk.start` when it
+    /// stands and means to walk ahead; `walk.stop` at the start of a stride when it means to stop, timed so that it
+    /// comes to rest at its goal. Without those clips in the asset it does nothing and the old steering goes on.
+    private func startGait(dyaw: Float, want: inout Float, settling: Bool, dt: Float) -> Bool {
+        let still = speed < 0.12 * pace
+        let free = alarmLeft <= 0
+        // the stride: where the walk is in its cycle, and whether it has just begun a new one
+        var strideStart = false
+        if currentClip == "walk", let wc = compiled.asset.clips["walk"], wc.duration > 0 {
+            let phase = clipTime.truncatingRemainder(dividingBy: wc.duration)
+            strideStart = phase < lastWalkPhase
+            lastWalkPhase = phase
+        } else {
+            lastWalkPhase = 0
+        }
+        // turn on the spot, only when the clip's turn brings it nearer the heading it wants (a quarter turn for more
+        // than 45°, a half turn past 135°), so it never turns back and forth; what is left it walks off in a curve
+        if still && free && abs(dyaw) > ImportedTiger.spotTurnFrom && (settling || leg == .walk) {
+            let left = dyaw > 0
+            let name = abs(dyaw) > 2.36 ? (left ? "turn.L180" : "turn.R180") : (left ? "turn.L90" : "turn.R90")
+            if hasClip(name) && rootMotionClip(name) != nil {
+                beginGait(name, rate: 1, fade: ImportedTiger.turnFade)
+                return true
+            }
+        }
+        guard leg == .walk || leg == .look || alarmLeft > 0 else { return false }
+        let w = walkSpeed
+        let to = goal - pos
+        let d = (to.x * to.x + to.z * to.z).squareRoot()
+        // start walking
+        if leg == .walk && still && free && abs(dyaw) <= ImportedTiger.spotTurnFrom && want > 0.25 * pace,
+           let st = rootMotionClip("walk.start"), d > st.travel.z + 0.4 * k {
+            gaitTurned = false
+            beginGait("walk.start", rate: w > 1e-4 ? clampf(pace / w, 0.3, 2) : 1, fade: 0.15)
+            return true
+        }
+        // stop at the start of a stride, so the stop begins where the walk is
+        guard currentClip == "walk", fade >= 1, speed > 0.25 * pace,
+              let sp = rootMotionClip("walk.stop"), let wc = compiled.asset.clips["walk"] else { return false }
+        let stride = w * wc.duration
+        let arriving = leg == .walk && free && waypoints.isEmpty && d < sp.travel.z + 0.5 * stride
+        let halting = leg != .walk || !free
+        guard arriving || halting else {
+            // walking on: a bigger change of heading is one stride of a curving walk, at the start of a stride
+            if ImportedTiger.curveStrides && strideStart && leg == .walk && free && abs(dyaw) > ImportedTiger.curveFrom {
+                let name = dyaw > 0 ? "walk.L" : "walk.R"
+                if rootMotionClip(name) != nil {
+                    beginGait(name, rate: w > 1e-4 ? clampf(speed / w, 0.3, 2) : 1, fade: 0)
+                    return true
+                }
+            }
+            return false
+        }
+        if strideStart {
+            arriveAfterStop = arriving
+            beginGait("walk.stop", rate: w > 1e-4 ? clampf(speed / w, 0.3, 2) : 1, fade: 0)
+            return true
+        }
+        // until the stride begins, it keeps its pace, so the stop starts at the speed the walk is going
+        want = speed
+        return false
+    }
+
+    private func beginGait(_ name: String, rate: Float, fade f: Float) {
+        gaitMove = name
+        gaitRate = rate.isFinite && rate > 0 ? rate : 1
+        yawRate = 0
+        play(name, fade: f)
+    }
+
     override func clipRate(_ name: String) -> Float {
+        if name == gaitMove || (name == previousClip && name.hasPrefix("walk.")) {
+            if name.hasPrefix("walk.") { return gaitRate }
+        }
         if name == "walk" {
             let w = walkSpeed
             // turning on the spot it steps round as fast as its shoulders swing
@@ -539,7 +660,7 @@ final class ImportedTiger: ModelCreature {
 
     /// The clip for what it is doing now, when that is not a rest going down, holding or coming up.
     private func pickClip(_ dt: Float) {
-        if settle != .none { return }
+        if settle != .none || gaitMove != nil { return }
         var want = "idle"
         switch leg {
         case .walk:

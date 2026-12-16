@@ -946,16 +946,20 @@ do {
         expect(false, "probe and tiger smoothing", "no jungle place in Places.all")
         exit(1)
     }
-    func tigerScene(_ smoothing: Float?) -> WildScene {
+    // The tiger is sampled at 10, 20, 30 and 40 s and the counts summed, so the check does not hang on one moment
+    // of its behaviour (turning on the spot changes its light for real, and smoothing should not remove that).
+    let sampleSteps = [600, 1200, 1800, 2400]
+    func tigerScenes(_ smoothing: Float?, _ each: (WildScene) -> Void) {
         let s = WildScene(place: jungle, grid: big, seed: 12_345)
         s.smoothingOverride = smoothing
-        for _ in 0..<1200 { s.advance(1.0 / 60.0) }
-        s.render()
-        return s
+        var done = 0
+        for target in sampleSteps {
+            while done < target { s.advance(1.0 / 60.0); done += 1 }
+            s.render()
+            each(s)
+        }
     }
-    let tOff = changes(of: "tiger", tigerScene(0))
-    let tOn = changes(of: "tiger", tigerScene(nil))
-    let tigerDrop = tOff.changes > 0 ? 1 - Double(tOn.changes) / Double(tOff.changes) : 0
+    var tOff = (cells: 0, changes: 0), tOn = (cells: 0, changes: 0)
 
     // the tiger's shaded fill: the glyphs the ramp picks from its light. Rim and mark glyphs are fixed rules, so
     // the smoothing pass can only change the fill glyph runs; count changes between neighbouring fill cells.
@@ -971,7 +975,11 @@ do {
             for c in 0..<scene.cols {
                 let i = base + c
                 let g = scene.glyphs[i]
-                let fill = g != 0 && who[i] == key && !rimOrMark.contains(g)
+                // a stripe drawn as dark fill (ModelLook.stripeAsFill) is a mark, not shaded fill: its edges are the
+                // coat's pattern, which smoothing must keep. Stripe cells are far darker than any lit fur (red
+                // under 0.27; the fur's floor keeps its red above 0.3).
+                let stripeFill = scene.colors[i].x < 0.27
+                let fill = g != 0 && who[i] == key && !rimOrMark.contains(g) && !stripeFill
                 if fill {
                     cells += 1
                     if prevFill && g != prev {
@@ -986,15 +994,23 @@ do {
         }
         return (total, cells, rows)
     }
-    let fOff = fillChanges(by: "tiger", tigerScene(0))
-    let fOn = fillChanges(by: "tiger", tigerScene(nil))
+    var fOff = (changes: 0, cells: 0, rows: 0), fOn = (changes: 0, cells: 0, rows: 0)
+    tigerScenes(0) { s in
+        let a = changes(of: "tiger", s); tOff.cells += a.cells; tOff.changes += a.changes
+        let b = fillChanges(by: "tiger", s); fOff.changes += b.changes; fOff.cells += b.cells; fOff.rows += b.rows
+    }
+    tigerScenes(nil) { s in
+        let a = changes(of: "tiger", s); tOn.cells += a.cells; tOn.changes += a.changes
+        let b = fillChanges(by: "tiger", s); fOn.changes += b.changes; fOn.cells += b.cells; fOn.rows += b.rows
+    }
+    let tigerDrop = tOff.changes > 0 ? 1 - Double(tOn.changes) / Double(tOff.changes) : 0
     let fillDrop = fOff.changes > 0 ? 1 - Double(fOn.changes) / Double(fOff.changes) : 0
     // per-cell fill change rate with smoothing off: a fill that is already smooth has nothing to drop
     let fillRateOff = fOff.cells > 0 ? Double(fOff.changes) / Double(fOff.cells) : 1
     let alreadySmooth = fillRateOff < 0.15
     let ok = fOn.cells > 0 && ((fOff.changes > 0 && fillDrop >= 0.10) || alreadySmooth) && pOn.changes <= pOff.changes
     expect(ok, "probe and tiger smoothing",
-           "230x75, seed 12345: probe (test place, 90 steps) \(pOn.cells) cells, glyph changes along its body rows \(pOff.changes) -> \(pOn.changes) (drop \(String(format: "%.1f", probeDrop * 100))%); tiger (Jungle, 20 s, \(tOn.cells) cells) all glyph changes \(tOff.changes) -> \(tOn.changes) (drop \(String(format: "%.1f", tigerDrop * 100))%), shaded-fill glyph changes \(fOff.changes) -> \(fOn.changes) (drop \(String(format: "%.1f", fillDrop * 100))%, must be >= 10% or fill already smooth with smoothing off, \(String(format: "%.3f", fillRateOff)) changes per fill cell, must be < 0.15, over \(fOn.rows) rows of \(fOn.cells) fill cells)")
+           "230x75, seed 12345: probe (test place, 90 steps) \(pOn.cells) cells, glyph changes along its body rows \(pOff.changes) -> \(pOn.changes) (drop \(String(format: "%.1f", probeDrop * 100))%); tiger (Jungle, at 10/20/30/40 s summed, \(tOn.cells) cells) all glyph changes \(tOff.changes) -> \(tOn.changes) (drop \(String(format: "%.1f", tigerDrop * 100))%), shaded-fill glyph changes \(fOff.changes) -> \(fOn.changes) (drop \(String(format: "%.1f", fillDrop * 100))%, must be >= 10% or fill already smooth with smoothing off, \(String(format: "%.3f", fillRateOff)) changes per fill cell, must be < 0.15, over \(fOn.rows) rows of \(fOn.cells) fill cells)")
 }
 
 // MARK: (n) cost: smoothing in the Jungle at 230x75 with three tigers
