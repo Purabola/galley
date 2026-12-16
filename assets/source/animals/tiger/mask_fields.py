@@ -134,16 +134,16 @@ def fields(P, N, part, cap):
         side = X * sx
         # the line back from the outer corner of the eye
         t, d = seg_param(Pyz, (0, -0.812, 1.022), (0, -0.715, 1.05))
-        mark(head & (t > -0.02) & (t < 1) & (side > 0.092), 0.0085 * (1 - 0.4 * np.clip(t, 0, 1)) - d)
+        mark(head & (t > -0.02) & (t < 1) & (side > 0.092), 0.011 * (1 - 0.35 * np.clip(t, 0, 1)) - d)
         # two bold cheek bars, sweeping down and back over the white cheek
-        for (p, q, w) in (((-0.795, 0.988), (-0.675, 0.893), 0.011), ((-0.765, 0.895), (-0.650, 0.800), 0.011)):
+        for (p, q, w) in (((-0.795, 0.988), (-0.675, 0.893), 0.017), ((-0.745, 0.865), (-0.630, 0.775), 0.016)):   # 3+ cm, 6.5 cm apart (readable at 6 pt)
             t, d = seg_param(Pyz, (0, p[0], p[1]), (0, q[0], q[1]))
             mark((head | (body & (Y < -0.62))) & (t > 0) & (t < 1) & (side > 0.075),
                  w * np.sqrt(np.clip(np.minimum(t, 1 - t) / 0.15, 0, 1)) - d)
     # the lower lip: a dark band along the top edge of the jaw (signed distance below the lip plane)
     lp0, lpn = np.array(spec.LIP_PLANE[0]), np.array(spec.LIP_PLANE[1]) / np.linalg.norm(spec.LIP_PLANE[1])
     s_lip = (P - lp0) @ lpn
-    mark(jaw, 0.013 + s_lip)
+    mark(jaw, 0.022 + s_lip)
     # ear backs: dark
     ears = is_["ear.L"] | is_["ear.R"]
     mark(ears & (N[:, 1] > 0.1), np.full(n, 0.02))
