@@ -536,11 +536,12 @@ open class ModelCreature: Creature {
         let mx = b.translation.x - a.translation.x
         let mz = b.translation.z - a.translation.z
         // The root's translation is in the frame the clip starts in, but the body has already turned by the yaw
-        // the clip made so far: express the step in the root's own frame (turned back by that yaw, taken at the
-        // middle of the step), so that rotating it by the body's yaw puts it where the clip puts it. Without this
-        // a clip that both moves and turns (a curving stride, a turn about a point ahead of the middle) drifts off
-        // its path and its planted feet slide.
-        let a0 = yawA + dYaw * 0.5
+        // the clip made so far (`yawA` at the start of this step): express the step in the root's own frame at
+        // the step's start (turned back by `yawA`), so that `applyRootMotion` rotating it by the body's yaw
+        // before the step (start yaw + `yawA`, unweighted) gives exactly the clip's own step rotated by the
+        // start yaw. Taking the yaw at the middle of the step instead would rotate every step back by half a
+        // step's turn on top of that (a small steady drift off the clip's path).
+        let a0 = yawA
         let ca = cos(a0), sa = sin(a0)
         let dx = mx * ca - mz * sa
         let dz = mx * sa + mz * ca
@@ -1920,6 +1921,10 @@ public struct FootSlideReport {
     public let buckets: [FootSlideBucket]
     /// one merged bucket per class that had planted samples, clip "(all)"
     public let classTotals: [FootSlideBucket]
+    /// one bucket per (class, clip) pair for the contacts-based measure (`contactsBuckets`), in table order
+    public let contactsBuckets: [FootSlideBucket]
+    /// one merged contacts-based bucket per class that had planted samples, clip "(all)"
+    public let contactsClassTotals: [FootSlideBucket]
     /// planted samples counted for the stride speed (straight walk under the `walk` clip)
     public let strideSamples: Int
     /// mean speed of planted feet relative to the body there, world metres a second; nil when none
@@ -1941,6 +1946,7 @@ public struct FootSlideReport {
     }
     public var allFinite: Bool {
         buckets.allSatisfy { $0.slides.allSatisfy { $0.isFinite } }
+            && contactsBuckets.allSatisfy { $0.slides.allSatisfy { $0.isFinite } }
             && (strideMeanSpeed?.isFinite ?? true) && (strideBodyMeanSpeed?.isFinite ?? true)
             && declaredWalkSpeed.isFinite && contactHeight.isFinite
     }
@@ -1950,7 +1956,10 @@ public struct FootSlideReport {
 /// `observe(dt:)` after each fixed step the animal took, and read `report()` at the end. A foot counts
 /// as planted on a step when its world position is within `contactHeight` above the room's ground there
 /// and its vertical speed is under 0.15 m/s; a slide sample needs the foot planted on two steps in a
-/// row. It never moves the animal, plays a clip or touches a cell buffer.
+/// row. Alongside that height rule it also buckets a contacts-based measure: a step counts when it lies
+/// wholly inside one of the current clip's declared `contacts` ranges for that foot (the foot name is the
+/// paw joint's `leg.<foot>` prefix) with the first and last 20% of the range left out, so roll-off at the
+/// ends of a contact is not counted as slide. It never moves the animal, plays a clip or touches a cell buffer.
 public final class FootSlideSampler {
     /// vertical speed under which a low foot counts as planted, world metres a second
     public static let maxPlantedVerticalSpeed: Float = 0.15
@@ -1968,6 +1977,9 @@ public final class FootSlideSampler {
     private var prevYaw: Float?
     private var prevBodySpeed: Float = 0
     private var buckets: [FootSlideKey: FootSlideBucket] = [:]
+    private var contactsBuckets: [FootSlideKey: FootSlideBucket] = [:]
+    private var prevClip: String?
+    private var prevClipTime: Float = 0
     private var strideSum: Float = 0
     private var strideBodySum: Float = 0
     private var strideSamples = 0
@@ -2049,6 +2061,24 @@ public final class FootSlideSampler {
                 let vy = (cur.y - prev.y) / dt
                 planted = (cur.y - g) < contactHeight
                     && vy.isFinite && abs(vy) < FootSlideSampler.maxPlantedVerticalSpeed
+                // contacts-based measure: this step wholly inside a trimmed contact range of the same clip
+                if let prevClipName = prevClip, prevClipName == clip,
+                   let ranges = c.compiled.asset.clips[clip]?.contacts[FootSlideSampler.footName(ofPaw: name)],
+                   c.clipTime.isFinite, prevClipTime.isFinite, c.clipTime >= prevClipTime,
+                   ranges.contains(where: { r in
+                       let len = r.y - r.x
+                       return prevClipTime >= r.x + 0.2 * len - 1e-9 && c.clipTime <= r.y - 0.2 * len + 1e-9
+                   }) {
+                    var dh = cur - prev
+                    dh.y = 0
+                    let slide = (dh.x.isFinite && dh.z.isFinite) ? simd_length(dh) / dt : 0
+                    if slide.isFinite && slide >= 0 {
+                        let key = FootSlideKey(classification: classification, clip: clip)
+                        var bucket = contactsBuckets[key] ?? FootSlideBucket(classification: classification, clip: clip)
+                        bucket.add(slide: slide, bodySpeed: speedForClass)
+                        contactsBuckets[key] = bucket
+                    }
+                }
                 if prevPlanted[name] == true && planted {
                     var dh = cur - prev
                     dh.y = 0
@@ -2076,6 +2106,13 @@ public final class FootSlideSampler {
         prevPos = pos
         prevYaw = yaw
         prevBodySpeed = speedForClass
+        prevClip = clip
+        prevClipTime = c.clipTime
+    }
+
+    /// The `leg.<foot>` name a paw joint's contacts are keyed by (`leg.FL.3` -> `leg.FL`).
+    static func footName(ofPaw name: String) -> String {
+        name.split(separator: ".", omittingEmptySubsequences: true).prefix(2).joined(separator: ".")
     }
 
     /// The buckets gathered so far, with the class totals merged and the walk stride speed.
@@ -2092,9 +2129,23 @@ public final class FootSlideSampler {
             for b in sorted where b.classification == cls { merged.merge(b) }
             if merged.samples > 0 { totals.append(merged) }
         }
+        let sortedContacts = contactsBuckets.values.sorted { a, b in
+            if a.classification.order != b.classification.order {
+                return a.classification.order < b.classification.order
+            }
+            return a.clip < b.clip
+        }
+        var contactsTotals: [FootSlideBucket] = []
+        for cls in FootSlideClass.allCases.sorted(by: { $0.order < $1.order }) {
+            var merged = FootSlideBucket(classification: cls, clip: "(all)")
+            for b in sortedContacts where b.classification == cls { merged.merge(b) }
+            if merged.samples > 0 { contactsTotals.append(merged) }
+        }
         return FootSlideReport(
             pawJoints: pawJoints, contactHeight: contactHeight, declaredWalkSpeed: declaredWalkSpeed,
-            buckets: sorted, classTotals: totals, strideSamples: strideSamples,
+            buckets: sorted, classTotals: totals,
+            contactsBuckets: sortedContacts, contactsClassTotals: contactsTotals,
+            strideSamples: strideSamples,
             strideMeanSpeed: strideSamples > 0 ? strideSum / Float(strideSamples) : nil,
             strideBodyMeanSpeed: strideSamples > 0 ? strideBodySum / Float(strideSamples) : nil,
             minFootHeight: minFootHeight)

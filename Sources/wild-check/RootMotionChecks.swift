@@ -296,4 +296,161 @@ func runRootMotionChecks() {
         expect(ok, "model root motion cross-fade",
                "guard: turnToward/moveToward under turn.L90 fade 0 changed nothing = \(guardOK), one advanceClips step yawed \(String(format: "%.4f", yawAfterOne)) rad > 0, after idle rootMotionActive false = \(inactiveOK) and turnToward turns again = \(resumedOK); fade 0.6 into turn.L90: active seen \(activeSeen), monotonic \(monotoneOK), total yaw \(String(format: "%.4f", xfYaw)) rad (weighted, between 1.13 and 1.5708) = \(xfOK); turn.L90 -> walk.stop cross-fade: both active \(dualActive), yaw \(String(format: "%.4f", yawMid)) -> \(String(format: "%.4f", dualYaw)) rad, travel z \(String(format: "%.4f", dual.pos.z)) m > 0.02 = \(dualOK); NaN/zero advance unchanged and finite = \(edgeOK), missing asset inactive and nil = \(missingOK)")
     }
+
+    // MARK: tiger curve strides (real asset, no room: nothing clamps the body)
+    //
+    // The tiger's paw joints (leg.<foot>.3) are ankles, ~0.15 m (front) / 0.07 m (hind) above the toes: even in
+    // the authored clip the ankle travels forward over the planted toes during roll-off at the end of a contact,
+    // which is paw roll, not slide. Slide is therefore judged on the toe-tip vertex of each leg mesh (the paw
+    // point lowest in the stance at toe-off, fixed per contact interval), over the clip's contact intervals
+    // with the first and last 20% of each interval left out — the steadiest of the measures tried. The toe
+    // vertex itself rolls ~0.03 m/s mean in the authored clip at full rate; that is the floor here, and the
+    // 0.05 / 0.12 m/s limits sit above it. The paw-joint numbers (full and trimmed) are reported alongside
+    // for comparison, as in the `--footslide` height-rule and contacts tables.
+
+    do {
+        let tigerCompiled = ModelCreature.compiledModel("tiger")
+        guard !tigerCompiled.isPlaceholder, let tigerSkel = tigerCompiled.asset.skeleton,
+              tigerCompiled.asset.clips["walk.L"] != nil else {
+            expect(false, "model root motion curve",
+                   "tiger asset missing walk.L (placeholder \(tigerCompiled.isPlaceholder), clips \(tigerCompiled.asset.clips.keys.sorted()))")
+            return
+        }
+        let tigerPaws = ModelCreature.pawJointNames(in: tigerSkel)
+        func tigerFoot(_ paw: String) -> String {
+            paw.split(separator: ".", omittingEmptySubsequences: true).prefix(2).joined(separator: ".")
+        }
+        /// `[t0, t1]` inside one contact range with its first and last 20% left out.
+        func rmTrimmedPlanted(_ ranges: [SIMD2<Float>], _ t0: Float, _ t1: Float) -> Bool {
+            ranges.contains { r in
+                let len = r.y - r.x
+                return t0 >= r.x + 0.2 * len - 1e-9 && t1 <= r.y - 0.2 * len + 1e-9
+            }
+        }
+        /// The leg meshes by foot (`leg.FL` ...), by mesh name or part name.
+        let legMeshes: [(foot: String, mesh: Int)] = tigerPaws.compactMap { paw in
+            let foot = tigerFoot(paw)
+            if let i = tigerCompiled.asset.meshes.firstIndex(where: { $0.name == foot }) { return (foot, i) }
+            if let i = tigerCompiled.asset.meshes.firstIndex(where: {
+                $0.part >= 0 && $0.part < tigerCompiled.asset.parts.count && tigerCompiled.asset.parts[$0.part] == foot
+            }) { return (foot, i) }
+            return nil
+        }
+        /// World positions of the skinned vertices of mesh `mi` at the probe's drawn pose, through its body
+        /// transform (the same transform `worldJointPositions` uses for joints).
+        func tigerWorldVerts(_ probe: RootMotionProbe, _ mi: Int) -> [V3] {
+            let pose = probe.currentPose()
+            let mats = Skinning.matrices(pose: pose, skeleton: tigerSkel)
+            var pos: [V3] = []
+            var nrm: [V3] = []
+            Skinning.apply(tigerCompiled.asset.meshes[mi], matrices: mats, positions: &pos, normals: &nrm)
+            let f = probe.facing
+            let yaw = atan2(f.x, f.z)
+            let pitch = probe.bodyPitch.isFinite ? probe.bodyPitch : 0
+            let rot = simd_quatf(angle: yaw, axis: V3(0, 1, 0)) * simd_quatf(angle: -pitch, axis: V3(1, 0, 0))
+            let rc = simd_float3x3(rot).columns
+            let s = probe.modelScale.isFinite && probe.modelScale > 0 ? probe.modelScale : 1
+            let rad = probe.radius.isFinite ? probe.radius : 0
+            let origin = V3(probe.pos.x, probe.pos.y - rad, probe.pos.z)
+            return pos.map { rc.0 * ($0.x * s) + rc.1 * ($0.y * s) + rc.2 * ($0.z * s) + origin }
+        }
+        var allOK = true
+        var details: [String] = []
+        // (clip, playback rate): walk.L/R at full rate and at the tiger's gait rate, plus tiger turn/stop end poses
+        let cases: [(String, Float)] = [("walk.L", 1), ("walk.L", 0.45), ("walk.R", 1), ("walk.R", 0.45),
+                                       ("turn.L90", 1), ("walk.stop", 1)]
+        for (name, rate) in cases {
+            guard let clip = tigerCompiled.asset.clips[name] else { allOK = false; details.append("\(name) missing"); continue }
+            // the toe-tip vertex of each leg mesh per contact interval: the lowest vertex just before toe-off,
+            // when the foot rolls over it — the pivot that stays planted through flat stance and roll alike.
+            var toeVertex: [String: [(range: SIMD2<Float>, vertex: Int)]] = [:]
+            for (foot, mi) in legMeshes {
+                for r in clip.contacts[foot] ?? [] {
+                    let sel = RootMotionProbe(compiled: tigerCompiled)
+                    sel.play(name, fade: 0)
+                    sel.clipTime = r.y - 0.05 * (r.y - r.x)
+                    let verts = tigerWorldVerts(sel, mi)
+                    if let best = verts.indices.min(by: { verts[$0].y < verts[$1].y }) {
+                        toeVertex[foot, default: []].append((r, best))
+                    }
+                }
+            }
+            let probe = RootMotionProbe(compiled: tigerCompiled)
+            let startPos = V3(0, probe.pos.y, 0)
+            probe.pos = startPos
+            probe.facing = V3(0, 0, 1)
+            probe.playback = rate
+            probe.play(name, fade: 0)
+            let totals = probe.rootMotionClip(name)
+            var prev = probe.worldJointPositions()
+            var prevToe: [String: V3] = [:]
+            for (foot, mi) in legMeshes {
+                let verts = tigerWorldVerts(probe, mi)
+                for (idx, pick) in (toeVertex[foot] ?? []).enumerated() where pick.vertex < verts.count {
+                    prevToe["\(foot)#\(idx)"] = verts[pick.vertex]
+                }
+            }
+            var pawFull: [Float] = []
+            var pawTrim: [Float] = []
+            var toeFull: [Float] = []
+            var toeTrim: [Float] = []
+            var toePerFoot: [String: [Float]] = [:]
+            var steps = 0
+            while steps < 600 {
+                let t0 = probe.clipTime
+                probe.advanceClips(h)
+                steps += 1
+                let t1 = probe.clipTime
+                let now = probe.worldJointPositions()
+                for paw in tigerPaws {
+                    guard let a = prev[paw], let b = now[paw] else { continue }
+                    let foot = tigerFoot(paw)
+                    let ranges = clip.contacts[foot] ?? []
+                    let sp = simd_length(V3(b.x - a.x, 0, b.z - a.z)) / h
+                    guard sp.isFinite else { continue }
+                    if rmFullyPlanted(ranges, t0, t1) { pawFull.append(sp) }
+                    if rmTrimmedPlanted(ranges, t0, t1) { pawTrim.append(sp) }
+                }
+                for (foot, mi) in legMeshes {
+                    let verts = tigerWorldVerts(probe, mi)
+                    for (idx, pick) in (toeVertex[foot] ?? []).enumerated() {
+                        let key = "\(foot)#\(idx)"
+                        guard let a = prevToe[key], pick.vertex < verts.count else { continue }
+                        let b = verts[pick.vertex]
+                        prevToe[key] = b
+                        let ranges = [pick.range]
+                        let sp = simd_length(V3(b.x - a.x, 0, b.z - a.z)) / h
+                        guard sp.isFinite else { continue }
+                        if rmFullyPlanted(ranges, t0, t1) { toeFull.append(sp) }
+                        if rmTrimmedPlanted(ranges, t0, t1) { toeTrim.append(sp); toePerFoot[foot, default: []].append(sp) }
+                    }
+                }
+                prev = now
+                if t1 >= clip.duration - 1e-9 { break }
+            }
+            // expected end: the clip's total travel (model axes) rotated by the start yaw (0 here), at modelScale
+            let wantTravel = totals?.travel ?? .zero
+            let wantYaw = totals?.yaw ?? .nan
+            // `rootMotionClip` already returns travel at modelScale; start yaw is 0, so want = travel as-is
+            let dx = probe.pos.x - startPos.x, dz = probe.pos.z - startPos.z
+            let yawEnd = atan2(probe.facing.x, probe.facing.z)
+            let dyawErr = abs(wrapAngle(yawEnd - wantYaw))
+            let endErr = simd_length(V3(dx - wantTravel.x, 0, dz - wantTravel.z))
+            let feetStr = legMeshes.map { (foot, _) in
+                let s = toePerFoot[foot] ?? []
+                return "\(foot) n\(s.count) mean \(String(format: "%.3f", rmMean(s))) p90 \(String(format: "%.3f", rmP90(s)))"
+            }.joined(separator: "; ")
+            // The gated measure: toe slide over trimmed contacts. Its floor is the authored clip's own paw
+            // roll (the toe vertex travels ~0.03 m/s mean in the clip itself at full rate); the limits
+            // 0.05 / 0.12 m/s sit above that floor and far below the slide a wrong root path gives
+            // (0.2-0.4 m/s in the scene before the room-fit fix). End pose from the clip's root channels.
+            let ok = totals != nil && endErr <= 0.01 && dyawErr <= Float.pi / 360
+                && toeTrim.count >= 30 && rmMean(toeTrim) < 0.05 && rmP90(toeTrim) < 0.12
+                && toeVertex.count == legMeshes.count && legMeshes.count == 4
+            if !ok { allOK = false }
+            details.append("\(name)@\(rate): end dx \(String(format: "%.4f", dx)) dz \(String(format: "%.4f", dz)) (want \(String(format: "%.4f", wantTravel.x))/\(String(format: "%.4f", wantTravel.z)), err \(String(format: "%.4f", endErr)) m), yaw \(String(format: "%.4f", yawEnd)) (want \(String(format: "%.4f", wantYaw)), errDeg \(String(format: "%.2f", dyawErr * 180 / Float.pi))); toe trimmed n\(toeTrim.count) mean \(String(format: "%.4f", rmMean(toeTrim))) p90 \(String(format: "%.4f", rmP90(toeTrim))) [\(feetStr)]; toe full n\(toeFull.count) mean \(String(format: "%.4f", rmMean(toeFull))) p90 \(String(format: "%.4f", rmP90(toeFull))); paw-joint full n\(pawFull.count) mean \(String(format: "%.4f", rmMean(pawFull))) p90 \(String(format: "%.4f", rmP90(pawFull))), trimmed n\(pawTrim.count) mean \(String(format: "%.4f", rmMean(pawTrim))) p90 \(String(format: "%.4f", rmP90(pawTrim))) = \(ok)")
+        }
+        expect(allOK, "model root motion curve",
+               "tiger at (0,ground,0) yaw 0, fade 0 (probe scale, no room to clamp): " + details.joined(separator: " | "))
+    }
 }

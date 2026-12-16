@@ -88,6 +88,23 @@ func runFootSlide(plate: Plate, wild: WildPlateProtocol, species key: String, se
         print("  " + fsRow(bucket))
     }
     print("")
+    print("contacts measure (clip contacts, first/last 20% of each interval left out; paw joints):")
+    print("per class and clip (slide = horizontal speed of a planted foot, m/s):")
+    if report.contactsBuckets.isEmpty {
+        print("  no planted-foot samples")
+    }
+    for bucket in report.contactsBuckets {
+        print("  " + fsRow(bucket))
+    }
+    print("")
+    print("per class (all clips):")
+    if report.contactsClassTotals.isEmpty {
+        print("  no planted-foot samples")
+    }
+    for bucket in report.contactsClassTotals {
+        print("  " + fsRow(bucket))
+    }
+    print("")
     if let stride = report.strideMeanSpeed, let body = report.strideBodyMeanSpeed {
         let declared = report.declaredWalkSpeed
         let strideRatio = declared > 1e-6 ? stride / declared : 0
