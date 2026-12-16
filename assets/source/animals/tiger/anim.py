@@ -1,6 +1,7 @@
 """Step 4 of the tiger: the clips (docs/ASSETS.md), keyed on the rig in work/rig.blend. Writes work/anim.blend.
 
-Every clip is in place: the root never moves; the ground slides back under the feet in a gait. A pose is a State:
+Every clip but the root-motion ones is in place: the root never moves; the ground slides back under the feet in a
+gait. The root-motion clips (walk.start, walk.stop, walk.L/R, turn.L90/R90/L180/R180) move the bone `root`. A pose is a State:
 hips and spine, neck and head, jaw, ears, tail, shoulder roll, and for each foot where its toe stands and which way
 its paw (front) or hock-to-ball bone (hind) points. Feet are placed with IK, then the paw/hock is turned to point.
 """
@@ -124,10 +125,18 @@ def put_loc(pb, world_delta):
     pb.location = pb.bone.matrix_local.to_3x3().inverted() @ world_delta
 
 
-def apply(s):
+def apply(s, root=None):
+    """Pose the rig. root: (x, y, yaw left in radians) of the bone `root` in armature space (root-motion clips);
+    the state itself is in the root's own frame."""
     for pb in P:
         pb.rotation_quaternion = (1, 0, 0, 0)
         pb.location = (0, 0, 0)
+    ryaw = 0.0
+    if root is not None:
+        put_loc(P["root"], V(root[0], root[1], 0))
+        rot(P["root"], yaw_left=math.degrees(root[2]))
+        ryaw = root[2]
+    RZ = Quaternion(AX_Z, ryaw).to_matrix()
     put_loc(P["spine.0"], s.hip)
     rot(P["spine.0"], s.hp, s.hy, s.hr)
     rot(P["spine.1"], *s.s1)
@@ -154,14 +163,14 @@ def apply(s):
     for l in LEGS:
         pb = P[dir_bone(l)]
         q = REST_DIR[l].rotation_difference(s.fdir[l])
-        Mr = (q.to_matrix() @ pb.bone.matrix_local.to_3x3()).to_4x4()
+        Mr = (RZ @ q.to_matrix() @ pb.bone.matrix_local.to_3x3()).to_4x4()
         Mr.translation = pb.matrix.translation
         pb.matrix = Mr
     bpy.context.view_layer.update()
     for l in LEGS:
         if l[0] == "B":                           # hind toes: flat to the ground, plus curl
             pb = P[f"leg.{l}.3"]
-            Mr = (Quaternion(AX_X, math.radians(s.toe[l])).to_matrix() @ pb.bone.matrix_local.to_3x3()).to_4x4()
+            Mr = (RZ @ Quaternion(AX_X, math.radians(s.toe[l])).to_matrix() @ pb.bone.matrix_local.to_3x3()).to_4x4()
             Mr.translation = pb.matrix.translation
             pb.matrix = Mr
     bpy.context.view_layer.update()
@@ -179,15 +188,20 @@ def key(frame):
 CLIPS = {}
 
 
-def clip(name, seconds, fn, loop=False, speed=None):
-    """Key fn(t) for t in [0, seconds] at FPS. A loop's last key equals its first."""
+def clip(name, seconds, fn, loop=False, speed=None, extras_more=None):
+    """Key fn(t) for t in [0, seconds] at FPS. A loop's last key equals its first. fn may return (state, root)
+    for a root-motion clip."""
     act = bpy.data.actions.new(name)
     rig.animation_data_create()
     rig.animation_data.action = act
     n = int(round(seconds * FPS))
     for f in range(n + 1):
         t = f / FPS
-        apply(fn(t if not (loop and f == n) else 0.0))
+        r = fn(t if not (loop and f == n) else 0.0)
+        if isinstance(r, tuple):
+            apply(r[0], root=r[1])
+        else:
+            apply(r)
         key(f)
     for fc in iter_fcurves(act):
         for kp in fc.keyframe_points:
@@ -198,6 +212,8 @@ def clip(name, seconds, fn, loop=False, speed=None):
     extras = {"loop": bool(loop)}
     if speed is not None:
         extras["speed"] = float(speed)
+    if extras_more:
+        extras.update(extras_more)
     CLIPS[name] = extras
     rig.animation_data.action = None
     print("CLIP", name, n, "frames", extras)
@@ -275,6 +291,9 @@ SOAK.tail = [-70, -10, 0, 0, 0, 0]
 SOAK.tside = [0, 10, 15, 15, 15, 10]
 
 WALK_HEAD = dict(neck=[-12, 0, 0], head=[9, 0, 0])
+# how far a fore paw rolls up onto its toes at the end of a stance (deg): the wrist rises, so the leg reaches a
+# paw far behind it without the IK falling short (which lifts and slides the toe)
+FRONT_ROLL = 40.0
 
 
 def gait(t, T, duty, offsets, sweep, lift, bob, roll, hind_lift=None, head=None):
@@ -292,18 +311,20 @@ def gait(t, T, duty, offsets, sweep, lift, bob, roll, hind_lift=None, head=None)
             heel = 0.0
             if l[0] == "B":
                 heel = 22 * smooth((k - 0.65) / 0.35)  # the hock rises before the foot lifts
+            else:
+                heel = FRONT_ROLL * smooth((k - 0.65) / 0.35)   # the fore paw rolls onto its toes: the wrist rises
             curl = 0.0
         else:                                         # swing: up and forward
             k = (u - duty) / (1 - duty)
             e = ease(k)
             y = base.y + sweep / 2 - sweep * e
             z = base.z + (lift if l[0] == "F" else (hind_lift or lift)) * math.sin(math.pi * k) ** 1.2
-            heel = 22 * (1 - smooth(k / 0.5))
+            heel = (22 if l[0] == "B" else FRONT_ROLL) * (1 - smooth(k / 0.5))
             curl = 75 * math.sin(math.pi * min(1, k * 1.15))
         s.foot[l] = V(base.x, y, z)
         if l[0] == "F":
             d = REST_DIR[l].copy()
-            q = Quaternion(AX_X, math.radians(curl))       # paw curls back under in the swing
+            q = Quaternion(AX_X, math.radians(curl + heel))   # paw rolls onto the toes, then curls back under in the swing
             s.fdir[l] = (q @ d).normalized()
         else:
             q = Quaternion(AX_X, math.radians(heel + 0.4 * curl))
@@ -462,6 +483,349 @@ clip("yawn", 2.4, yawn)
 clip("soak.in", 2.0, soak_in)
 clip("soak.idle", 6.0, held(SOAK, amp=0.8, look=14), loop=True)
 clip("soak.out", 1.6, blend_clip(SOAK, REST, 1.6))
+
+# ------------------------------------------------------------ clips that move the body (root motion)
+# docs/ASSETS.md, "Clips that move the body": the bone `root` carries the body's X/Z travel and yaw; a planted foot
+# stays put in the clip's own (world) space. The state of the rig is in the root's frame; `apply(s, root=...)`.
+WALK_BASE = {l: REST_FOOT[l] + (V(0, -0.03, 0) if l[0] == "B" else V(0, 0, 0)) for l in LEGS}
+WALK_OFFS = {"BL": 0.0, "FL": 0.25, "BR": 0.5, "FR": 0.75}
+HEEL_T = 0.35 * WALK["duty"] * WALK["T"]          # the hind heel rises over this long before lift-off (as in gait)
+
+
+def to_world(pose, p):
+    x, y, a = pose
+    c, sn = math.cos(a), math.sin(a)
+    return V(x + c * p.x - sn * p.y, y + sn * p.x + c * p.y, p.z)
+
+
+def to_local(pose, p):
+    x, y, a = pose
+    c, sn = math.cos(a), math.sin(a)
+    dx, dy = p.x - x, p.y - y
+    return V(c * dx + sn * dy, -sn * dx + c * dy, p.z)
+
+
+def walk_local(t_phase):
+    """The walk's feet in the body frame at walk time t_phase (steady speed)."""
+    g = gait(t_phase, WALK["T"], WALK["duty"], WALK_OFFS, WALK["sweep"], 0.11, 0.012, 3.0, hind_lift=0.10)
+    return g
+
+
+class Steps:
+    """Footwork of one root-motion clip.
+    path(t) -> (x, y, yaw) of the root; swings[l] = [(t_lift, t_down), ...] (may start before 0 or end after T);
+    base[l]: a foot's place in the body frame at mid-stance; start[l] / end[l]: the foot in the body frame at t=0 / T
+    (a foot in the air there: its place in the swing at that moment)."""
+
+    def __init__(self, T, path, swings, base, start, end, lift=(0.11, 0.10), roll=None, from_rest=True):
+        self.T, self.path, self.swings, self.base, self.start, self.end, self.lift = T, path, swings, base, start, end, lift
+        self.roll = FRONT_ROLL if roll is None else roll       # the fore paw's roll onto its toes before lift-off
+        self.from_rest = from_rest   # False: the feet at t=0 are mid-walk, so a stance at 0 began before the clip
+        self.seg = {}
+        for l in LEGS:
+            sw = sorted(swings[l])
+            segs = []
+            prev = None if (sw and sw[0][0] < 0) else 0.0      # a stance from 0 unless the foot is in the air at 0
+            for (a, b) in sw:
+                if prev is not None and a > prev:
+                    segs.append(["stance", prev, a])
+                segs.append(["swing", a, b])
+                prev = b
+            if prev is not None and prev < T:
+                segs.append(["stance", prev, T])
+            # plants: where each stance's foot stands in world space, and which way it points (yaw)
+            for sg in segs:
+                if sg[0] != "stance":
+                    continue
+                t0, t1 = sg[1], sg[2]
+                if t0 <= 1e-9:
+                    pose = path(0.0); loc = start[l]
+                elif t1 >= T - 1e-9:
+                    pose = path(T); loc = end[l]
+                else:
+                    pose = path(0.5 * (t0 + t1)); loc = base[l]
+                w = to_world(pose, loc)
+                sg += [V(w.x, w.y, base[l].z), pose[2]]
+            self.seg[l] = segs
+
+    def contacts(self):
+        out = {}
+        for l in LEGS:
+            out[f"leg.{l}"] = [[round(max(sg[1], 0.0), 4), round(min(sg[2], self.T), 4)]
+                               for sg in self.seg[l] if sg[0] == "stance" and sg[1] < self.T - 1e-6]
+        return out
+
+    def plant_of(self, l, t, after):
+        """The plant before (after=False) or after (True) time t, or None."""
+        best = None
+        for sg in self.seg[l]:
+            if sg[0] != "stance":
+                continue
+            if after and sg[1] >= t - 1e-9:
+                return sg
+            if not after and sg[2] <= t + 1e-9:
+                best = sg
+        return best
+
+    def feet(self, s, t):
+        pose = self.path(t)
+        out = {}
+        for l in LEGS:
+            for sg in self.seg[l]:
+                if sg[1] - 1e-9 <= t <= sg[2] + 1e-9:
+                    break
+            if sg[0] == "stance":
+                w = sg[3]
+                loc = to_local(pose, w)
+                yaw_rel = sg[4] - pose[2]
+                hw = HEEL_T
+                if self.from_rest or sg[1] > 1e-9:
+                    hw = min(HEEL_T, 0.6 * (sg[2] - max(sg[1], 0.0)))     # a short first stance rolls quicker, from flat
+                # a stance that ends at T exactly ends the clip on flat feet; one that runs on past T (a walk) rolls
+                heel = (22 if l[0] == "B" else self.roll) * smooth((t - (sg[2] - hw)) / max(hw, 1e-3)) \
+                    if abs(sg[2] - self.T) > 1e-6 else 0.0
+                curl = 0.0
+            else:
+                a, b = sg[1], sg[2]
+                k = (t - a) / (b - a)
+                ka, kb = max(0.0, -a / (b - a)), min(1.0, (self.T - a) / (b - a))
+                before = self.plant_of(l, a, after=False)
+                after = self.plant_of(l, b, after=True)
+                if a >= -1e-9 and before is not None:
+                    A = to_local(self.path(a), before[3]); ya = before[4] - self.path(a)[2]
+                else:
+                    A = self.start[l].copy(); ya = 0.0
+                if b <= self.T + 1e-9 and after is not None:
+                    Bp = to_local(self.path(b), after[3]); yb = after[4] - self.path(b)[2]
+                else:
+                    Bp = self.end[l].copy(); yb = 0.0
+                ek, ea, eb = ease(k), ease(ka), ease(kb)
+                f = (ek - ea) / max(eb - ea, 1e-6)
+                loc = A.lerp(Bp, f)
+                # in-progress ends are given with their own lift: take the lift from the gait's own profile
+                lift = self.lift[0] if l[0] == "F" else self.lift[1]
+                if a >= -1e-9 and b <= self.T + 1e-9:
+                    loc.z = self.base[l].z + lift * math.sin(math.pi * k) ** 1.2
+                else:
+                    z0 = A.z if a < 0 else self.base[l].z
+                    z1 = Bp.z if b > self.T else self.base[l].z
+                    zl = self.base[l].z + lift * math.sin(math.pi * k) ** 1.2
+                    za = self.base[l].z + lift * math.sin(math.pi * ka) ** 1.2
+                    zb = self.base[l].z + lift * math.sin(math.pi * kb) ** 1.2
+                    loc.z = zl + (z0 - za) * (1 - f) + (z1 - zb) * f
+                yaw_rel = ya + (yb - ya) * f
+                heel = (22 if l[0] == "B" else self.roll) * (1 - smooth(k / 0.5))
+                curl = 75 * math.sin(math.pi * min(1, k * 1.15))
+            s.foot[l] = loc
+            qy = Quaternion(AX_Z, yaw_rel)
+            if l[0] == "F":
+                s.fdir[l] = (qy @ Quaternion(AX_X, math.radians(curl + heel)) @ REST_DIR[l]).normalized()
+                s.toe[l] = 0.0
+            else:
+                s.fdir[l] = (qy @ Quaternion(AX_X, math.radians(heel + 0.4 * curl)) @ REST_DIR[l]).normalized()
+                s.toe[l] = 0.5 * curl
+        return s
+
+    def max_reach(self, n=200):
+        """The farthest a planted foot gets from its base place in the body frame (metres), per foot."""
+        worst = {l: 0.0 for l in LEGS}
+        for i in range(n + 1):
+            t = self.T * i / n
+            pose = self.path(t)
+            for l in LEGS:
+                for sg in self.seg[l]:
+                    if sg[0] == "stance" and sg[1] <= t <= sg[2]:
+                        d = to_local(pose, sg[3]) - self.base[l]
+                        worst[l] = max(worst[l], math.hypot(d.x, d.y))
+        return worst
+
+
+def walk_swings(u_of_t, T, t_from=-9.0, t_to=99.0, drop_open_start=False, pad=2.0):
+    """The walk's swings for each foot, at walk phase u_of_t(t) = t / walk T + c (linear), between t_from and t_to
+    (by lift-off time). drop_open_start: no swing that is in the air at t = 0 (the clip starts from four feet down)."""
+    Tw, duty = WALK["T"], WALK["duty"]
+    c = u_of_t(0.0)
+    out = {}
+    for l in LEGS:
+        lst = []
+        for n in range(-4, 8):
+            # lift-off at phase (u0 + off) % 1 == duty  ->  u0 = n + duty - off
+            ua = n + duty - WALK_OFFS[l]
+            ta = (ua - c) * Tw
+            tb = ta + (1 - duty) * Tw
+            if tb <= 0 or ta >= T + Tw:
+                continue
+            if ta < t_from or ta > t_to:
+                continue
+            if drop_open_start and ta < 0:
+                continue
+            lst.append((ta, tb))
+        out[l] = lst
+    return out
+
+
+def walk_feet_local(t_phase):
+    g = walk_local(t_phase)
+    return {l: g.foot[l].copy() for l in LEGS}
+
+
+def body_mix(a, b, w):
+    """a and b blended by w, feet left to the stepper."""
+    return mix(a, b, max(0.0, min(1.0, w)))
+
+
+def integrate(vfun, T, n=600):
+    """Distance travelled under speed vfun(t) from 0 to t, as a table lookup."""
+    xs = [0.0]
+    dt = T / n
+    for i in range(n):
+        t = (i + 0.5) * dt
+        xs.append(xs[-1] + vfun(t) * dt)
+
+    def d(t):
+        f = max(0.0, min(n, t / dt))
+        i = int(f)
+        if i >= n:
+            return xs[n]
+        return xs[i] + (xs[i + 1] - xs[i]) * (f - i)
+    return d
+
+
+ROOT_CLIPS = {}
+IDLE0 = idle(0.0)
+
+
+def root_clip(name, steps, body):
+    """A root-motion clip: body(t) gives the state (feet are set by the stepper), steps the path and the feet."""
+    def fn(t):
+        s = steps.feet(body(t), t)
+        return s, steps.path(t)
+    reach = steps.max_reach()
+    print("STEPS", name, "max planted-foot reach from its place (m):", {l: round(v, 3) for l, v in reach.items()})
+    clip(name, steps.T, fn, extras_more={"rootMotion": True, "contacts": steps.contacts()})
+    ROOT_CLIPS[name] = steps
+
+
+# --- walk.start: from idle into the walk at its speed, ending at walk phase 0
+def make_walk_start():
+    Tw, v = WALK["T"], 1.1
+    T = 2 * Tw
+    ramp = T - 0.85
+    vf = lambda t: v * smooth(t / ramp)
+    d = integrate(vf, T)
+    path = lambda t: (0.0, -d(t), 0.0)
+    u_of_t = lambda t: (t - T) / Tw
+    swings = walk_swings(u_of_t, T, drop_open_start=True, t_from=0.12)
+    end = walk_feet_local(0.0)
+    st = Steps(T, path, swings, WALK_BASE, {l: REST_FOOT[l].copy() for l in LEGS}, end)
+
+    def body(t):
+        w = vf(t) / v
+        g = walk_local(t - T)
+        return body_mix(idle(t) if t < 0.01 else REST, g, smooth(w * 1.15))
+    return T, st, body
+
+
+# --- walk.stop: from walk phase 0 to idle, slowing over a few steps
+def make_walk_stop():
+    Tw, v = WALK["T"], 1.1
+    T = 2.2
+    vf = lambda t: v * (1 - smooth((t - 0.2) / 1.25))
+    d = integrate(vf, T)
+    path = lambda t: (0.0, -d(t), 0.0)
+    u_of_t = lambda t: t / Tw
+    swings = walk_swings(u_of_t, T, t_to=1.55)
+    start = walk_feet_local(0.0)
+    st = Steps(T, path, swings, WALK_BASE, start, {l: REST_FOOT[l].copy() for l in LEGS}, from_rest=False)
+
+    def body(t):
+        w = vf(t) / v
+        g = walk_local(t)
+        b = body_mix(REST, g, smooth(w * 1.1 + 0.05 * (t < 0.6)))
+        return mix(b, IDLE0, smooth((t - (T - 0.4)) / 0.4))     # settle into idle's first frame
+    return T, st, body
+
+
+# --- walk.L / walk.R: one walk cycle that curves 30 degrees
+def make_walk_curve(sign):
+    Tw, v = WALK["T"], 1.1
+    T = Tw
+    th = math.radians(30) * sign
+
+    def path(t):
+        a = th * t / T
+        if abs(th) < 1e-9:
+            return (0.0, -v * t, 0.0)
+        R = v * T / abs(th)                      # turning radius
+        # heading starts along -y; turning left (+) curves toward +x
+        x = sign * R * (1 - math.cos(a))
+        y = -R * math.sin(abs(a))
+        return (x, y, a)
+    u_of_t = lambda t: t / Tw
+    swings = walk_swings(u_of_t, T)
+    st = Steps(T, path, swings, WALK_BASE, walk_feet_local(0.0), walk_feet_local(0.0), from_rest=False)
+
+    def body(t):
+        g = walk_local(t)
+        bend = math.sin(math.pi * t / T)           # 0 at both ends: it joins the straight walk
+        g.s1[1] += sign * 4 * bend
+        g.s2[1] += sign * 5 * bend
+        g.neck[1] += sign * 8 * bend
+        g.head[1] += sign * 5 * bend
+        for i in range(6):
+            g.tside[i] -= sign * 4 * bend
+        return g
+    return T, st, body
+
+
+# --- turn on the spot: the body yaws about a point a little behind the middle; each foot steps n times
+def make_turn(sign, deg, n, T, order, pivot=-0.10, roll=20.0):
+    th = math.radians(deg) * sign
+    piv = V(0, pivot, 0)   # in front of the middle: the fore feet, which reach least sideways, travel least
+    ang = lambda t: th * ease(t / T)
+
+    def path(t):
+        a = ang(t)
+        c, sn = math.cos(a), math.sin(a)
+        p = V(-piv.x, -piv.y, 0)
+        return (piv.x + c * p.x - sn * p.y, piv.y + sn * p.x + c * p.y, a)
+    sw = 0.36
+    N = n * 4
+    c0, c1 = 0.12 + sw / 2, T - 0.12 - sw / 2
+    swings = {l: [] for l in LEGS}
+    for i in range(N):
+        tc = c0 + (c1 - c0) * i / (N - 1)
+        swings[order[i % 4]].append((tc - sw / 2, tc + sw / 2))
+    rest = {l: REST_FOOT[l].copy() for l in LEGS}
+    st = Steps(T, path, swings, rest, rest, rest, lift=(0.09, 0.08), roll=roll)
+
+    def body(t):
+        k = t / T
+        bend = math.sin(math.pi * k) ** 0.8          # the body curves into the turn, the head leads
+        lead = math.sin(math.pi * min(1.0, k * 1.25)) ** 0.8
+        s = breathe(REST.copy(), t, 0.5)
+        s.hy = sign * 5 * bend
+        s.s1[1] = sign * 8 * bend
+        s.s2[1] = sign * 10 * bend
+        s.neck[1] = sign * 16 * lead
+        s.head[1] = sign * 12 * lead
+        s.hr = -sign * 2.5 * bend
+        s.hip = V(0, 0, -0.01 * bend)
+        s = tail_hang(s, t, sway=3)
+        for i in range(6):
+            s.tside[i] -= sign * 10 * bend
+        return mix(s, IDLE0, smooth((t - (T - 0.4)) / 0.4))     # settle into idle's first frame
+    return T, st, body
+
+
+for name, maker in (("walk.start", make_walk_start), ("walk.stop", make_walk_stop),
+                    ("walk.L", lambda: make_walk_curve(1)), ("walk.R", lambda: make_walk_curve(-1)),
+                    ("turn.L90", lambda: make_turn(1, 90, 2, 2.4, ("FL", "BR", "FR", "BL"))),
+                    ("turn.R90", lambda: make_turn(-1, 90, 2, 2.4, ("FR", "BL", "FL", "BR"))),
+                    ("turn.L180", lambda: make_turn(1, 180, 4, 4.2, ("FL", "BR", "FR", "BL"), -0.12, 28.0)),
+                    ("turn.R180", lambda: make_turn(-1, 180, 4, 4.2, ("FR", "BL", "FL", "BR"), -0.12, 28.0))):
+    T, st, body = maker()
+    root_clip(name, st, body)
 
 # every action on its own NLA track so the exporter writes each one as an animation
 rig.animation_data_create()
