@@ -88,6 +88,8 @@ final class ImportedTiger: ModelCreature {
 
     private var k: Float { modelScale }
 
+    /// the tightest curve it walks round, in metres at its own size
+    static let turnRadius: Float = 1.1
     /// the pupil: near black, a touch warm
     static let pupil = rgb(14, 9, 6)
     /// the eye round the pupil: a warm white, so at this coarse grid the eye reads by black-on-white contrast
@@ -449,6 +451,8 @@ final class ImportedTiger: ModelCreature {
         let room = world.room
         var want: Float = 0
         var wantYaw = yaw
+        // the goal lies inside the curve it can walk: it would circle it for ever, so it turns on the spot instead
+        var goalInsideCurve = false
         let f = V3(sin(yaw), 0, cos(yaw))
         if leg == .walk && alarmLeft <= 0 {
             let to = goal - pos
@@ -470,8 +474,16 @@ final class ImportedTiger: ModelCreature {
                 wantYaw = atan2(dir.x, dir.z)
             }
             let turn = abs(wrapAngle(wantYaw - yaw))
+            // the centre of the curve it would walk toward the goal's side, and whether the goal lies within it
+            let side: Float = wrapAngle(wantYaw - yaw) > 0 ? 1 : -1
+            let rr = ImportedTiger.turnRadius * k
+            let centre = pos + V3(f.z, 0, -f.x) * (side * rr)
+            let toC = V3(goal.x - centre.x, 0, goal.z - centre.z)
+            goalInsideCurve = turn > 0.3 && simd_length(toC) < rr * 0.98
             want = pace * smooth(0, 0.8 * k, d) * (1 - 0.7 * min(turn / 1.6, 1))
-            want = max(want, turn > 0.3 ? 0.15 * pace : 0)
+            // a tiger turns by walking round a curve, not by spinning on its feet: keep it walking through a turn,
+            // unless the goal is inside that curve; then it slows and turns where it stands
+            want = goalInsideCurve ? min(want, 0.15 * pace) : max(want, turn > 0.3 ? 0.35 * pace : 0)
         }
         // up close it settles three-quarter on to the eye; in the pool it turns before it lies down
         var settleTo: Float? = nil
@@ -487,8 +499,11 @@ final class ImportedTiger: ModelCreature {
             }
         }
         let dyaw = wrapAngle(wantYaw - yaw)
-        let most: Float = 0.8
         let turning = (leg == .walk && alarmLeft <= 0) || settleTo != nil
+        // walking, it turns no tighter than a curve of radius `turnRadius` at the speed it goes, so the planted paws
+        // are not swept round under it; settling on the spot keeps the old rate until turn clips with root motion exist
+        let walkingTurn = leg == .walk && settleTo == nil && !goalInsideCurve
+        let most: Float = walkingTurn ? clampf(speed / (ImportedTiger.turnRadius * k), 0.12, 0.8) : 0.8
         let wantRate = turning ? clampf(dyaw * 1.8, -most, most) : 0
         yawRate += (wantRate - yawRate) * min(1, dt * 3)
         yaw = wrapAngle(yaw + yawRate * dt)
@@ -515,7 +530,9 @@ final class ImportedTiger: ModelCreature {
             let w = walkSpeed
             // turning on the spot it steps round as fast as its shoulders swing
             let going = max(speed, abs(yawRate) * 0.55 * k)
-            return w > 1e-4 ? clampf(going / w, 0.08, 2.0) : 1
+            // slowing to a stop, the stride slows with the body down to a near standstill, so the paws do not keep
+            // stepping while the body has stopped
+            return w > 1e-4 ? clampf(going / w, 0.02, 2.0) : 1
         }
         return super.clipRate(name)
     }
