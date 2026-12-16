@@ -1201,12 +1201,13 @@ func runModelChecks() {
             && simd_distance(tiger.look.palette?.stripe ?? .zero, tigerStripe) < 1e-6
         let stripeShare = stats.total > 0 ? Float(stats.stripeCells) / Float(stats.total) : 0
         let flankShare = stats.bodyCells > 0 ? Float(stats.bodyStripes) / Float(stats.bodyCells) : 0
-        let stripesOK = flankShare >= 0.25 - 0.01 && flankShare <= 0.35 + 0.01
+        // the Blender mask (c7042cf, owner-approved) has 10 irregular flank stripes, about 20% of the flank
+        let stripesOK = flankShare >= 0.18 && flankShare <= 0.35 + 0.01
         let outlineShare = stats.total > 0 ? Float(stats.rimCells) / Float(stats.total) : 0
         let beforeOutline = before.total > 0 ? Float(before.rimCells) / Float(before.total) : 0
         let outlineOK = outlineShare < beforeOutline * 0.75 && outlineShare < 0.25
         expect(paletteOK && stripesOK && outlineOK && scaleOK && dotsOK, "imported tiger look",
-               "tiger (imported) side-on on the stage, 160x50 (scale \(String(format: "%.3f", scale)) = size/Species.size): \(stats.total) cells = \(stats.fillCells) orange fill, \(stats.paleCells) pale, \(stats.stripeCells) stripe marks (\(String(format: "%.1f", stripeShare * 100))% of visible cells; \(stats.bodyStripes)/\(stats.bodyCells) = \(String(format: "%.1f", flankShare * 100))% of flank cells, tiger v2 is 25-35%), \(stats.rimCells) outline (\(String(format: "%.1f", outlineShare * 100))% vs \(String(format: "%.1f", beforeOutline * 100))% with the old seam rule), \(stats.dotCells) dots drawn of \(eyes) eyes/\(noses) nose/\(mouths) mouth features; stripe colour wrong \(stats.stripeBad), cells darker than fill*0.25 (except stripes and rims) \(stats.darkBad), darkest fill/pale cell \(String(format: "%.2f", minRatio)) x fill luma; orange fill G/R \(String(format: "%.2f", stats.fillHueG)) B/R \(String(format: "%.2f", stats.fillHueB)); mean lum on the visible cells \(String(format: "%.3f", stats.meanLum)) (before, Shade.lum 0.3/0.5/0.3: \(String(format: "%.3f", beforeLum)))")
+               "tiger (imported) side-on on the stage, 160x50 (scale \(String(format: "%.3f", scale)) = size/Species.size): \(stats.total) cells = \(stats.fillCells) orange fill, \(stats.paleCells) pale, \(stats.stripeCells) stripe marks (\(String(format: "%.1f", stripeShare * 100))% of visible cells; \(stats.bodyStripes)/\(stats.bodyCells) = \(String(format: "%.1f", flankShare * 100))% of flank cells, want 18-35%), \(stats.rimCells) outline (\(String(format: "%.1f", outlineShare * 100))% vs \(String(format: "%.1f", beforeOutline * 100))% with the old seam rule), \(stats.dotCells) dots drawn of \(eyes) eyes/\(noses) nose/\(mouths) mouth features; stripe colour wrong \(stats.stripeBad), cells darker than fill*0.25 (except stripes and rims) \(stats.darkBad), darkest fill/pale cell \(String(format: "%.2f", minRatio)) x fill luma; orange fill G/R \(String(format: "%.2f", stats.fillHueG)) B/R \(String(format: "%.2f", stats.fillHueB)); mean lum on the visible cells \(String(format: "%.3f", stats.meanLum)) (before, Shade.lum 0.3/0.5/0.3: \(String(format: "%.3f", beforeLum)))")
 
         // stripe runs: how wide a stripe comes out across the body rows
         let runs = stats.stripeRowRuns
@@ -2162,9 +2163,14 @@ private func tigerLookStats(_ a: ModelCreature, scene: WildScene, grid: Grid) ->
                 out.stripeCells += 1
                 stripeGrid[i] = true
                 if onFlank { out.bodyStripes += 1 }
-                let exp = V3(clamp01(pal.stripe.x * (0.7 + 0.6 * l)), clamp01(pal.stripe.y * (0.7 + 0.6 * l)),
-                             clamp01(pal.stripe.z * (0.7 + 0.6 * l)))
-                if simd_distance(col, exp) > 1e-4 || !rimGlyphs.union([ch("|")]).contains(g) { out.stripeBad += 1 }
+                // a filled mark is darker (stripeFillGain) and drawn in a fill glyph; a stroke mark in a line glyph
+                let gain: Float = look.stripeAsFill ? look.stripeFillGain : 1
+                let k = gain * (0.7 + 0.6 * l)
+                let exp = V3(clamp01(pal.stripe.x * k), clamp01(pal.stripe.y * k), clamp01(pal.stripe.z * k))
+                let glyphOK = look.stripeAsFill
+                    ? Set((0...100).map { look.fill.glyph(Float($0) / 100) }).contains(g)
+                    : rimGlyphs.union([ch("|")]).contains(g)
+                if simd_distance(col, exp) > 1e-4 || !glyphOK { out.stripeBad += 1 }
                 continue
             }
             if isDot {

@@ -106,6 +106,8 @@ final class ImportedTiger: ModelCreature {
         striped.lumSun = 0.45
         striped.lumFacing = 0.4
         striped.partGap = 0.04
+        // broad stripes read as painted bands, not as cracks of thin strokes
+        striped.stripeAsFill = true
         look = striped
         aimLimit = 0.95
 

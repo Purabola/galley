@@ -62,6 +62,15 @@ public struct ModelLook {
     public var stripeGain: Float = 0.28
     /// the glyph of a mark when the caller has no direction for it
     public var stripeFallback: UInt8 = ch("|")
+    /// Draw a mark as solid fill, not as a stroke. A stroke (`|`, `/`, `-`) is one thin line in its cell, so a band
+    /// of strokes reads as a crack in the coat; a fill glyph from the heavy end of `fill` reads as a painted band.
+    /// Off by default (strokes), on for coats with broad marks such as the tiger's stripes.
+    public var stripeAsFill: Bool = false
+    /// with `stripeAsFill`, the mark's glyph is `fill.glyph(stripeFillFloor + (1 - stripeFillFloor) * lum)`
+    public var stripeFillFloor: Float = 0.6
+    /// with `stripeAsFill`, the palette's stripe colour is multiplied by this: a filled band needs a darker colour
+    /// than a thin stroke to stand apart from the fill, since both are dense glyphs
+    public var stripeFillGain: Float = 0.55
 
     /// pale areas keep more of their light, as white fur does: `Shade.color(base, lum, floor: paleFloor, k: paleK)`
     /// (texture-driven look only)
@@ -121,10 +130,17 @@ public struct ModelLook {
 
         // 2. markings: stripes, dark with hard contrast
         if m.x > stripeThreshold {
-            let g = stroke != 0 ? stroke : stripeFallback
+            let g: UInt8
+            if stripeAsFill {
+                let f = stripeFillFloor.isFinite ? clamp01(stripeFillFloor) : 0.6
+                g = fill.glyph(f + (1 - f) * l)
+            } else {
+                g = stroke != 0 ? stroke : stripeFallback
+            }
             if let p = palette {
                 // the hand-coded tiger's stripe recipe: the stripe colour, darker in the shade, never flat black
-                return (g, clamped(p.stripe * (0.7 + 0.6 * l)))
+                let gain: Float = stripeAsFill ? (stripeFillGain.isFinite ? max(0, stripeFillGain) : 1) : 1
+                return (g, clamped(p.stripe * (gain * (0.7 + 0.6 * l))))
             }
             let c = clamped(b * stripeGain)
             let cap = stripeCap
