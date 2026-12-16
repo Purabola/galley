@@ -103,9 +103,10 @@ final class ImportedTiger: ModelCreature {
     static let spotTurnFrom: Float = 0.8
     /// the change of heading, in radians, past which a walking stride curves with `walk.L` / `walk.R` (30° each)
     static let curveFrom: Float = 0.3
-    /// Off for now: measured in the engine, `walk.L` / `walk.R` slide their planted paws 0.2-0.4 m/s (0.4-0.9 at full
-    /// rate), while the turns and the start and stop clips are under 0.03 m/s; walking turns keep the curve rule.
-    static let curveStrides = false
+    /// On: a walking tiger turns with `walk.L` / `walk.R` strides, but only when the stride's whole arc fits
+    /// inside the room (`curveArcFitsRoom`); an arc the room would clamp mid-stride slides its planted paws,
+    /// so those strides are walked the ordinary way instead.
+    static let curveStrides = true
     /// the cross-fade into a turn on the spot
     static let turnFade: Float = 0
     /// the tightest curve it walks round, in metres at its own size
@@ -545,7 +546,7 @@ final class ImportedTiger: ModelCreature {
             }
         }
         let dyaw = wrapAngle(wantYaw - yaw)
-        if startGait(dyaw: dyaw, want: &want, settling: settleTo != nil, dt: dt) { return }
+        if startGait(dyaw: dyaw, want: &want, settling: settleTo != nil, room: room, dt: dt) { return }
         let turning = (leg == .walk && alarmLeft <= 0) || settleTo != nil
         // walking, it turns no tighter than a curve of radius `turnRadius` at the speed it goes, so the planted paws
         // are not swept round under it; settling on the spot keeps the old rate until turn clips with root motion exist
@@ -576,7 +577,7 @@ final class ImportedTiger: ModelCreature {
     /// a turn on the spot (`turn.L90` ... `turn.R180`) when it stands and must face well away; `walk.start` when it
     /// stands and means to walk ahead; `walk.stop` at the start of a stride when it means to stop, timed so that it
     /// comes to rest at its goal. Without those clips in the asset it does nothing and the old steering goes on.
-    private func startGait(dyaw: Float, want: inout Float, settling: Bool, dt: Float) -> Bool {
+    private func startGait(dyaw: Float, want: inout Float, settling: Bool, room: Room, dt: Float) -> Bool {
         let still = speed < 0.12 * pace
         let free = alarmLeft <= 0
         // the stride: where the walk is in its cycle, and whether it has just begun a new one
@@ -619,7 +620,12 @@ final class ImportedTiger: ModelCreature {
             // walking on: a bigger change of heading is one stride of a curving walk, at the start of a stride
             if ImportedTiger.curveStrides && strideStart && leg == .walk && free && abs(dyaw) > ImportedTiger.curveFrom {
                 let name = dyaw > 0 ? "walk.L" : "walk.R"
-                if rootMotionClip(name) != nil {
+                // a curving stride is an arc it cannot steer out of: only begin it when the whole arc stays
+                // inside the room. `applyRootMotion` (and the scene's keeping-apart) fits the body to the room
+                // every step, so an arc that leaves it is clamped against the wall mid-stride while the pose
+                // keeps walking its curve — the planted paws then slide at the clamped-away speed. When the
+                // arc does not fit, the stride is walked the ordinary way (the curve rule in `move`) instead.
+                if let totals = rootMotionClip(name), curveArcFitsRoom(totals, room: room) {
                     beginGait(name, rate: w > 1e-4 ? clampf(speed / w, 0.3, 2) : 1, fade: 0)
                     return true
                 }
@@ -634,6 +640,33 @@ final class ImportedTiger: ModelCreature {
         // until the stride begins, it keeps its pace, so the stop starts at the speed the walk is going
         want = speed
         return false
+    }
+
+    /// Whether the circular arc of a root-motion clip (its total travel and yaw, from here at the heading it
+    /// has now) stays where `room.fit` leaves it at every point along the way: the fitted point is the point
+    /// itself (in X/Z) at the start, along the arc and at the end.
+    private func curveArcFitsRoom(_ totals: (yaw: Float, travel: V3, duration: Float), room: Room) -> Bool {
+        let totalYaw = totals.yaw
+        let chord = simd_length(V3(totals.travel.x, 0, totals.travel.z))
+        let cy = cos(yaw), sy = sin(yaw)
+        for i in 0...8 {
+            let s = Float(i) / 8
+            let local: V3
+            if abs(totalYaw) > 1e-4, chord > 1e-6 {
+                // signed radius of the arc that starts heading +Z at the origin and ends at the clip's travel
+                let r = chord / (2 * sin(totalYaw / 2))
+                let phi = totalYaw * s
+                local = V3(r * (1 - cos(phi)), 0, r * sin(phi))
+            } else {
+                local = V3(totals.travel.x * s, 0, totals.travel.z * s)
+            }
+            // the body's yaw rotation, as `applyRootMotion` applies it: x' = x cos + z sin, z' = -x sin + z cos
+            let p = V3(pos.x + local.x * cy + local.z * sy, pos.y,
+                       pos.z - local.x * sy + local.z * cy)
+            let fitted = room.fit(p, radius: radius, sink: sink)
+            if abs(fitted.x - p.x) > 0.0005 || abs(fitted.z - p.z) > 0.0005 { return false }
+        }
+        return true
     }
 
     private func beginGait(_ name: String, rate: Float, fade f: Float) {
