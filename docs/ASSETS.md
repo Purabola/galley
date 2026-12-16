@@ -63,6 +63,34 @@ that order, and part numbers are what give a leg in front of the body its own ou
 A one-shot clip may carry `{"galley": {"loop": false, "fadeIn": 0.2, "fadeOut": 0.3}}` (seconds of cross-fade;
 defaults 0.25 each). Missing clips are allowed while the asset is in progress. The engine falls back to `idle`.
 
+#### Clips that move the body (root motion)
+
+Added 2026-12-15, because a body that the engine turns or stops under an in-place clip slides its feet ("ice
+rink"). A clip may instead carry the body's own movement. The engine then moves and turns the body by exactly what
+the clip's root does, so the planted feet stay put on the ground.
+
+- Mark the clip `{"galley": {"loop": false, "rootMotion": true}}`.
+- Animate the bone named `root`: its translation in X/Z (metres, file scale) and its rotation about the up axis
+  (yaw). The engine takes the change of root X/Z and yaw from one step to the next, applies it to the body, and
+  draws the pose with the root held at the origin. Root height (Y), pitch and roll stay in the pose as they are.
+- The clip starts and ends with the root at the origin's height and with all four feet planted, so it joins `idle`
+  (at the start or the end) and `walk` cleanly.
+- A planted foot does not move in world space: in the clip's own space it moves exactly opposite to the root's
+  change. Check this before export: the world speed of every planted foot is under 2 cm/s.
+- Optional: mark the foot contacts in the extras, per foot, as frame ranges in seconds:
+  `"contacts": {"leg.FL": [[0.0, 0.35], [0.7, 1.2]], ...}`. The engine may use them to lock feet.
+- Clips with root motion for walkers:
+
+| Clip | What it does |
+| --- | --- |
+| `turn.L90`, `turn.R90` | Turn on the spot by 90° to the left or right, from `idle` to `idle`, in 4 steps. |
+| `turn.L180` | Turn round by 180° to the left (the engine mirrors nothing; add `turn.R180` if the right side differs). |
+| `walk.start` | From `idle` into `walk` at the walk's speed, ending at the phase where `walk` starts. |
+| `walk.stop` | From `walk` (at the phase where `walk` starts) to `idle`, slowing to a stop over 2 to 4 steps. |
+| `walk.L`, `walk.R` (optional) | One walk cycle that curves 30° to the left or right, at the walk's speed. |
+
+  The old in-place `turn.L` and `turn.R` stay valid but the tiger will stop using them once these exist.
+
 ### Textures
 
 - `baseColor`: the animal's real colours, sRGB, 1024 or 2048 pixels.
