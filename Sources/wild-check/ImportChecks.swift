@@ -142,7 +142,7 @@ func runImportChecks() {
     // MARK: testdog clips
 
     do {
-        let namesOK = asset.clips.keys.sorted() == ["idle", "sit", "walk"]
+        let namesOK = asset.clips.keys.sorted() == ["idle", "sit", "turn.L90", "walk", "walk.stop"]
         let idle = asset.clips["idle"], walk = asset.clips["walk"], sit = asset.clips["sit"]
         let loopOK = idle?.loop == true && idle?.speed == 0 && walk?.loop == true
             && abs((walk?.speed ?? 0) - 0.8) < 1e-6 && sit?.loop == false && sit?.speed == 0
@@ -153,19 +153,22 @@ func runImportChecks() {
         var timesOK = true
         let rootJoint = asset.skeleton?.index(of: "root") ?? 0
         for clip in asset.clips.values {
-            if clip.channels.count != 45 { channelsOK = false }
+            // the Blender clips carry every joint (45 channels, first key at 1/24 s); the two root-motion
+            // clips carry the root and the legs only (10 channels, first key at 0)
+            if clip.channels.count != (clip.rootMotion ? 10 : 45) { channelsOK = false }
             for ch in clip.channels {
                 if ch.joint < 0 || ch.joint >= 15 { channelsOK = false }
                 if ch.times.isEmpty || ch.times.count != ch.values.count { timesOK = false }
                 for k in 1..<max(ch.times.count, 1) where ch.times[k] < ch.times[k - 1] { timesOK = false }
-                if let first = ch.times.first, abs(first - 1.0 / 24.0) > 1e-4 { timesOK = false }
+                if let first = ch.times.first, abs(first - (clip.rootMotion ? 0 : 1.0 / 24.0)) > 1e-4 { timesOK = false }
                 for v in ch.values where !(v.x.isFinite && v.y.isFinite && v.z.isFinite && v.w.isFinite) { channelsOK = false }
-                if ch.joint == rootJoint, let first = ch.values.first {
+                if !clip.rootMotion, ch.joint == rootJoint, let first = ch.values.first {
                     for v in ch.values where simd_distance(v, first) > 1e-5 { rootStill = false }
                 }
             }
         }
-        // The root is animated with constant keys in every clip.
+        // The root is animated in every clip: with constant keys in the in-place clips, moving in the
+        // root-motion clips.
         let rootAnimated = asset.clips.values.allSatisfy { clip in
             clip.channels.contains { $0.joint == rootJoint }
         }
@@ -185,7 +188,7 @@ func runImportChecks() {
             && range(sit, "spine.1", .rotation) > 0.1
         expect(namesOK && loopOK && durationOK && channelsOK && rootStill && rootAnimated && timesOK && motionOK,
                "glTF testdog clips",
-               "clips \(asset.clips.keys.sorted()), idle loop \(String(describing: idle?.loop)) speed \(String(describing: idle?.speed)) \(String(format: "%.2f", idle?.duration ?? 0)) s, walk loop \(String(describing: walk?.loop)) speed \(String(describing: walk?.speed)) \(String(format: "%.2f", walk?.duration ?? 0)) s, sit loop \(String(describing: sit?.loop)) \(String(format: "%.2f", sit?.duration ?? 0)) s; 45 channels each \(channelsOK), key times from 1/24 s \(timesOK), root still \(rootStill) and animated \(rootAnimated), breathing/leg swing/sit motion \(motionOK)")
+               "clips \(asset.clips.keys.sorted()), idle loop \(String(describing: idle?.loop)) speed \(String(describing: idle?.speed)) \(String(format: "%.2f", idle?.duration ?? 0)) s, walk loop \(String(describing: walk?.loop)) speed \(String(describing: walk?.speed)) \(String(format: "%.2f", walk?.duration ?? 0)) s, sit loop \(String(describing: sit?.loop)) \(String(format: "%.2f", sit?.duration ?? 0)) s, root-motion clips turn.L90/walk.stop \(String(format: "%.2f", asset.clips["turn.L90"]?.duration ?? 0))/\(String(format: "%.2f", asset.clips["walk.stop"]?.duration ?? 0)) s; channels 45 in-place / 10 root-motion \(channelsOK), key times from 1/24 s in-place, 0 root-motion \(timesOK), root still in in-place clips \(rootStill) and animated in every clip \(rootAnimated), breathing/leg swing/sit motion \(motionOK)")
     }
 
     // MARK: testdog textures

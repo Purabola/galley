@@ -1295,6 +1295,10 @@ runPlaceChecks()
 
 runFootChecks()
 
+// MARK: (t) root-motion clips
+
+runRootMotionChecks()
+
 if failures > 0 {
     print("\(failures) check(s) failed")
     exit(1)

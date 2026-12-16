@@ -131,6 +131,44 @@ public struct Pose {
         return out
     }
 
+    // MARK: root motion
+
+    /// The yaw about the up axis (+Y) of `q` measured against the start rotation `start`: the rotation is
+    /// decomposed as yaw about +Y times the remainder (the start orientation and any pitch or roll the clip
+    /// carries), so this is the yaw of `q * start⁻¹`, read off where it carries the model's forward (+Z) in the
+    /// X/Z plane. Positive is a left turn (counter-clockwise seen from above, towards +X when facing +Z), the
+    /// same sign as the body's yaw in `ModelCreature.facing`. A rotation that carries +Z straight up or down,
+    /// or any non-finite input, gives 0.
+    public static func yaw(aboutUpOf q: simd_quatf, relativeTo start: simd_quatf) -> Float {
+        let d = sanitized(q * simd_conjugate(sanitized(start)))
+        let f = d.act(V3(0, 0, 1))
+        guard f.x.isFinite, f.y.isFinite, f.z.isFinite else { return 0 }
+        let h2 = f.x * f.x + f.z * f.z
+        guard h2.isFinite, h2 > 1e-12 else { return 0 }
+        let y = atan2(f.x, f.z)
+        return y.isFinite ? y : 0
+    }
+
+    /// Holds the `root` joint of a root-motion pose at its start values: the joint's X/Z translation goes back to
+    /// `startTranslation`'s X/Z (its Y is kept, so a crouch or rise in the clip still draws) and its rotation has
+    /// the yaw measured against `startRotation` removed (pitch and roll stay). The engine applies that removed
+    /// yaw and X/Z travel to the body instead, so a planted foot stays on the ground. A joint index out of
+    /// range leaves the pose unchanged.
+    public mutating func stripRootMotion(joint: Int, startTranslation: V3, startRotation: simd_quatf) {
+        guard joint >= 0, joint < joints.count else { return }
+        let cur = joints[joint]
+        let st = Pose.finite(startTranslation, cur.translation)
+        let sy = st.x.isFinite && st.z.isFinite ? st : cur.translation
+        let yaw = Pose.yaw(aboutUpOf: cur.rotation, relativeTo: startRotation)
+        var t = cur.translation
+        t.x = sy.x.isFinite ? sy.x : t.x
+        t.z = sy.z.isFinite ? sy.z : t.z
+        if !(t.x.isFinite && t.y.isFinite && t.z.isFinite) { t = cur.translation }
+        joints[joint] = Joint(translation: t,
+                              rotation: Pose.sanitized(simd_quatf(angle: -yaw, axis: V3(0, 1, 0)) * cur.rotation),
+                              scale: cur.scale)
+    }
+
     // MARK: matrices
 
     /// The local matrix of joint `j`: translation times rotation times scale. A joint out of range is the identity.

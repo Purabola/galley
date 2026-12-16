@@ -458,7 +458,88 @@ open class ModelCreature: Creature {
         return v.isFinite && v > 0 ? v : 0
     }
 
-    /// the base-colour texture of the current colour variant (nil when the asset has none)
+    /// Whether a root-motion clip is carrying the body now: the current clip is a root-motion clip with blend
+    /// weight above 0, or the clip fading out is one with weight above 0. While this is true the base movement
+    /// (`moveToward`, `turnToward` and the base step's own walking) does not also move or turn the body: the
+    /// root-motion clip does that itself, each fixed step, by exactly what its `root` joint does (see
+    /// `docs/ASSETS.md`). A subclass that drives its own locomotion in an overridden `step` must likewise skip
+    /// its own movement while this is true, and call `advanceClips` as usual so the clip's movement is applied.
+    public var rootMotionActive: Bool {
+        let clips = compiled.asset.clips
+        let w = fade.isFinite ? clamp01(fade) : 1
+        if w > 0, clips[currentClip]?.rootMotion == true { return true }
+        if w < 1, !previousClip.isEmpty, clips[previousClip]?.rootMotion == true { return true }
+        return false
+    }
+
+    /// The total movement a root-motion clip makes over its whole length: its `root` joint's total yaw and its
+    /// total X/Z travel, so species code can pick a clip for the turn it needs (`turn.L90` for a quarter turn)
+    /// and know how far it will go. `yaw` is in radians, positive for a left (counter-clockwise seen from
+    /// above) turn, the same sign convention as `facing`'s yaw: a clip that turns the animal +90° to its left
+    /// reports `+π/2`. A turn past 180° is unwrapped by sampling the clip, so a full spin reports ±2π rather
+    /// than 0 (exactly ±π itself keeps the sign the sampling gives it). `travel` is the displacement in world
+    /// metres at the current `modelScale`, as a level vector in the model's own axes (+Z is the model's
+    /// forward, +X its left): rotate it by the body's yaw for a world-space displacement. `duration` is the
+    /// clip's length in seconds. Nil when the asset has no clip of that name, the clip is not a root-motion
+    /// clip, or the skeleton has no `root` joint.
+    public func rootMotionClip(_ name: String) -> (yaw: Float, travel: V3, duration: Float)? {
+        guard let clip = compiled.asset.clips[name], clip.rootMotion,
+              let skel = compiled.asset.skeleton, let rootJoint = skel.index(of: "root") else { return nil }
+        let duration = clip.duration.isFinite && clip.duration > 0 ? clip.duration : 0
+        guard let start = rootTransform(of: clip, at: 0, skeleton: skel, joint: rootJoint) else { return nil }
+        // the end of one pass through the clip (a looping clip's duration samples back at its start)
+        let endT = clip.loop && duration > 0 ? max(duration - 1e-4, 0) : duration
+        guard let end = rootTransform(of: clip, at: endT, skeleton: skel, joint: rootJoint) else { return nil }
+        var totalYaw: Float = 0
+        if duration > 0 {
+            let steps = max(1, min(Int((duration * 30).rounded(.up)), 600))
+            var prevRel = Pose.yaw(aboutUpOf: start.rotation, relativeTo: start.rotation)
+            for i in 1...steps {
+                let t = endT * Float(i) / Float(steps)
+                guard let now = rootTransform(of: clip, at: t, skeleton: skel, joint: rootJoint) else { break }
+                let rel = Pose.yaw(aboutUpOf: now.rotation, relativeTo: start.rotation)
+                let d = wrapAngle(rel - prevRel)
+                if d.isFinite { totalYaw += d }
+                prevRel = rel
+            }
+        }
+        let dx = end.translation.x - start.translation.x
+        let dz = end.translation.z - start.translation.z
+        let sc = modelScale.isFinite && modelScale > 0 ? modelScale : 1
+        let travel = V3(dx.isFinite ? dx * sc : 0, 0, dz.isFinite ? dz * sc : 0)
+        guard totalYaw.isFinite, travel.x.isFinite, travel.z.isFinite else { return nil }
+        return (totalYaw, travel, duration)
+    }
+
+    /// The `root` joint's local transform of `clip` sampled at `time` (the sample honours the clip's looping or
+    /// clamping, and `time` is a clip clock, so playback rate is already in it), or nil when the skeleton has
+    /// no such joint.
+    private func rootTransform(of clip: ModelClip, at time: Float, skeleton: ModelSkeleton,
+                               joint: Int) -> (translation: V3, rotation: simd_quatf)? {
+        guard joint >= 0, joint < skeleton.jointCount else { return nil }
+        let pose = Pose.sample(clip: clip, at: time, rest: skeleton)
+        guard joint < pose.joints.count else { return nil }
+        return (pose.joints[joint].translation, pose.joints[joint].rotation)
+    }
+
+    /// The change of one root-motion clip's `root` between two clip times: yaw about the up axis (measured
+    /// against the clip's start rotation, unwrapped between the two times) and translation in the model's X/Z.
+    /// Nil when the skeleton has no `root` joint.
+    private func rootDelta(of clip: ModelClip, from t0: Float, to t1: Float, skeleton: ModelSkeleton,
+                           joint: Int, start: (translation: V3, rotation: simd_quatf))
+        -> (dYaw: Float, dXZ: V3)? {
+        guard let a = rootTransform(of: clip, at: t0, skeleton: skeleton, joint: joint),
+              let b = rootTransform(of: clip, at: t1, skeleton: skeleton, joint: joint) else { return nil }
+        let yawA = Pose.yaw(aboutUpOf: a.rotation, relativeTo: start.rotation)
+        let yawB = Pose.yaw(aboutUpOf: b.rotation, relativeTo: start.rotation)
+        let dYaw = wrapAngle(yawB - yawA)
+        let dx = b.translation.x - a.translation.x
+        let dz = b.translation.z - a.translation.z
+        guard dYaw.isFinite, dx.isFinite, dz.isFinite else { return nil }
+        return (dYaw, V3(dx, 0, dz))
+    }
+
+    /// The base-colour texture of the current colour variant (nil when the asset has none)
     private var currentBase: ModelTexture? = nil
     /// its 32x32 low copy, the one a cell samples
     private var currentBaseLow: ModelTexture? = nil
@@ -706,10 +787,12 @@ open class ModelCreature: Creature {
     // MARK: movement for subclasses
 
     /// Turns the body towards `dir` at the usual turning pace (2.4 radians a second), keeping its heading level.
-    /// `dt` is the time step in seconds; a non-positive or non-number value does nothing.
+    /// `dt` is the time step in seconds; a non-positive or non-number value does nothing. While a root-motion
+    /// clip is carrying the body (`rootMotionActive`) this does nothing: the clip turns the body itself, and
+    /// turning here as well would slide its planted feet.
     open func turnToward(_ dir: V3, dt: Float) {
         let h = dt.isFinite && dt > 0 ? dt : 0
-        guard h > 0, dir.x.isFinite, dir.z.isFinite else { return }
+        guard h > 0, dir.x.isFinite, dir.z.isFinite, !rootMotionActive else { return }
         let flat = V3(dir.x, 0, dir.z)
         guard simd_length_squared(flat) > 1e-12 else { return }
         let want = norm(flat, facing)
@@ -719,9 +802,11 @@ open class ModelCreature: Creature {
     /// Walks towards `target` at `speed` world metres a second, turning towards it at up to `turnRate` radians a
     /// second, and eases to a stop as it arrives. The room keeps the body in view and on the ground (minus `sink`),
     /// and `clipRate` matches the walk clip's feet to the ground speed. `vel` and `facing` are updated. Bad numbers
-    /// stop it rather than crashing.
+    /// stop it rather than crashing. While a root-motion clip is carrying the body (`rootMotionActive`) this does
+    /// nothing: the clip moves the body itself, and moving here as well would slide its planted feet.
     open func moveToward(_ target: V3, speed: Float, dt: Float, turnRate: Float) {
         let h = dt.isFinite && dt > 0 ? dt : 0
+        guard !rootMotionActive else { return }
         guard h > 0, target.x.isFinite, target.y.isFinite, target.z.isFinite else {
             if !(target.x.isFinite && target.z.isFinite) { stopMoving() }
             return
@@ -858,10 +943,28 @@ open class ModelCreature: Creature {
         return r.isFinite && r > 0 ? r : 0
     }
 
-    /// Advances the current and previous clip clocks by `dt` seconds and the cross-fade weight.
+    /// Advances the current and previous clip clocks by `dt` seconds and the cross-fade weight. When a
+    /// root-motion clip is playing (or fading out), this also applies that clip's movement to the body over
+    /// the step: the change of its `root` joint's X/Z translation and yaw between the clip times before and
+    /// after the advance (each clip's own playback rate and looping or clamping honoured by sampling), weighted
+    /// by the clip's blend weight over the step, the translation rotated by the body's yaw before the step and
+    /// scaled by `modelScale`. The body is kept on the ground as `moveToward` keeps it (the room last seen,
+    /// `sink` honoured), and `vel`, `facing` and `groundSpeed` are set from what was applied. Two root-motion
+    /// clips cross-fading sum their weighted deltas. A clip without root motion changes nothing here, so the
+    /// clocks and the body behave exactly as before.
     public func advanceClips(_ dt: Float) {
         let h = dt.isFinite && dt > 0 ? dt : 0
-        if let clip = compiled.asset.clips[currentClip] {
+        let clips = compiled.asset.clips
+        let curName = currentClip
+        let prevName = previousClip
+        let curBefore = clipTime
+        let prevBefore = previousTime
+        let fadeBefore = fade.isFinite ? clamp01(fade) : 1
+        let curClip = clips[curName]
+        let prevClip = prevName.isEmpty ? nil : clips[prevName]
+        let rmCurrent = curClip?.rootMotion == true
+        let rmPrevious = prevClip?.rootMotion == true
+        if let clip = curClip {
             clipTime += h * clipRate(currentClip)
             if !clipTime.isFinite { clipTime = 0 }
             if clip.duration.isFinite && clip.duration > 0 {
@@ -891,20 +994,93 @@ open class ModelCreature: Creature {
                 previousClip = ""
             }
         }
+        guard h > 0, rmCurrent || rmPrevious, let skel = compiled.asset.skeleton,
+              let rootJoint = skel.index(of: "root") else { return }
+        // the blend weight over this step is the mean of its ends, so a clip fading in or out contributes the
+        // middle of its travel for the step rather than all or nothing
+        let fadeAfter = fade.isFinite ? clamp01(fade) : 1
+        let wMid = (fadeBefore + fadeAfter) * 0.5
+        var dYaw: Float = 0
+        var dModel = V3.zero
+        var anyWeight = false
+        if rmCurrent, let clip = curClip, wMid > 0,
+           let start = rootTransform(of: clip, at: 0, skeleton: skel, joint: rootJoint),
+           let d = rootDelta(of: clip, from: curBefore, to: clipTime, skeleton: skel, joint: rootJoint, start: start) {
+            dYaw += d.dYaw * wMid
+            dModel += d.dXZ * wMid
+            anyWeight = true
+        }
+        if rmPrevious, let clip = prevClip, wMid < 1,
+           let start = rootTransform(of: clip, at: 0, skeleton: skel, joint: rootJoint),
+           let d = rootDelta(of: clip, from: prevBefore, to: previousTime,
+                             skeleton: skel, joint: rootJoint, start: start) {
+            dYaw += d.dYaw * (1 - wMid)
+            dModel += d.dXZ * (1 - wMid)
+            anyWeight = true
+        }
+        guard anyWeight, dYaw.isFinite, dModel.x.isFinite, dModel.z.isFinite else { return }
+        applyRootMotion(dYaw: dYaw, dModel: dModel, h: h)
+    }
+
+    /// Applies one step's weighted root-motion delta to the body: the model's X/Z travel rotated by the body's
+    /// yaw before this step, times `modelScale`; the yaw added to the body's heading. `vel` and `groundSpeed`
+    /// report the travel over `h` seconds. With no room seen yet the height is left as it is.
+    private func applyRootMotion(dYaw: Float, dModel: V3, h: Float) {
+        let f0 = norm(V3(faceDir.x.isFinite ? faceDir.x : 0, 0, faceDir.z.isFinite ? faceDir.z : 1), V3(0, 0, 1))
+        let yawBefore = atan2(f0.x, f0.z)
+        let cy = cos(yawBefore), sy = sin(yawBefore)
+        // yaw about +Y by the body's yaw: x' = x*cos + z*sin, z' = -x*sin + z*cos
+        let wx = dModel.x * cy + dModel.z * sy
+        let wz = -dModel.x * sy + dModel.z * cy
+        let sc = modelScale.isFinite && modelScale > 0 ? modelScale : 1
+        let step = V3(wx * sc, 0, wz * sc)
+        guard step.x.isFinite, step.z.isFinite, dYaw.isFinite else { return }
+        let yawAfter = yawBefore + dYaw
+        let nf = V3(sin(yawAfter), 0, cos(yawAfter))
+        if nf.x.isFinite && nf.z.isFinite { facing = nf }
+        var next = pos + step
+        if !(next.x.isFinite && next.y.isFinite && next.z.isFinite) { vel = .zero; return }
+        if let room = lastRoom {
+            next = room.fit(next, radius: radius, sink: sink)
+            next.y = groundHeight(room, next.x, next.z) + radius - sink
+        }
+        guard next.x.isFinite && next.y.isFinite && next.z.isFinite else { vel = .zero; return }
+        pos = next
+        if h > 0 {
+            vel = step / h
+            let sp = simd_length(step) / h
+            groundSpeed = sp.isFinite && sp >= 0 ? sp : 0
+        }
     }
 
     // MARK: pose
 
-    /// The pose the clips give at the current state, cross-faded. No aim is applied.
+    /// The pose the clips give at the current state, cross-faded. No aim is applied. A root-motion clip's pose
+    /// is drawn with its root's X/Z translation and yaw removed (held at the clip's start values, keeping root
+    /// Y, pitch and roll): `advanceClips` has applied that movement to the body instead, so the planted feet
+    /// stay put. Clips without root motion pose exactly as sampled.
     public func currentPose() -> Pose {
         let skel = compiled.asset.skeleton ?? ModelSkeleton()
         var pose = Pose.sample(clip: compiled.asset.clips[currentClip], at: clipTime, rest: skel)
+        pose = strippedForRootMotion(pose, clipName: currentClip)
         let w = fade.isFinite ? clamp01(fade) : 0
         if w < 1, !previousClip.isEmpty {
-            let prev = Pose.sample(clip: compiled.asset.clips[previousClip], at: previousTime, rest: skel)
+            var prev = Pose.sample(clip: compiled.asset.clips[previousClip], at: previousTime, rest: skel)
+            prev = strippedForRootMotion(prev, clipName: previousClip)
             pose = Pose.blend(prev, pose, weight: w)
         }
         return pose
+    }
+
+    /// `pose` with its root held at `clipName`'s start values, for a root-motion clip; the pose unchanged for
+    /// any other clip (or when the skeleton has no `root` joint).
+    private func strippedForRootMotion(_ pose: Pose, clipName: String) -> Pose {
+        guard let clip = compiled.asset.clips[clipName], clip.rootMotion,
+              let skel = compiled.asset.skeleton, let rootJoint = skel.index(of: "root"),
+              let start = rootTransform(of: clip, at: 0, skeleton: skel, joint: rootJoint) else { return pose }
+        var out = pose
+        out.stripRootMotion(joint: rootJoint, startTranslation: start.translation, startRotation: start.rotation)
+        return out
     }
 
     /// The pose drawn now: the clips' pose with the aim toward `lookTarget` applied at `lookWeight`.
@@ -1081,6 +1257,8 @@ open class ModelCreature: Creature {
         goal = best
     }
 
+    // While a root-motion clip is carrying the body, the walking below does not also move it (`moveToward`
+    // checks `rootMotionActive`); `advanceClips` at the end of the step applies the clip's own movement.
     private func stepBase(_ h: Float, world: World) {
         let room = world.room
         lastRoom = room

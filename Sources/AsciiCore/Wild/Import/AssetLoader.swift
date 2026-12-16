@@ -1264,6 +1264,8 @@ private struct GLTF {
             var speed: Float = 0
             var fadeIn = ModelClip.defaultFade
             var fadeOut = ModelClip.defaultFade
+            var rootMotion = false
+            var contacts: [String: [SIMD2<Float>]] = [:]
             if let extras = anim["extras"] as? [String: Any],
                let galley = extras["galley"] as? [String: Any] {
                 if let lv = asBool(galley["loop"]) { loop = lv }
@@ -1276,9 +1278,32 @@ private struct GLTF {
                 if let fd = asDouble(galley["fadeOut"]), fd.isFinite, fd >= 0, Float(fd).isFinite {
                     fadeOut = Float(fd)
                 }
+                if let rm = asBool(galley["rootMotion"]) { rootMotion = rm }
+                // Foot contacts, `{"leg.FL": [[t0, t1], ...]}` in seconds. Malformed entries (not a pair of
+                // finite numbers, end before start, an empty foot name) are ignored rather than failing the
+                // whole asset; a negative start clamps to 0. Ranges come back sorted by start.
+                if let byFoot = galley["contacts"] as? [String: Any] {
+                    for (foot, rangesAny) in byFoot where !foot.isEmpty {
+                        guard let ranges = rangesAny as? [Any] else { continue }
+                        var parsed: [SIMD2<Float>] = []
+                        for item in ranges {
+                            guard let pair = item as? [Any], pair.count == 2,
+                                  let s0 = asDouble(pair[0]), let e0 = asDouble(pair[1]),
+                                  s0.isFinite, e0.isFinite, Float(s0).isFinite, Float(e0).isFinite else { continue }
+                            let start = Float(max(s0, 0))
+                            let end = Float(e0)
+                            guard end.isFinite, end >= start else { continue }
+                            parsed.append(SIMD2<Float>(start, end))
+                        }
+                        if !parsed.isEmpty {
+                            contacts[foot] = parsed.sorted { $0.x < $1.x }
+                        }
+                    }
+                }
             }
             out[name] = ModelClip(name: name, duration: duration, loop: loop, speed: speed, fadeIn: fadeIn,
-                                  fadeOut: fadeOut, channels: channels)
+                                  fadeOut: fadeOut, rootMotion: rootMotion, contacts: contacts,
+                                  channels: channels)
         }
         return out
     }
