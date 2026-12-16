@@ -4,7 +4,7 @@ Run in order with `/Applications/Blender.app/Contents/MacOS/Blender -b --factory
 
 1. `prep.py`: import the source glTF, weld, turn to face -Y (glTF +Z), scale to a 1.9 m body. `work/prep.blend`
 2. `build_mesh.py`: stripe/pale/feature fields on a subdivided copy, decimate, cut the jaw and the part borders,
-   new UVs, bake colour and mask. `work/mesh.blend`, `work/tiger_base.png`, `work/tiger_mask.png`
+   new UVs (then a repair pass: faces with collapsed or oversized UVs are re-unwrapped), bake colour and mask. `work/mesh.blend`, `work/tiger_base.png`, `work/tiger_mask.png`
 3. `build_rig.py`: armature from `spec.py`, skin weights, split into parts, whiskers. `work/rig.blend`
 4. `anim.py`: the 16 clips. `work/anim.blend`
 5. `export.py`: `assets/export/animals/tiger.glb` and `tiger_mask.png`

@@ -450,6 +450,57 @@ bpy.ops.mesh.reveal(select=True)
 bpy.ops.mesh.select_all(action='SELECT')
 bpy.ops.uv.average_islands_scale()
 bpy.ops.uv.pack_islands(margin=0.004, rotate=True)
+
+
+# Repair: the unwraps above leave some faces collapsed to a line (zero UV area: they sample one texel and bake flat
+# patches) and give a few tiny folds at the mouth corners huge islands. Re-unwrap just the faces whose texel density
+# is far from the median, then scale and pack again.
+def bad_uv_faces(lo=0.08, hi=6.0):
+    ebm = bmesh.from_edit_mesh(low.data); uvl = ebm.loops.layers.uv.active
+    r = []
+    for f in ebm.faces:
+        u = [l[uvl].uv for l in f.loops]
+        a = sum(0.5 * abs((u[i] - u[0]).cross(u[i + 1] - u[0])) for i in range(1, len(u) - 1))
+        r.append((f, a / max(f.calc_area(), 1e-12)))
+    med = float(np.median([x for _, x in r]))
+    return ebm, [f for f, x in r if x < med * lo or x > med * hi]
+
+
+for it in range(3):
+    ebm, bad = bad_uv_faces()
+    print("UV repair pass", it, "bad faces", len(bad))
+    if not bad:
+        break
+    for f in ebm.faces:
+        f.select_set(False)
+    for f in bad:
+        f.select_set(True)
+    bmesh.update_edit_mesh(low.data)
+    bpy.ops.uv.smart_project(angle_limit=math.radians(66), island_margin=0.004, area_weight=0.0, correct_aspect=True)
+    bpy.ops.mesh.select_all(action='SELECT')
+    bpy.ops.uv.average_islands_scale()
+    bpy.ops.uv.pack_islands(margin=0.004, rotate=True)
+# what average_islands_scale will not fix (single tiny folds at the mouth corners): shrink each to the median
+# density about its own centre, then pack again
+ebm, bad = bad_uv_faces()
+if bad:
+    uvl = ebm.loops.layers.uv.active
+    dens = []
+    for f in ebm.faces:
+        u = [l[uvl].uv for l in f.loops]
+        dens.append(sum(0.5 * abs((u[i] - u[0]).cross(u[i + 1] - u[0])) for i in range(1, len(u) - 1)) / max(f.calc_area(), 1e-12))
+    med = float(np.median(dens))
+    for f in bad:
+        u = [l[uvl].uv.copy() for l in f.loops]
+        a = sum(0.5 * abs((u[i] - u[0]).cross(u[i + 1] - u[0])) for i in range(1, len(u) - 1))
+        k = math.sqrt(med * f.calc_area() / max(a, 1e-12))
+        c = sum(u, Vector((0, 0))) / len(u)
+        for l, uu in zip(f.loops, u):
+            l[uvl].uv = c + (uu - c) * k
+    bmesh.update_edit_mesh(low.data)
+    bpy.ops.mesh.select_all(action='SELECT')
+    bpy.ops.uv.pack_islands(margin=0.004, rotate=True)
+    print("UV shrunk", len(bad), "faces; left after pack", len(bad_uv_faces()[1]))
 bpy.ops.object.mode_set(mode='OBJECT')
 
 # ---------------------------------------------------------------- bake the cleaned colour from HIGH
