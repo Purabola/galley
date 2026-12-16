@@ -92,6 +92,10 @@ final class ImportedTiger: ModelCreature {
     static let pupilDay = rgb(26, 15, 8)
     /// the iris by day: a deep amber, warmer than the hand-coded tiger's single eye dot
     static let irisDay = rgb(246, 182, 58)
+    /// the iris at night: amber eyeshine, brighter than by day, so the glow pass blooms it
+    static let irisNight = rgb(255, 178, 52)
+    /// the pupil at night: the hot centre of the eyeshine, a pale amber
+    static let pupilNight = rgb(255, 214, 120)
 
     required init(_ birth: Birth) {
         dice = RNG(UInt64(truncatingIfNeeded: birth.id) &* 0x9E37_79B9_7F4A_7C15
@@ -153,9 +157,10 @@ final class ImportedTiger: ModelCreature {
         pickClip(h)
         advanceClips(h)
         aimHead(h, world)
-        // eyeshine at night: the iris turns from amber to the night shine, the pupil, dark by day, shines brightest
-        look.irisColor = lerp(ImportedTiger.irisDay, Tiger.eyeNight * 1.4, night)
-        look.eyeColor = lerp(ImportedTiger.pupilDay, Tiger.eyeNight * 1.7, night)
+        // amber eyeshine at night (owner's choice): the iris brightens to a glowing amber and the pupil, dark by day,
+        // becomes its hot pale-amber centre
+        look.irisColor = lerp(ImportedTiger.irisDay, ImportedTiger.irisNight * 1.25, night)
+        look.eyeColor = lerp(ImportedTiger.pupilDay, ImportedTiger.pupilNight * 1.3, night)
     }
 
     /// Anything alarmed near it: it stops and looks up at it.
@@ -640,6 +645,7 @@ final class ImportedTiger: ModelCreature {
         guard night > 0.01 else { return out }
         // at night the fur cools and darkens; the eyes keep their shine
         if patch.par.z >= 0.5 && patch.par.z <= 1.5 { return out }
+        if look.eyeCells && out.glyph == look.irisGlyph { return out }
         let c = out.color
         let lum = simd_dot(c, V3(0.3, 0.59, 0.11))
         let cool = V3(0.6, 0.7, 1.0) * lum
