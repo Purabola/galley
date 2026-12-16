@@ -304,6 +304,7 @@ def sal(x, z, r, tall=16.0, limbs=(), scratch=False, lean=(0.0, 0.0)):
         t1 = t0 + Vector((math.cos(a + 0.9), 0.6, math.sin(a + 0.9))).normalized() * 0.35
         tube(bm, [t0, t1], [rb * 0.35, rb * 0.15], 6)
         PERCHES.append((root + d * (r + 0.05), root + d * (r + ln * 0.85), rb * 0.8, "sal"))
+        print("PERCH", len(PERCHES) - 1, "z %.2f top y %.2f..%.2f" % ((root.z), (root + d * (r + 0.05)).y + rb * 0.8, (root + d * (r + ln * 0.85)).y + rb * 0.8))
     name = f"trunk.sal.{TRUNK_N[0]}"
     TRUNK_N[0] += 1
     put(name, bm, M_SAL, smooth_faces=True)
@@ -312,10 +313,13 @@ def sal(x, z, r, tall=16.0, limbs=(), scratch=False, lean=(0.0, 0.0)):
 
 # the two by the bed are scent-marked by the tiger; the right one carries a low limb for the langur
 sal(-2.1, -1.1, 0.2, scratch=True, lean=(0.006, 0.0))
-sal(2.05, -1.6, 0.18, limbs=[(1.5, 172, 0.8, 0.35)], scratch=True, lean=(-0.004, 0.0))
+# (the langur limbs are low: the 2x langur stands 1.18 m over its branch and must stay in frame, so every limb top
+# is at least 1.3 m under the frame top room.ceiling(z))
+sal(2.05, -1.6, 0.18, limbs=[(0.85, 172, 0.8, 0.12)], scratch=True, lean=(-0.004, 0.0))
 # the bank and the forest behind it: few, straight, thinning into the haze
-sal(-0.95, -5.0, 0.19, limbs=[(1.05, 12, 0.85, 0.3)])
-sal(3.1, -4.7, 0.21, limbs=[(1.1, 165, 0.9, 0.32)])
+# the two langur trees on the bank top, near enough to stay out of the haze
+sal(-1.0, -3.4, 0.19, limbs=[(0.42, 12, 0.85, 0.12)])
+sal(2.65, -3.3, 0.21, limbs=[(0.42, 165, 0.9, 0.12)])
 sal(0.85, -6.9, 0.16)
 sal(-3.9, -6.5, 0.24)
 sal(-2.6, -10.0, 0.17)

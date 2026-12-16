@@ -726,7 +726,7 @@ clip("lie.idle", 6.0, held(LIE, amp=1.3, look=10), loop=True)
 clip("rise", 1.4, blend_clip(LIE, REST, 1.4, step_hands((("FL", 0.3, 0.7), ("FR", 0.45, 0.85)), 1.4, 0.05)))
 clip("climb", CLIMB_T, climb_gait, loop=True, speed=CLIMB_SPEED)
 clip("perch.idle", 6.0, perch_idle, loop=True)
-clip("leap", 1.5, leap)
+clip("leap", 1.5, leap, speed=1.3)   # the engine carries it along the arc; 1.3 m/s is a 2 m leap over the clip
 clip("groom", 6.0, groom, loop=True)
 clip("alarm", 2.4, alarm, loop=True)
 clip("alarm.perch", APERCH_T, alarm_perch, loop=True)
