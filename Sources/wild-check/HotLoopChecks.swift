@@ -165,12 +165,16 @@ private func hlHashDirect() -> UInt64 {
 }
 
 func runHotLoopChecks() {
-    // Values computed on master b3c92b2 before the hot-loop change (see the comment at the top).
+    // Values computed on master b3c92b2 before the hot-loop change (see the comment at the top). The Jungle's 5 s
+    // and 60 s values were re-taken on 4b1c5c4 + f98facb (same raster code, proven identical at 0 s, 20 s and in
+    // the synthetic check): the tiger's behaviour (f99abe1) and its new clips (f98facb) changed where it is at
+    // those times. Re-take these values whenever an animal's behaviour, an asset or the scenery cache's
+    // tolerance changes the frames on purpose; a change only to the hot loops must never need it.
     let expectedJungle: [(Double, UInt64)] = [
         (0, 0x949d_9bdb_ab80_bc12),
-        (5, 0x0081_bbc7_f407_425e),
+        (5, 0x80d3_741f_9a37_a8d2),
         (20, 0x6e02_1f88_111d_7d2f),
-        (60, 0x3417_d418_530a_853e),
+        (60, 0xd94d_3560_7304_05a8),
     ]
     let expectedTest: [(Double, UInt64)] = [
         (0, 0x7d9b_c860_d8e7_b3b6),
