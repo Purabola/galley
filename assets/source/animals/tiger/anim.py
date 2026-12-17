@@ -188,7 +188,35 @@ def key(frame):
 CLIPS = {}
 
 
-def clip(name, seconds, fn, loop=False, speed=None, extras_more=None):
+def windows_to_contacts(T, air):
+    """Per foot stance ranges in [0, T] (seconds, galley.contacts format) from the windows each foot is in the air."""
+    out = {}
+    for l in LEGS:
+        ranges, t = [], 0.0
+        for (a, b) in sorted(air.get(l, [])):
+            a, b = max(0.0, a), min(T, b)
+            if b <= a:
+                continue
+            if a > t + 1e-6:
+                ranges.append([round(t, 4), round(a, 4)])
+            t = max(t, b)
+        if t < T - 1e-6:
+            ranges.append([round(t, 4), round(T, 4)])
+        out[f"leg.{l}"] = ranges
+    return out
+
+
+def gait_air(T, duty, offsets):
+    """A looping gait's swing windows in [0, T]: foot l is in the air while (t / T + offset) % 1 >= duty."""
+    air = {}
+    for l in LEGS:
+        a = ((duty - offsets[l]) % 1.0) * T          # lift-off
+        b = a + (1 - duty) * T                         # touch-down
+        air[l] = [(a, b)] if b <= T else [(a, T), (0.0, b - T)]
+    return air
+
+
+def clip(name, seconds, fn, loop=False, speed=None, extras_more=None, contacts=None):
     """Key fn(t) for t in [0, seconds] at FPS. A loop's last key equals its first. fn may return (state, root)
     for a root-motion clip."""
     act = bpy.data.actions.new(name)
@@ -214,6 +242,11 @@ def clip(name, seconds, fn, loop=False, speed=None, extras_more=None):
         extras["speed"] = float(speed)
     if extras_more:
         extras.update(extras_more)
+    # every clip says when each paw is planted (docs/ASSETS.md, contacts): the windows a foot is in the air come
+    # from the clip itself; a clip with none holds all four paws down throughout
+    if "contacts" not in extras:
+        air = contacts if contacts is not None else getattr(fn, "air", {})
+        extras["contacts"] = windows_to_contacts(seconds, air)
     CLIPS[name] = extras
     rig.animation_data.action = None
     print("CLIP", name, n, "frames", extras)
@@ -385,6 +418,7 @@ def turn(sign):
         for i in range(6):
             s.tside[i] -= sign * 8 * bend
         return s
+    f.air = {l: [(t0 * 1.2, (t0 + 0.3) * 1.2)] for l, t0 in (("FL", 0.1), ("FR", 0.3), ("BR", 0.45), ("BL", 0.65))}
     return f
 
 
@@ -494,6 +528,7 @@ def step_clip(a, b, T, steps, lift=(0.10, 0.10)):
             s.fdir[l] = (Quaternion(AX_X, math.radians(curl)) @ d_body).normalized()
             s.toe[l] = toe_body + 0.5 * curl
         return s
+    f.air = {l: [(t0, t1) for (t0, t1, _, _) in per[l]] for l in LEGS}
     return f
 
 
@@ -536,10 +571,12 @@ WALK = dict(T=1.1, duty=0.62, sweep=1.1 * 0.62 * 1.1)
 TROT = dict(T=19 / 30, duty=0.45, sweep=2.4 * 0.45 * 19 / 30)
 clip("idle", 6.0, idle, loop=True)
 clip("walk", WALK["T"], lambda t: gait(t, WALK["T"], WALK["duty"], {"BL": 0.0, "FL": 0.25, "BR": 0.5, "FR": 0.75},
-                                        WALK["sweep"], 0.11, 0.012, 3.0, hind_lift=0.10), loop=True, speed=1.1)
+                                        WALK["sweep"], 0.11, 0.012, 3.0, hind_lift=0.10), loop=True, speed=1.1,
+     contacts=gait_air(WALK["T"], WALK["duty"], {"BL": 0.0, "FL": 0.25, "BR": 0.5, "FR": 0.75}))
 clip("trot", TROT["T"], lambda t: gait(t, TROT["T"], TROT["duty"], {"BL": 0.0, "FR": 0.04, "BR": 0.5, "FL": 0.54},
                                         TROT["sweep"], 0.15, 0.02, 2.0, hind_lift=0.13,
-                                        head=dict(neck=[-6, 0, 0], head=[5, 0, 0])), loop=True, speed=2.4)
+                                        head=dict(neck=[-6, 0, 0], head=[5, 0, 0])), loop=True, speed=2.4,
+     contacts=gait_air(TROT["T"], TROT["duty"], {"BL": 0.0, "FR": 0.04, "BR": 0.5, "FL": 0.54}))
 clip("turn.L", 1.2, turn(1))
 clip("turn.R", 1.2, turn(-1))
 clip("sit", 1.3, step_clip(REST, SIT, 1.3, [("BL", 0.15, 0.55), ("BR", 0.45, 0.85), ("FL", 0.8, 1.05), ("FR", 0.95, 1.2)], lift=(0.06, 0.07)))
