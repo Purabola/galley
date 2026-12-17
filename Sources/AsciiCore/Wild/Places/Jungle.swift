@@ -259,6 +259,62 @@ final class Jungle: ModelPlace {
         if night > 0.3 { drawNight(buf, t) }
     }
 
+    /// The static part of the scenery: the terrain and the sal trunks, leaves and rocks. Bamboo and grass sway, so
+    /// they are drawn every frame in `drawDynamic`. The static rasterisation depends only on the camera, the light
+    /// and the layout, which is what `SceneryCache` checks before restoring the snapshot.
+    override func drawStatic(_ buf: CellBuffer) {
+        if let terrain = layout.terrain {
+            drawSolid(buf, terrain, mat: Mat.ground, oid: ModelPlace.terrainOid)
+        }
+        for (k, entry) in layout.scenery.enumerated() {
+            switch roles[k] {
+            case .bamboo, .bambooLeaf, .grass:
+                continue
+            default:
+                let oid = UInt16(truncatingIfNeeded: ModelPlace.sceneryOidBase + k)
+                if entry.mesh.isLines {
+                    drawMesh(buf, entry.mesh, mat: entry.material, oid: oid)
+                } else {
+                    drawSolid(buf, entry.mesh, mat: entry.material, oid: oid)
+                }
+            }
+        }
+    }
+
+    /// The time-varying part of the frame: the per-frame clock and lane setup, the swaying bamboo and grass, the
+    /// animals, the pool ring map and the night sky.
+    override func drawDynamic(_ buf: CellBuffer, t: Float, cast: (CellBuffer, Camera) -> Void) {
+        lanes = cam.shift(depth: 14, by: firstEye)
+        readClock()
+        laneBase = (buf.rows + 64) / 4 + 1
+        let laneCount = (buf.cols + buf.rows + 128) / 4 + 4
+        if laneBand.count != laneCount { laneBand = [Float](repeating: -1, count: laneCount) } else {
+            for k in laneBand.indices { laneBand[k] = -1 }
+        }
+        let cells = buf.cols * buf.rows
+        if waterTag.count != cells { waterTag = [UInt8](repeating: 0, count: cells) } else {
+            for k in waterTag.indices { waterTag[k] = 0 }
+        }
+        for (k, entry) in layout.scenery.enumerated() {
+            let oid = UInt16(truncatingIfNeeded: ModelPlace.sceneryOidBase + k)
+            switch roles[k] {
+            case .bamboo, .bambooLeaf:
+                drawBamboo(buf, entry.mesh, k, oid: oid, mat: entry.material, t: t)
+            case .grass:
+                drawGrass(buf, entry.mesh, oid: oid, t: t)
+            default:
+                break
+            }
+        }
+        cast(buf, cam)
+        stirred = false
+        if anyoneInPool(buf) {
+            stirred = true
+            mapPool(cast)
+        }
+        if night > 0.3 { drawNight(buf, t) }
+    }
+
     // MARK: after every cell is drawn
 
     override func finish(_ buf: CellBuffer, backdrop: inout [V3], t: Float) {

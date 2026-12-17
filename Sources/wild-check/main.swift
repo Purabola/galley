@@ -1320,6 +1320,10 @@ runRootMotionChecks()
 runWaterMirrorChecks()
 runHotLoopChecks()
 
+// MARK: (v) scenery cache
+
+runCacheChecks()
+
 if failures > 0 {
     print("\(failures) check(s) failed")
     exit(1)
