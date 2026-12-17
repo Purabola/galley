@@ -1446,73 +1446,95 @@ open class ModelCreature: Creature {
             if normals.count < n { normals.append(contentsOf: [V3](repeating: V3(0, 1, 0), count: n - normals.count)) }
             return
         }
+        if n == 0 { return }
         let jc = matrices.count
         let hasNormals = mesh.normals.count >= n
         let srcPos = mesh.positions
         let srcNrm = mesh.normals
-        for i in 0..<n {
-            let p = srcPos[i]
-            let jj = joints[i]
-            let ww = weights[i]
-            let w0 = ww.x.isFinite && ww.x > 0 ? ww.x : 0
-            let w1 = ww.y.isFinite && ww.y > 0 ? ww.y : 0
-            let w2 = ww.z.isFinite && ww.z > 0 ? ww.z : 0
-            let w3 = ww.w.isFinite && ww.w > 0 ? ww.w : 0
-            let sum = w0 + w1 + w2 + w3
-            if !(sum > 1e-8) {
-                positions.append(p)
-                normals.append(hasNormals ? srcNrm[i] : V3(0, 1, 0))
-                continue
+        // room for the result, then written through raw pointers: no bounds or uniqueness check per vertex
+        positions.append(contentsOf: [V3](repeating: .zero, count: n))
+        normals.append(contentsOf: [V3](repeating: .zero, count: n))
+        srcPos.withUnsafeBufferPointer { spb in
+            srcNrm.withUnsafeBufferPointer { snb in
+                joints.withUnsafeBufferPointer { jb in
+                    weights.withUnsafeBufferPointer { wb in
+                        matrices.withUnsafeBufferPointer { mb in
+                            positions.withUnsafeMutableBufferPointer { posb in
+                                normals.withUnsafeMutableBufferPointer { nrmb in
+                                    guard let sp = spb.baseAddress, let po = posb.baseAddress,
+                                          let no = nrmb.baseAddress, let jp = jb.baseAddress,
+                                          let wp = wb.baseAddress, let mp = mb.baseAddress else { return }
+                                    let sn = snb.baseAddress
+                                    for i in 0..<n {
+                                        let p = sp[i]
+                                        let jj = jp[i]
+                                        let ww = wp[i]
+                                        let w0 = ww.x.isFinite && ww.x > 0 ? ww.x : 0
+                                        let w1 = ww.y.isFinite && ww.y > 0 ? ww.y : 0
+                                        let w2 = ww.z.isFinite && ww.z > 0 ? ww.z : 0
+                                        let w3 = ww.w.isFinite && ww.w > 0 ? ww.w : 0
+                                        let sum = w0 + w1 + w2 + w3
+                                        if !(sum > 1e-8) {
+                                            po[i] = p
+                                            no[i] = hasNormals ? (sn?[i] ?? V3(0, 1, 0)) : V3(0, 1, 0)
+                                            continue
+                                        }
+                                        let k = 1 / sum
+                                        let n0 = hasNormals ? (sn?[i] ?? V3(0, 1, 0)) : V3(0, 1, 0)
+                                        var pos = V3.zero
+                                        var nrm = V3.zero
+                                        let j0 = Int(jj.x), j1 = Int(jj.y), j2 = Int(jj.z), j3 = Int(jj.w)
+                                        if w0 > 0 && j0 >= 0 && j0 < jc {
+                                            let c = mp[j0].columns
+                                            let w = w0 * k
+                                            pos += V3(c.0.x * p.x + c.1.x * p.y + c.2.x * p.z + c.3.x,
+                                                      c.0.y * p.x + c.1.y * p.y + c.2.y * p.z + c.3.y,
+                                                      c.0.z * p.x + c.1.z * p.y + c.2.z * p.z + c.3.z) * w
+                                            nrm += V3(c.0.x * n0.x + c.1.x * n0.y + c.2.x * n0.z,
+                                                      c.0.y * n0.x + c.1.y * n0.y + c.2.y * n0.z,
+                                                      c.0.z * n0.x + c.1.z * n0.y + c.2.z * n0.z) * w
+                                        }
+                                        if w1 > 0 && j1 >= 0 && j1 < jc {
+                                            let c = mp[j1].columns
+                                            let w = w1 * k
+                                            pos += V3(c.0.x * p.x + c.1.x * p.y + c.2.x * p.z + c.3.x,
+                                                      c.0.y * p.x + c.1.y * p.y + c.2.y * p.z + c.3.y,
+                                                      c.0.z * p.x + c.1.z * p.y + c.2.z * p.z + c.3.z) * w
+                                            nrm += V3(c.0.x * n0.x + c.1.x * n0.y + c.2.x * n0.z,
+                                                      c.0.y * n0.x + c.1.y * n0.y + c.2.y * n0.z,
+                                                      c.0.z * n0.x + c.1.z * n0.y + c.2.z * n0.z) * w
+                                        }
+                                        if w2 > 0 && j2 >= 0 && j2 < jc {
+                                            let c = mp[j2].columns
+                                            let w = w2 * k
+                                            pos += V3(c.0.x * p.x + c.1.x * p.y + c.2.x * p.z + c.3.x,
+                                                      c.0.y * p.x + c.1.y * p.y + c.2.y * p.z + c.3.y,
+                                                      c.0.z * p.x + c.1.z * p.y + c.2.z * p.z + c.3.z) * w
+                                            nrm += V3(c.0.x * n0.x + c.1.x * n0.y + c.2.x * n0.z,
+                                                      c.0.y * n0.x + c.1.y * n0.y + c.2.y * n0.z,
+                                                      c.0.z * n0.x + c.1.z * n0.y + c.2.z * n0.z) * w
+                                        }
+                                        if w3 > 0 && j3 >= 0 && j3 < jc {
+                                            let c = mp[j3].columns
+                                            let w = w3 * k
+                                            pos += V3(c.0.x * p.x + c.1.x * p.y + c.2.x * p.z + c.3.x,
+                                                      c.0.y * p.x + c.1.y * p.y + c.2.y * p.z + c.3.y,
+                                                      c.0.z * p.x + c.1.z * p.y + c.2.z * p.z + c.3.z) * w
+                                            nrm += V3(c.0.x * n0.x + c.1.x * n0.y + c.2.x * n0.z,
+                                                      c.0.y * n0.x + c.1.y * n0.y + c.2.y * n0.z,
+                                                      c.0.z * n0.x + c.1.z * n0.y + c.2.z * n0.z) * w
+                                        }
+                                        if !(pos.x.isFinite && pos.y.isFinite && pos.z.isFinite) { pos = p }
+                                        let nn = norm(nrm, V3(0, 1, 0))
+                                        po[i] = pos
+                                        no[i] = nn.x.isFinite && nn.y.isFinite && nn.z.isFinite ? nn : V3(0, 1, 0)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
-            let k = 1 / sum
-            let n0 = hasNormals ? srcNrm[i] : V3(0, 1, 0)
-            var pos = V3.zero
-            var nrm = V3.zero
-            let j0 = Int(jj.x), j1 = Int(jj.y), j2 = Int(jj.z), j3 = Int(jj.w)
-            if w0 > 0 && j0 >= 0 && j0 < jc {
-                let c = matrices[j0].columns
-                let w = w0 * k
-                pos += V3(c.0.x * p.x + c.1.x * p.y + c.2.x * p.z + c.3.x,
-                          c.0.y * p.x + c.1.y * p.y + c.2.y * p.z + c.3.y,
-                          c.0.z * p.x + c.1.z * p.y + c.2.z * p.z + c.3.z) * w
-                nrm += V3(c.0.x * n0.x + c.1.x * n0.y + c.2.x * n0.z,
-                          c.0.y * n0.x + c.1.y * n0.y + c.2.y * n0.z,
-                          c.0.z * n0.x + c.1.z * n0.y + c.2.z * n0.z) * w
-            }
-            if w1 > 0 && j1 >= 0 && j1 < jc {
-                let c = matrices[j1].columns
-                let w = w1 * k
-                pos += V3(c.0.x * p.x + c.1.x * p.y + c.2.x * p.z + c.3.x,
-                          c.0.y * p.x + c.1.y * p.y + c.2.y * p.z + c.3.y,
-                          c.0.z * p.x + c.1.z * p.y + c.2.z * p.z + c.3.z) * w
-                nrm += V3(c.0.x * n0.x + c.1.x * n0.y + c.2.x * n0.z,
-                          c.0.y * n0.x + c.1.y * n0.y + c.2.y * n0.z,
-                          c.0.z * n0.x + c.1.z * n0.y + c.2.z * n0.z) * w
-            }
-            if w2 > 0 && j2 >= 0 && j2 < jc {
-                let c = matrices[j2].columns
-                let w = w2 * k
-                pos += V3(c.0.x * p.x + c.1.x * p.y + c.2.x * p.z + c.3.x,
-                          c.0.y * p.x + c.1.y * p.y + c.2.y * p.z + c.3.y,
-                          c.0.z * p.x + c.1.z * p.y + c.2.z * p.z + c.3.z) * w
-                nrm += V3(c.0.x * n0.x + c.1.x * n0.y + c.2.x * n0.z,
-                          c.0.y * n0.x + c.1.y * n0.y + c.2.y * n0.z,
-                          c.0.z * n0.x + c.1.z * n0.y + c.2.z * n0.z) * w
-            }
-            if w3 > 0 && j3 >= 0 && j3 < jc {
-                let c = matrices[j3].columns
-                let w = w3 * k
-                pos += V3(c.0.x * p.x + c.1.x * p.y + c.2.x * p.z + c.3.x,
-                          c.0.y * p.x + c.1.y * p.y + c.2.y * p.z + c.3.y,
-                          c.0.z * p.x + c.1.z * p.y + c.2.z * p.z + c.3.z) * w
-                nrm += V3(c.0.x * n0.x + c.1.x * n0.y + c.2.x * n0.z,
-                          c.0.y * n0.x + c.1.y * n0.y + c.2.y * n0.z,
-                          c.0.z * n0.x + c.1.z * n0.y + c.2.z * n0.z) * w
-            }
-            if !(pos.x.isFinite && pos.y.isFinite && pos.z.isFinite) { pos = p }
-            let nn = norm(nrm, V3(0, 1, 0))
-            positions.append(pos)
-            normals.append(nn.x.isFinite && nn.y.isFinite && nn.z.isFinite ? nn : V3(0, 1, 0))
         }
     }
 
@@ -1603,52 +1625,69 @@ open class ModelCreature: Creature {
                 let hasUV = uvs.count >= n
                 if forShadowMap {
                     // a map of the light reads only the projected points: skip the shading and parameter work
-                    for i in 0..<n {
-                        let p = sp[i]
-                        let dr = simd_dot(p, rightInModel) * s + cRight
-                        let du = simd_dot(p, upInModel) * s + cUp
-                        let df = simd_dot(p, fwdInModel) * s + cFwd
-                        let z = max(df, 0.05)
-                        let k = camFocal / z
-                        let proj = V3(camCx + dr * k * camAspect, camCy - du * k, z)
-                        vtxScratch[i] = Vtx(s: proj, lum: 0, p: .zero)
+                    sp.withUnsafeBufferPointer { spb in
+                        vtxScratch.withUnsafeMutableBufferPointer { vpb in
+                            guard let sp = spb.baseAddress, let vp = vpb.baseAddress else { return }
+                            for i in 0..<n {
+                                let p = sp[i]
+                                let dr = simd_dot(p, rightInModel) * s + cRight
+                                let du = simd_dot(p, upInModel) * s + cUp
+                                let df = simd_dot(p, fwdInModel) * s + cFwd
+                                let z = max(df, 0.05)
+                                let k = camFocal / z
+                                let proj = V3(camCx + dr * k * camAspect, camCy - du * k, z)
+                                vp[i] = Vtx(s: proj, lum: 0, p: .zero)
+                            }
+                        }
                     }
                 } else {
-                    for i in 0..<n {
-                        let p = sp[i]
-                        let dr = simd_dot(p, rightInModel) * s + cRight
-                        let du = simd_dot(p, upInModel) * s + cUp
-                        let df = simd_dot(p, fwdInModel) * s + cFwd
-                        let z = max(df, 0.05)
-                        let k = camFocal / z
-                        let proj = V3(camCx + dr * k * camAspect, camCy - du * k, z)
-                        // skinned normals come out unit length, so the rotation keeps them unit; dot products
-                        // with world vectors are taken in model space
-                        let nr = sn[i]
-                        let l2 = dr * dr + du * du + df * df
-                        let dn = s * simd_dot(nr, p) + simd_dot(nr, originInModel)
-                        let f2: Float = l2 > 1e-12 && dn > 0 ? dn * dn / l2 : 0
-                        let lit = amb + sun * max(0, simd_dot(nr, lightInModel)) + face * f2
-                        let v = min(lit, 1) * (0.45 + 0.55 * cam.fog(z))
-                        let lum = v.isFinite ? clamp01(v) : 0
-                        let u: Float, vv: Float
-                        if hasUV {
-                            let uv = uvs[i]
-                            u = uv.x.isFinite ? uv.x : 0
-                            vv = uv.y.isFinite ? uv.y : 0
-                        } else {
-                            u = 0
-                            vv = 0
+                    sp.withUnsafeBufferPointer { spb in
+                        sn.withUnsafeBufferPointer { snb in
+                            uvs.withUnsafeBufferPointer { uvb in
+                                vtxScratch.withUnsafeMutableBufferPointer { vpb in
+                                    guard let sp = spb.baseAddress, let sn = snb.baseAddress,
+                                          let vp = vpb.baseAddress else { return }
+                                    let uvBase = uvb.baseAddress
+                                    for i in 0..<n {
+                                        let p = sp[i]
+                                        let dr = simd_dot(p, rightInModel) * s + cRight
+                                        let du = simd_dot(p, upInModel) * s + cUp
+                                        let df = simd_dot(p, fwdInModel) * s + cFwd
+                                        let z = max(df, 0.05)
+                                        let k = camFocal / z
+                                        let proj = V3(camCx + dr * k * camAspect, camCy - du * k, z)
+                                        // skinned normals come out unit length, so the rotation keeps them unit; dot
+                                        // products with world vectors are taken in model space
+                                        let nr = sn[i]
+                                        let l2 = dr * dr + du * du + df * df
+                                        let dn = s * simd_dot(nr, p) + simd_dot(nr, originInModel)
+                                        let f2: Float = l2 > 1e-12 && dn > 0 ? dn * dn / l2 : 0
+                                        let lit = amb + sun * max(0, simd_dot(nr, lightInModel)) + face * f2
+                                        let v = min(lit, 1) * (0.45 + 0.55 * cam.fog(z))
+                                        let lum = v.isFinite ? clamp01(v) : 0
+                                        let u: Float, vv: Float
+                                        if hasUV, let uvBase = uvBase {
+                                            let uv = uvBase[i]
+                                            u = uv.x.isFinite ? uv.x : 0
+                                            vv = uv.y.isFinite ? uv.y : 0
+                                        } else {
+                                            u = 0
+                                            vv = 0
+                                        }
+                                        vp[i] = Vtx(s: proj, lum: lum, p: V3(u, vv, 0))
+                                    }
+                                }
+                            }
                         }
-                        vtxScratch[i] = Vtx(s: proj, lum: lum, p: V3(u, vv, 0))
                     }
                 }
                 let wind = mi < windings.count ? windings[mi] : 1
                 let wantFront: Float = forShadowMap ? -1 : 1
                 let indices = mesh.indices
-                indices.withUnsafeBufferPointer { ip in
-                    vtxScratch.withUnsafeBufferPointer { vp in
-                        let count = ip.count
+                indices.withUnsafeBufferPointer { ipb in
+                    vtxScratch.withUnsafeBufferPointer { vpb in
+                        guard let ip = ipb.baseAddress, let vp = vpb.baseAddress else { return }
+                        let count = indices.count
                         var k = 0
                         while k + 2 < count {
                             let i0 = Int(ip[k]), i1 = Int(ip[k + 1]), i2 = Int(ip[k + 2])

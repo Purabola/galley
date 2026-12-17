@@ -1318,6 +1318,7 @@ runRootMotionChecks()
 // MARK: (u) water mirror reflection coordinates
 
 runWaterMirrorChecks()
+runHotLoopChecks()
 
 if failures > 0 {
     print("\(failures) check(s) failed")
