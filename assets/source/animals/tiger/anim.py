@@ -403,15 +403,6 @@ def sit_extra(s, t, k):
     return s
 
 
-def lie_extra(s, t, k):
-    # the fore paws walk out: lift them on the way so they do not drag
-    for l, t0 in (("FL", 0.2), ("FR", 0.4)):
-        kk = (t / 1.6 - t0) / 0.35
-        if 0 < kk < 1:
-            s.foot[l] = s.foot[l] + V(0, 0, 0.06 * math.sin(math.pi * kk))
-    return s
-
-
 def held(pose, amp=1.0, look=8.0, ears=True):
     def f(t):
         s = breathe(pose.copy(), t, amp)
@@ -452,14 +443,92 @@ def yawn(t):
     return s
 
 
-def soak_in(t):
-    k = smooth(t / 2.0)
-    s = mix(REST, SOAK, k)
-    for l, t0 in (("FL", 0.25), ("FR", 0.45)):
-        kk = (t / 2.0 - t0) / 0.3
-        if 0 < kk < 1:
-            s.foot[l] = s.foot[l] + V(0, 0, 0.06 * math.sin(math.pi * kk))
-    return s
+def step_clip(a, b, T, steps, lift=(0.10, 0.10)):
+    """Pose a to pose b with the feet moved only by deliberate steps. steps = [(leg, t0, t1), ...] or
+    [(leg, t0, t1, f0, f1), ...] (seconds; the step carries the foot from the fraction f0 of its way from a's place
+    to b's to f1; a foot may step more than once). Between steps a foot stands still, so a planted paw never
+    slides; its angle (paw flattening, hock folding) follows the body, rolling about the point on the ground. Its horizontal move is eased twice, so near
+    the ground (lift-off and landing) it barely moves. The body blends from a to b over the whole clip; with the
+    steps spread so each lands near where the body wants that foot, the legs never stretch far."""
+    per = {l: [] for l in LEGS}
+    for st in steps:
+        l, t0, t1 = st[:3]
+        f0, f1 = (st[3], st[4]) if len(st) > 3 else (0.0, 1.0)
+        per[l].append((t0, t1, f0, f1))
+    for l in LEGS:
+        per[l].sort()
+
+    def place(l, f):
+        return a.foot[l].lerp(b.foot[l], f)
+
+    def f(t):
+        kb = smooth(t / T)
+        s = mix(a, b, kb)
+        for l in LEGS:
+            # the paw's angle follows the body all the time: a planted paw rolls about its ground point (the hind
+            # ball, the fore toes), which does not move it, so the hocks fold and the fore paws flatten as the
+            # body goes down
+            d_body = a.fdir[l].lerp(b.fdir[l], kb).normalized()
+            toe_body = a.toe[l] + (b.toe[l] - a.toe[l]) * kb
+            frac = 0.0
+            moving = None
+            for (t0, t1, f0, f1) in per[l]:
+                if t >= t1:
+                    frac = f1
+                elif t > t0:
+                    moving = (t0, t1, f0, f1)
+                    break
+                else:
+                    break
+            if moving is None:
+                s.foot[l], s.fdir[l], s.toe[l] = place(l, frac), d_body, toe_body
+                continue
+            t0, t1, f0, f1 = moving
+            u = (t - t0) / (t1 - t0)
+            h = smooth(smooth(u))
+            p0, p1 = place(l, f0), place(l, f1)
+            p = p0.lerp(p1, h)
+            p.z = p0.z + (p1.z - p0.z) * h + (lift[0] if l[0] == "F" else lift[1]) * math.sin(math.pi * u) ** 0.6
+            s.foot[l] = p
+            curl = (FORE_CURL if l[0] == "F" else HIND_CURL) * math.sin(math.pi * u)      # the paw curls under in the air
+            s.fdir[l] = (Quaternion(AX_X, math.radians(curl)) @ d_body).normalized()
+            s.toe[l] = toe_body + 0.5 * curl
+        return s
+    return f
+
+
+# how a paw steps while the body goes down or comes up: low and flat, since a high step folds a leg that is
+# already bent into the chest or haunch (skin stretch)
+HIND_CURL = 5.0
+FORE_CURL = 20.0
+FORE_LIFT = 0.06
+
+
+def settle_steps(T, order, n=2, width=0.17):
+    """n steps a foot in `order`, each step 1/n of the way, timed to land about where the smoothly moving body
+    wants the foot: the m-th round of steps is centred on the time the body passes (m + 0.5)/n of its way."""
+    out = []
+    inv = lambda k: 0.5 - math.sin(math.asin(1 - 2 * k) / 3)     # the time fraction where smooth(x) == k
+    for m in range(n):
+        centre = inv((m + 0.5) / n)
+        for i, l in enumerate(order):
+            c = centre + (i - 1.5) * width * 0.62
+            c = min(max(c, 0.04 + width / 2), 0.96 - width / 2)
+            out.append((l, (c - width / 2) * T, (c + width / 2) * T, m / n, (m + 1) / n))
+    return out
+
+
+# going down: the fore paws walk out and the hind feet come in under the hips, two short steps each;
+# getting up the same the other way round
+HIND_LIFT = 0.05
+
+
+def down_clip(end, T, n=2, width=0.17):
+    return step_clip(REST, end, T, settle_steps(T, ("FL", "FR", "BL", "BR"), n, width), lift=(FORE_LIFT, HIND_LIFT))
+
+
+def up_clip(start, T, n=2, width=0.17):
+    return step_clip(start, REST, T, settle_steps(T, ("BL", "BR", "FL", "FR"), n, width), lift=(FORE_LIFT, HIND_LIFT))
 
 
 # ------------------------------------------------------------ the clips
@@ -473,17 +542,17 @@ clip("trot", TROT["T"], lambda t: gait(t, TROT["T"], TROT["duty"], {"BL": 0.0, "
                                         head=dict(neck=[-6, 0, 0], head=[5, 0, 0])), loop=True, speed=2.4)
 clip("turn.L", 1.2, turn(1))
 clip("turn.R", 1.2, turn(-1))
-clip("sit", 1.3, blend_clip(REST, SIT, 1.3, sit_extra))
+clip("sit", 1.3, step_clip(REST, SIT, 1.3, [("BL", 0.15, 0.55), ("BR", 0.45, 0.85), ("FL", 0.8, 1.05), ("FR", 0.95, 1.2)], lift=(0.06, 0.07)))
 clip("sit.idle", 5.0, held(SIT), loop=True)
-clip("stand", 1.0, blend_clip(SIT, REST, 1.0))
-clip("lie", 1.6, blend_clip(REST, LIE, 1.6, lie_extra))
+clip("stand", 1.0, step_clip(SIT, REST, 1.0, [("FL", 0.05, 0.3), ("FR", 0.2, 0.45), ("BL", 0.4, 0.7), ("BR", 0.6, 0.9)], lift=(0.06, 0.07)))
+clip("lie", 2.2, down_clip(LIE, 2.2))
 clip("lie.idle", 6.0, held(LIE, amp=1.3, look=12), loop=True)
-clip("rise", 1.4, blend_clip(LIE, REST, 1.4))
+clip("rise", 2.0, up_clip(LIE, 2.0))
 clip("sniff", 2.6, sniff)
 clip("yawn", 2.4, yawn)
-clip("soak.in", 2.0, soak_in)
+clip("soak.in", 2.4, down_clip(SOAK, 2.4))
 clip("soak.idle", 6.0, held(SOAK, amp=0.8, look=14), loop=True)
-clip("soak.out", 1.6, blend_clip(SOAK, REST, 1.6))
+clip("soak.out", 2.0, up_clip(SOAK, 2.0))
 
 # ------------------------------------------------------------ clips that move the body (root motion)
 # docs/ASSETS.md, "Clips that move the body": the bone `root` carries the body's X/Z travel and yaw; a planted foot

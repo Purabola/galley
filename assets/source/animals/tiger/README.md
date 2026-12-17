@@ -11,7 +11,8 @@ Run in order with `/Applications/Blender.app/Contents/MacOS/Blender -b --factory
 5. `export.py`: `assets/export/animals/tiger.glb` and `tiger_mask.png`
 6. `../preview_animal.py -- tiger [clip:seconds ...]`: previews in `assets/previews/`
 
-Checks and looks: `check_root_motion.py` (root-motion clips: world speed of every planted foot, want < 2 cm/s;
+Checks and looks: `check_inplace_slide.py` (in-place clips: paw slide by the engine's own planted rule, each leg's
+deepest joint within 0.068 m of the ground; the lowest paw), `check_root_motion.py` (root-motion clips: world speed of every planted foot, want < 2 cm/s;
 IK miss; how the ends join idle / walk; the walk's paw speed against its declared `speed`), `check_clips.py` (IK reach, lowest toe, worst edge stretch per clip, run on `work/anim.blend`),
 `sheet.py` (contact sheets of clips), `look_low.py`, `test_pose.py`, `refviews.py`.
 `spec.py` holds the bone positions and face points, read off orthographic views of the prep mesh.
