@@ -78,6 +78,9 @@ final class ImportedTiger: ModelCreature {
     private var detours = 0
     /// the last curving stride it wanted did not fit in the room, so it turns the old way (the curve rule) for now
     private var arcBlocked = false
+    /// the way the last turn on the spot went, and the seconds since it began
+    private var lastTurnLeft = false
+    private var sinceTurn: Float = 100
 
     // the head: where it looks, and for how long
     private var gazeLeft: Float = 0
@@ -115,6 +118,19 @@ final class ImportedTiger: ModelCreature {
 
     /// the least turn, in radians, that it makes with a turn clip on the spot: past 45° a quarter turn brings it nearer
     static let spotTurnFrom: Float = 0.8
+    /// with the 45° turn clips, the least turn made on the spot: past 22.5° a 45° turn brings it nearer
+    static let spotTurnFromWithQuarter: Float = 0.4
+    private var hasQuarterTurns: Bool { clipMove("turn.L45") != nil && clipMove("turn.R45") != nil }
+    /// `rootMotionClip` samples the whole clip on every call; the tiger asks for the same few clips every step, so
+    /// their totals are kept here (the size, and so the scale, of a tiger does not change once it is made)
+    private var clipMoves: [String: (yaw: Float, travel: V3, duration: Float)?] = [:]
+    private func clipMove(_ name: String) -> (yaw: Float, travel: V3, duration: Float)? {
+        if let known = clipMoves[name] { return known }
+        let m = rootMotionClip(name)
+        clipMoves[name] = .some(m)
+        return m
+    }
+    private var spotTurnFrom: Float { hasQuarterTurns ? ImportedTiger.spotTurnFromWithQuarter : ImportedTiger.spotTurnFrom }
     /// the change of heading, in radians, past which a walking stride curves with `walk.L` / `walk.R` (30° each)
     static let curveFrom: Float = 0.3
     /// how fast the straight walk may trim its heading between curving strides, radians a second
@@ -515,6 +531,9 @@ final class ImportedTiger: ModelCreature {
         }
         var want: Float = 0
         var wantYaw = yaw
+        // the heading straight to the goal, before the trunks' push: a turn on the spot aims at this, since the push
+        // depends on the point just ahead of it and would swing round with every turn it made
+        var goalYaw = yaw
         // the goal lies inside the curve it can walk: it would circle it for ever, so it turns on the spot instead
         var goalInsideCurve = false
         let f = V3(sin(yaw), 0, cos(yaw))
@@ -522,6 +541,7 @@ final class ImportedTiger: ModelCreature {
             let to = goal - pos
             let d = (to.x * to.x + to.z * to.z).squareRoot()
             wantYaw = atan2(to.x, to.z)
+            goalYaw = wantYaw
             // round the trunks, not through them, unless it is going to one
             var push = V3.zero
             let ahead = pos + f * (0.6 * k)
@@ -561,14 +581,15 @@ final class ImportedTiger: ModelCreature {
         if resting && settle == .none { settleTo = restYaw }
         if let target = settleTo {
             let d = wrapAngle(target - yaw)
-            if abs(d) > (gaitTurned ? ImportedTiger.spotTurnFrom : 0.06) {
+            if abs(d) > (gaitTurned ? spotTurnFrom : 0.06) {
                 wantYaw = target
             } else if resting {
                 turned = true
             }
         }
         let dyaw = wrapAngle(wantYaw - yaw)
-        if startGait(dyaw: dyaw, want: &want, settling: settleTo != nil, room: room, dt: dt) { return }
+        let spotDyaw = settleTo != nil ? dyaw : wrapAngle(goalYaw - yaw)
+        if startGait(dyaw: dyaw, spotDyaw: spotDyaw, want: &want, settling: settleTo != nil, room: room, dt: dt) { return }
         let turning = (leg == .walk && alarmLeft <= 0) || settleTo != nil
         // walking, it turns no tighter than a curve of radius `turnRadius` at the speed it goes, so the planted paws
         // are not swept round under it; settling on the spot keeps the old rate until turn clips with root motion exist
@@ -653,7 +674,8 @@ final class ImportedTiger: ModelCreature {
     /// a turn on the spot (`turn.L90` ... `turn.R180`) when it stands and must face well away; `walk.start` when it
     /// stands and means to walk ahead; `walk.stop` at the start of a stride when it means to stop, timed so that it
     /// comes to rest at its goal. Without those clips in the asset it does nothing and the old steering goes on.
-    private func startGait(dyaw: Float, want: inout Float, settling: Bool, room: Room, dt: Float) -> Bool {
+    private func startGait(dyaw: Float, spotDyaw: Float, want: inout Float, settling: Bool, room: Room, dt: Float) -> Bool {
+        sinceTurn += dt
         let still = speed < 0.12 * pace
         let free = alarmLeft <= 0
         // the stride: where the walk is in its cycle, and whether it has just begun a new one
@@ -667,11 +689,18 @@ final class ImportedTiger: ModelCreature {
         }
         // turn on the spot, only when the clip's turn brings it nearer the heading it wants (a quarter turn for more
         // than 45°, a half turn past 135°), so it never turns back and forth; what is left it walks off in a curve
-        if still && free && abs(dyaw) > ImportedTiger.spotTurnFrom && (settling || leg == .walk) {
-            let left = dyaw > 0
-            let name = abs(dyaw) > 2.36 ? (left ? "turn.L180" : "turn.R180") : (left ? "turn.L90" : "turn.R90")
-            if hasClip(name) && rootMotionClip(name) != nil {
+        // and not straight back the way it has just turned, unless the change is big
+        let reversing = sinceTurn < 4 && (spotDyaw > 0) != (lastTurnLeft) && abs(spotDyaw) < 1.2
+        if still && free && abs(spotDyaw) > spotTurnFrom && (settling || leg == .walk) && !reversing {
+            let left = spotDyaw > 0
+            let a = abs(spotDyaw)
+            // the clip whose turn lands nearest the heading it wants: 45° up to 67.5°, 90° up to 135°, then 180°
+            let name = a > 2.36 ? (left ? "turn.L180" : "turn.R180")
+                : (a > 1.18 || !hasQuarterTurns) ? (left ? "turn.L90" : "turn.R90") : (left ? "turn.L45" : "turn.R45")
+            if hasClip(name) && clipMove(name) != nil {
                 beginGait(name, rate: 1, fade: ImportedTiger.turnFade)
+                lastTurnLeft = left
+                sinceTurn = 0
                 return true
             }
         }
@@ -680,21 +709,22 @@ final class ImportedTiger: ModelCreature {
         let to = goal - pos
         let d = (to.x * to.x + to.z * to.z).squareRoot()
         // start walking
-        if leg == .walk && still && free && abs(dyaw) <= ImportedTiger.spotTurnFrom && want > 0.25 * pace,
-           let st = rootMotionClip("walk.start"), d > st.travel.z + 0.4 * k, curveArcFitsRoom(st, room: room) {
+        if leg == .walk && still && free && (abs(spotDyaw) <= spotTurnFrom || reversing) && want > 0.25 * pace,
+           let st = clipMove("walk.start"), d > st.travel.z + 0.4 * k, curveArcFitsRoom(st, room: room) {
             gaitTurned = false
             beginGait("walk.start", rate: w > 1e-4 ? clampf(pace / w, 0.3, 2) : 1, fade: 0.15)
             return true
         }
         // stop at the start of a stride, so the stop begins where the walk is
         guard currentClip == "walk", fade >= 1, speed > 0.25 * pace,
-              let sp = rootMotionClip("walk.stop"), let wc = compiled.asset.clips["walk"] else { return false }
+              let sp = clipMove("walk.stop"), let wc = compiled.asset.clips["walk"] else { return false }
         let stride = w * wc.duration
         let arriving = leg == .walk && free && waypoints.isEmpty && d < sp.travel.z + 0.5 * stride
         // a big change of heading is not walked round: like a real cat it stops, turns with a turn clip, and walks
         // on (a plain walk spun round that far would sweep its planted paws sideways)
-        let bigTurn = leg == .walk && free && abs(dyaw) > ImportedTiger.spotTurnFrom
-            && rootMotionClip(dyaw > 0 ? "turn.L90" : "turn.R90") != nil
+        // (it stops for a turn of more than 45°; smaller changes it walks off, and the 45° turn is for when it stands)
+        let bigTurn = leg == .walk && free && abs(spotDyaw) > ImportedTiger.spotTurnFrom && !reversing
+            && clipMove(spotDyaw > 0 ? "turn.L90" : "turn.R90") != nil
         let halting = leg != .walk || !free || bigTurn
         guard arriving || halting else {
             // walking on: a bigger change of heading is one stride of a curving walk, at the start of a stride
@@ -705,7 +735,7 @@ final class ImportedTiger: ModelCreature {
                 // every step, so an arc that leaves it is clamped against the wall mid-stride while the pose
                 // keeps walking its curve — the planted paws then slide at the clamped-away speed. When the
                 // arc does not fit, the stride is walked the ordinary way (the curve rule in `move`) instead.
-                if let totals = rootMotionClip(name), curveArcFitsRoom(totals, room: room) {
+                if let totals = clipMove(name), curveArcFitsRoom(totals, room: room) {
                     arcBlocked = false
                     beginGait(name, rate: w > 1e-4 ? clampf(speed / w, 0.3, 2) : 1, fade: 0)
                     return true
