@@ -538,6 +538,11 @@ open class ModelPlace: Habitat {
 
     open func step(dt: Float, t: Float) {}
 
+    /// After every cell has its character: light that falls on whole surfaces and the sky behind the cells, per
+    /// cell. The default leaves both as they are; a scene overrides it for its own finish pass (water reflections,
+    /// for one). Open so a subclass's override is called through `Habitat`.
+    open func finish(_ buf: CellBuffer, backdrop: inout [V3], t: Float) {}
+
     /// A slow sway of the eye plus the flight drift, kept above the ground, as the test place does.
     open func look(_ t: Float) {
         let tt = t.isFinite ? t : 0

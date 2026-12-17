@@ -1315,6 +1315,10 @@ runFootChecks()
 
 runRootMotionChecks()
 
+// MARK: (u) water mirror reflection coordinates
+
+runWaterMirrorChecks()
+
 if failures > 0 {
     print("\(failures) check(s) failed")
     exit(1)
