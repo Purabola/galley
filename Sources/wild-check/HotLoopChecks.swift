@@ -45,9 +45,22 @@ private struct HLHash {
     }
 }
 
-private func hlHashScene(placeKey: String, seed: UInt64, time: Double) -> (hash: UInt64, cells: Int, glyphs: Int)? {
+/// Every species off, or only `only` on (count 1): so a hash does not move when an animal's behaviour is changed on
+/// purpose. The Jungle hash checks the place's raster alone; the test dog (a test fixture with the base
+/// `ModelCreature` behaviour) checks the skinning loops.
+private func hlOptions(only: String?) -> SceneOptions {
+    var o = SceneOptions()
+    for type in Creatures.all {
+        let k = type.species.key
+        o.species[k] = k == only ? SpeciesOptions(on: true, count: 1, spread: 0) : SpeciesOptions(on: false)
+    }
+    return o
+}
+
+private func hlHashScene(placeKey: String, seed: UInt64, time: Double,
+                         options: SceneOptions = SceneOptions()) -> (hash: UInt64, cells: Int, glyphs: Int)? {
     guard let place = Places.all.first(where: { $0.place.key == placeKey }) else { return nil }
-    let scene = WildScene(place: place, grid: Grid(cols: 230, rows: 75, cellAspect: 2), seed: seed, options: SceneOptions())
+    let scene = WildScene(place: place, grid: Grid(cols: 230, rows: 75, cellAspect: 2), seed: seed, options: options)
     let steps = Int((time * 60.0).rounded())
     for _ in 0..<steps { scene.advance(1.0 / 60.0) }
     scene.render()
@@ -165,16 +178,21 @@ private func hlHashDirect() -> UInt64 {
 }
 
 func runHotLoopChecks() {
-    // Values computed on master b3c92b2 before the hot-loop change (see the comment at the top). The Jungle's 5 s
-    // and 60 s values were re-taken on 4b1c5c4 + f98facb (same raster code, proven identical at 0 s, 20 s and in
-    // the synthetic check): the tiger's behaviour (f99abe1) and its new clips (f98facb) changed where it is at
-    // those times. Re-take these values whenever an animal's behaviour, an asset or the scenery cache's
-    // tolerance changes the frames on purpose; a change only to the hot loops must never need it.
+    // The Jungle (place only) and skinned-dog values were taken on 2e2f5be, after the hot-loop change was proven
+    // bit-identical to b3c92b2 (the jungle-with-animals and test-place hashes at the time, and the synthetic raster
+    // check). They hold animals' behaviour out of the hash, so re-take them only when the place's art, its assets,
+    // the test dog fixture or the scenery cache's tolerance changes the frames on purpose.
     let expectedJungle: [(Double, UInt64)] = [
-        (0, 0x949d_9bdb_ab80_bc12),
-        (5, 0x80d3_741f_9a37_a8d2),
-        (20, 0x6e02_1f88_111d_7d2f),
-        (60, 0xd94d_3560_7304_05a8),
+        (0, 0xe6a5_3af7_4a9d_c4fe),
+        (5, 0x1769_2d6e_3bd0_6480),
+        (20, 0xc088_e64f_becc_a5a7),
+        (60, 0x83f9_23fc_4d98_bd1b),
+    ]
+    let expectedDog: [(Double, UInt64)] = [
+        (0, 0xd8a6_6930_16b5_ebfe),
+        (5, 0x6d9d_8249_2a7b_f189),
+        (20, 0xf0d7_ae2a_11dc_fbfe),
+        (60, 0x8fc5_e897_d6d4_195a),
     ]
     let expectedTest: [(Double, UInt64)] = [
         (0, 0x7d9b_c860_d8e7_b3b6),
@@ -188,7 +206,7 @@ func runHotLoopChecks() {
         var allOK = true
         var parts: [String] = []
         for (t, want) in expectedJungle {
-            guard let got = hlHashScene(placeKey: "jungle", seed: 12_345, time: t) else {
+            guard let got = hlHashScene(placeKey: "jungle", seed: 12_345, time: t, options: hlOptions(only: nil)) else {
                 allOK = false
                 parts.append("t=\(Int(t)) no jungle place")
                 continue
@@ -197,7 +215,23 @@ func runHotLoopChecks() {
             if !ok { allOK = false }
             parts.append("t=\(Int(t)) \(String(got.hash, radix: 16)) (\(got.glyphs) glyphs) \(ok ? "ok" : "want \(String(want, radix: 16))")")
         }
-        expect(allOK, "hot loops identical jungle", "230x75 seed 12345: " + parts.joined(separator: ", "))
+        expect(allOK, "hot loops identical jungle", "230x75 seed 12345, place only (no animals): " + parts.joined(separator: ", "))
+    }
+
+    do {
+        var allOK = true
+        var parts: [String] = []
+        for (t, want) in expectedDog {
+            guard let got = hlHashScene(placeKey: "test", seed: 12_345, time: t, options: hlOptions(only: "testdog")) else {
+                allOK = false
+                parts.append("t=\(Int(t)) no test place")
+                continue
+            }
+            let ok = got.hash == want && got.glyphs > 0
+            if !ok { allOK = false }
+            parts.append("t=\(Int(t)) \(String(got.hash, radix: 16)) (\(got.glyphs) glyphs) \(ok ? "ok" : "want \(String(want, radix: 16))")")
+        }
+        expect(allOK, "hot loops identical skinned dog", "230x75 seed 12345, one test dog: " + parts.joined(separator: ", "))
     }
 
     do {

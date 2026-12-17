@@ -691,7 +691,11 @@ final class ImportedTiger: ModelCreature {
               let sp = rootMotionClip("walk.stop"), let wc = compiled.asset.clips["walk"] else { return false }
         let stride = w * wc.duration
         let arriving = leg == .walk && free && waypoints.isEmpty && d < sp.travel.z + 0.5 * stride
-        let halting = leg != .walk || !free
+        // a big change of heading is not walked round: like a real cat it stops, turns with a turn clip, and walks
+        // on (a plain walk spun round that far would sweep its planted paws sideways)
+        let bigTurn = leg == .walk && free && abs(dyaw) > ImportedTiger.spotTurnFrom
+            && rootMotionClip(dyaw > 0 ? "turn.L90" : "turn.R90") != nil
+        let halting = leg != .walk || !free || bigTurn
         guard arriving || halting else {
             // walking on: a bigger change of heading is one stride of a curving walk, at the start of a stride
             if ImportedTiger.curveStrides && strideStart && leg == .walk && free && abs(dyaw) > ImportedTiger.curveFrom {
