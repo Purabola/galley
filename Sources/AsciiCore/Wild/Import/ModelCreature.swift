@@ -429,6 +429,8 @@ open class ModelCreature: Creature {
     public var lookWeight: Float = 0
     /// how far the aim may turn `head` (the neck takes up to 55% of that), radians
     public var aimLimit: Float = 0.7
+    /// Small surface features may need relief to stay visible against a raised brow.
+    var featureRelief: Float { 0 }
     /// a multiplier on clip playback (the base behaviour's gait scale is on top of it)
     public var playback: Float = 1
     /// the look rules: ramp, marks, feature glyphs and colour floors, overridable per species
@@ -1587,7 +1589,10 @@ open class ModelCreature: Creature {
                     let ub = ib < mesh.uvs.count ? mesh.uvs[ib] : SIMD2<Float>(0, 0)
                     let u = (ua.x.isFinite ? ua.x : 0) * 0.5 + (ub.x.isFinite ? ub.x : 0) * 0.5
                     let v = (ua.y.isFinite ? ua.y : 0) * 0.5 + (ub.y.isFinite ? ub.y : 0) * 0.5
-                    pen.thread(a.s, b.s, lumA: a.lum, lumB: b.lum, par: V3(u, v, threadCode), part: part)
+                    // Flat threads have no texture lookup. Carry their projected
+                    // tangent so a whisker can follow the curve through the grid.
+                    let par = threadCode < 0 ? V3(b.s.x - a.s.x, b.s.y - a.s.y, threadCode) : V3(u, v, 0)
+                    pen.thread(a.s, b.s, lumA: a.lum, lumB: b.lum, par: par, part: part)
                 }
             } else {
                 if vtxScratch.count < n {
@@ -1676,7 +1681,14 @@ open class ModelCreature: Creature {
                 let lum = shadeLum(wn, at: wp, z: proj.z, cam: cam, light: light, amb: amb, sun: sun, face: face)
                 let u = feat.uv.x.isFinite ? feat.uv.x : 0
                 let v = feat.uv.y.isFinite ? feat.uv.y : 0
-                pen.dot(proj, lum: lum, par: V3(u, v, Float(kind)), part: part)
+                var dot = proj
+                // Include grazing angles within one row of the silhouette. A
+                // profile eye can lie just behind its brow at the cell centre.
+                let rowHeight = proj.z / max(camFocal, 1)
+                if featureRelief > 0, !pen.isShadowMap, simd_dot(wn, cam.pos - wp) >= -rowHeight {
+                    dot.z -= min(featureRelief * s, rowHeight)
+                }
+                pen.dot(dot, lum: lum, par: V3(u, v, Float(kind)), part: part)
             }
         }
     }
@@ -1731,7 +1743,7 @@ open class ModelCreature: Creature {
         return ModelCreature.sampleRGB(tex, uv)
     }
 
-    private func maskColor(at uv: SIMD2<Float>) -> V3 {
+    final func maskColor(at uv: SIMD2<Float>) -> V3 {
         guard let tex = compiled.asset.mask, tex.width > 0, tex.height > 0, tex.pixels.count >= 4 else { return .zero }
         return ModelCreature.sampleRGB(tex, uv)
     }
@@ -1758,7 +1770,7 @@ open class ModelCreature: Creature {
     /// animal only where this part stands in front of the neighbour by a real depth gap (`look.partGap` of the
     /// animal's size), never along a seam where parts meet. `Shade.rim` itself still shows a rim at every part seam,
     /// which is what the hand-drawn animals want.
-    private func modelRim(_ patch: Patch, lum l: Float, gap: Float, below: Float) -> UInt8? {
+    final func modelRim(_ patch: Patch, lum l: Float, gap: Float, below: Float) -> UInt8? {
         let e = patch.rim()
         guard e.edge else { return nil }
         var inFront = false

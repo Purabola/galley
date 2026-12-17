@@ -1,6 +1,6 @@
 """The tiger's mask, as functions of a surface point: position P, normal N, part name, cap flag (numpy arrays).
 
-Red: bold stripes, hard-edged. Green: the big pale areas, hard-edged. Blue: eye 255, nose 170, lip line 85.
+Red: bold stripes, hard-edged. Green: coat light, gold below 0.5 and pale above it. Blue: eye 255, nose 170, lip line 85.
 Evaluated per texel of the final mesh (build_mesh.py), so edges are crisp and each mark sits only on its own part.
 """
 import numpy as np
@@ -18,28 +18,44 @@ def bone(n):
     return spec.BONES[n][0], spec.BONES[n][1]
 
 
-# flank stripes, few and irregular (owner pass, 2026-12-15): each is a dict of
-#   y0 (y at the spine), sl (slant per radian of phi), pst/pend (start/end angle down from the spine),
-#   w (half width at the spine: 5-8 cm marks), wob (wobble amplitude, frequency),
-#   fork (angle where a branch leaves, branch slant, branch end, branch width share) or None,
-#   gap (phi range where the stripe is broken) or None
-STRIPES = [
-    dict(y0=-0.300, sl=0.04, pst=0.30, pend=1.10, w=0.025, wob=(0.010, 3.1), fork=None, gap=None),                 # shoulder, short
-    dict(y0=-0.150, sl=0.08, pst=0.00, pend=1.55, w=0.030, wob=(0.018, 2.2), fork=None, gap=(0.92, 1.10)),         # broken
-    dict(y0=0.010, sl=0.11, pst=0.00, pend=1.72, w=0.038, wob=(0.022, 1.7), fork=(0.95, -0.07, 1.50, 0.6), gap=None),   # long, forks forward
-    dict(y0=0.165, sl=0.05, pst=0.00, pend=1.40, w=0.016, wob=(0.012, 2.8), fork=None, gap=None),                  # doubled pair, front
-    dict(y0=0.225, sl=0.06, pst=0.10, pend=1.05, w=0.015, wob=(0.012, 2.8), fork=None, gap=None),                  # doubled pair, back
-    dict(y0=0.360, sl=0.03, pst=0.00, pend=1.75, w=0.040, wob=(0.025, 1.4), fork=None, gap=None),                  # the boldest
-    dict(y0=0.500, sl=0.13, pst=0.00, pend=1.25, w=0.028, wob=(0.010, 3.4), fork=None, gap=None),                  # short, steep
-    dict(y0=0.610, sl=-0.03, pst=0.00, pend=1.60, w=0.034, wob=(0.018, 2.0), fork=(0.85, -0.09, 1.35, 0.55), gap=None),  # forks forward
-    dict(y0=0.765, sl=-0.09, pst=0.00, pend=1.00, w=0.027, wob=(0.012, 2.6), fork=None, gap=(0.50, 0.62)),         # rump, broken
-    dict(y0=0.875, sl=-0.12, pst=0.05, pend=0.75, w=0.021, wob=(0.008, 3.0), fork=None, gap=None),                 # rump, short
+# Curves on the skin in rest space. Each stop is (height, distance back, half width).
+# The shapes follow the shoulder blade, arch over the ribs and turn along the hock.
+BRUSH = [
+    [(1.17,-.61,.023),(1.08,-.56,.032),(.99,-.53,.020),(.89,-.56,.016),(.78,-.53,.002)],
+    [(1.16,-.53,.022),(1.07,-.46,.026),(.93,-.43,.008)],
+    [(1.16,-.45,.028),(1.04,-.37,.029),(.93,-.35,.017),(.80,-.39,.023),(.68,-.45,.003)],
+    [(.93,-.35,.009),(.85,-.32,.012),(.78,-.34,.002)],
+    [(1.13,-.31,.032),(1.01,-.23,.030),(.90,-.21,.016),(.77,-.23,.026),(.65,-.30,.010),(.56,-.29,.001)],
+    [(.80,-.22,.014),(.71,-.19,.009),(.64,-.22,.001)],
+    [(1.03,-.19,.002),(.96,-.14,.018),(.86,-.115,.014),(.76,-.12,.001)],
+    [(1.13,-.13,.034),(.95,-.055,.029),(.76,-.06,.025),(.61,-.10,.009),(.52,-.08,.002)],
+    [(.53,-.027,.022),(.65,-.01,.015),(.76,-.024,.001)],
+    [(1.08,.027,.022),(.96,.077,.030),(.84,.07,.018),(.72,.053,.022),(.61,.088,.002)],
+    [(.88,.075,.013),(.80,.12,.011),(.72,.14,.001)],
+    [(1.14,.19,.033),(.96,.206,.028),(.85,.184,.019),(.75,.21,.015),(.66,.24,.001)],
+    [(.51,.15,.016),(.61,.164,.022),(.68,.144,.004)],
+    [(1.07,.286,.012),(.94,.31,.021),(.87,.289,.006)],
+    [(1.08,.376,.032),(.95,.396,.035),(.82,.356,.029),(.71,.34,.020),(.58,.37,.003)],
+    [(.88,.374,.009),(.79,.294,.013),(.72,.274,.002)],
+    [(1.11,.52,.022),(.995,.532,.027),(.86,.468,.018),(.79,.46,.002)],
+    [(1.12,.66,.030),(.97,.652,.038),(.85,.57,.034),(.74,.55,.017),(.66,.57,.002)],
+    [(.94,.643,.012),(.86,.65,.017),(.756,.608,.002)],
+    [(1.09,.772,.027),(.98,.763,.025),(.85,.72,.021),(.76,.674,.028),(.64,.586,.017),(.55,.55,.002)],
+    [(1.07,.854,.019),(.94,.87,.033),(.81,.813,.027),(.716,.745,.023),(.63,.661,.001)],
+    [(.865,.923,.002),(.77,.87,.018),(.69,.812,.027),(.61,.722,.024),(.56,.66,.002)],
+    [(.67,.88,.006),(.59,.816,.023),(.54,.75,.017),(.48,.685,.001)],
+    [(.58,-.211,.002),(.49,-.26,.019),(.425,-.33,.018),(.41,-.38,.001)],
+    [(.51,-.18,.005),(.416,-.24,.016),(.363,-.292,.016),(.34,-.34,.002)],
+    [(.51,.858,.025),(.46,.804,.016),(.425,.769,.001)],
+    [(.432,.91,.019),(.396,.84,.012),(.362,.806,.001)],
 ]
+
+
 TAIL_RINGS = [0.18, 0.31, 0.43, 0.54, 0.64, 0.73, 0.81]
 
 
 # eye shape: half width along the eye, half height, the rim's outer edge as a multiple of the almond, the slant
-EYE_HW, EYE_HH, EYE_RIM, EYE_SLANT = 0.034, 0.019, 1.45, 0.12
+EYE_HW, EYE_HH, EYE_RIM, EYE_SLANT = 0.031, 0.015, 1.73, 0.29
 
 
 def eye_frame(P, e):
@@ -83,52 +99,25 @@ def fields(P, N, part, cap):
     zc = 0.62 + 0.05 * np.clip((0.2 - Y) / 0.6, 0, 1)
     phi = np.arctan2(AX, Z - zc)
     body = is_["body"]
-    def width(ph, pst, pend, w):
-        u = np.clip((ph - pst) / (pend - pst), 0, 1)
-        taper = (1 - u) ** 0.75                                  # widest at the spine, thinning down the side
-        tip = np.sqrt(np.clip((pend - ph) / 0.15, 0, 1))         # rounded lower end
-        top = np.sqrt(np.clip((ph - pst) / 0.10, 0, 1)) if pst > 0 else 1.0
-        return w * (0.18 + 0.82 * taper) * tip * top * (ph > pst - 0.02) * (ph < pend)
+    hide = body | legF | legB
+    # Bias each side separately, but join the stripes over the spine.
+    for i, path in enumerate(BRUSH):
+        stops = sorted(path)
+        z, y, w = np.array(stops).T
+        take = hide & (Z >= z[0]) & (Z <= z[-1]) & (np.abs(Y - y.mean()) < .29)
+        h = Z[take]
+        bend = .009 * np.sin(37*h + i) + .003 * np.sin(92*h + i)
+        offset = .014 * np.tanh(X[take] / .09) * np.sin(3.7*i + 6*h)
+        distance = np.abs(Y[take] - np.interp(h, z, y) - bend - offset)
+        red[take] = np.maximum(red[take], np.interp(h, z, w) - distance)
 
-    flank = body & (Y > -0.42) & ~((Y > 0.6) & (Z < 0.75) & (AX > 0.09))   # the haunch keeps its own arcs
-    for k, S in enumerate(STRIPES):
-        y0s = S["y0"] + 0.02 * np.tanh(X / 0.06) * (1 if k % 2 else -1)   # the two sides differ, joined over the spine
-        a, f = S["wob"]
-        yc = y0s + S["sl"] * phi + a * np.sin(f * phi + 7 * S["y0"])
-        ww = width(phi, S["pst"], S["pend"], S["w"])
-        if S["gap"]:
-            g0, g1 = S["gap"]
-            ww = np.where((phi > g0) & (phi < g1), -1.0, ww)
-        mark(flank, ww - np.abs(Y - yc))
-        if S["fork"]:
-            pf, slb, pendb, share = S["fork"]
-            ycf = y0s + S["sl"] * pf + a * np.sin(f * pf + 7 * S["y0"])
-            ycb = ycf + slb * (phi - pf)
-            wb = S["w"] * share * np.sqrt(np.clip((phi - pf) / 0.12, 0, 1)) * np.clip(1 - (phi - pf) / (pendb - pf), 0, 1) ** 0.6
-            mark(flank & (phi > pf) & (phi < pendb), wb - np.abs(Y - ycb))
-    # neck: two stripes down the side from the nape
-    for (y0, w, pend) in ((-0.47, 0.024, 1.25), (-0.585, 0.020, 1.05)):
-        yc = y0 + 0.06 * phi
-        mark(body & (Y < -0.36) & (Z > 0.62) & (phi < pend), w * (0.6 + 0.4 * np.clip(1 - (phi / pend) ** 2, 0, 1)) - np.abs(Y - yc))
-    # haunch and thigh: arcs round the hip, open to the front
-    r = np.hypot(Y - 0.60, Z - 0.80)
-    haunch = (legB | (body & (Z < 0.75))) & (Y > 0.6) & (AX > 0.09)
-    for (r0, w) in ((0.21, 0.022), (0.29, 0.024), (0.37, 0.022)):
-        mark(haunch, w - np.abs(r - r0))
-    # hind shins: two bars on the back
-    for s, sx in (("L", 1), ("R", -1)):
-        a, b = bone(f"leg.B{s}.1")
-        t, d = seg_param(P, a, b)
-        sel = is_[f"leg.B{s}"] & (N[:, 1] > 0.0) & (t > 0.2) & (t < 1.0) & (Z < 0.5)
-        for (t0, w) in ((0.45, 0.020), (0.80, 0.018)):
-            mark(sel, w - np.abs((t - t0) * 0.34))
-    # fore legs: two bars on the back and inner side of the forearm
-    for s, sx in (("L", 1), ("R", -1)):
-        a, b = bone(f"leg.F{s}.2")
-        t, d = seg_param(P, a, b)
-        sel = is_[f"leg.F{s}"] & ((N[:, 1] > 0.2) | (N[:, 0] * sx < -0.3)) & (t > 0) & (t < 0.7)
-        for (t0, w) in ((0.15, 0.018), (0.45, 0.017)):
-            mark(sel, w - np.abs((t - t0) * 0.34))
+    # Cream toe caps with short clefts, widening at the sole.
+    foot = (legF | legB) & (Z < .12)
+    front = np.where(legF, -.365, .756)
+    toe = foot & (Y < front + .034 - .51 * Z)
+    for gap in (-.043, 0, .043):
+        mark(toe, .011 - .065 * Z - np.abs(AX - .156 - gap - .065 * Z))
+
     # tail: rings, and a black tip
     s_tail = np.full(n, 9.0); best = np.full(n, 9.0); acc = 0.0
     for i in range(6):
@@ -176,19 +165,19 @@ def fields(P, N, part, cap):
     mark(ears & (N[:, 1] > 0.1), np.full(n, 0.02))
 
     # green: the big pale areas
-    green = np.zeros(n, bool)
-    bl = 1.9 + 0.12 * np.sin(Y * 6 + 1) + 0.25 * np.clip((Y - 0.45) / 0.3, 0, 1)
+    green = toe.copy()
+    bl = 2.04 + 0.12 * np.sin(Y * 6 + 1) + 0.25 * np.clip((Y - 0.45) / 0.3, 0, 1)
     green |= body & (phi > bl) & (Y > -0.5)
     green |= body & (Y < -0.36) & (Z < 0.84) & (AX < 0.12) & (N[:, 1] < -0.1)        # throat and chest
     for s, sx in (("L", 1), ("R", -1)):
-        green |= (is_[f"leg.F{s}"] | is_[f"leg.B{s}"]) & (N[:, 0] * sx < -0.35)       # inner legs
+        green |= (is_[f"leg.F{s}"] | is_[f"leg.B{s}"]) & ((N[:, 0] * sx < -0.68) & (Z > .15))       # inner legs
     green |= head & (Y < -0.86) & (Z < 0.895) & (AX < 0.075)                          # whisker pads
     green |= head & (Y < -0.83) & (Z < 0.95) & (AX > 0.028) & (N[:, 0] * sgn - N[:, 1] > 0.3)   # muzzle sides (outward faces only)
     green |= jaw                                                                       # chin (the lip edge is red)
     green |= head & (Y < -0.74) & (Z < 0.84) & (AX < 0.11)
     for sx in (1, -1):
         # the cheek ruff: big and clean, back onto the neck below the jaw line
-        q = (P - np.array((0.13 * sx, -0.72, 0.915))) / np.array((0.11, 0.13, 0.085))
+        q = (P - np.array((0.13 * sx, -0.72, 0.915))) / np.array((0.105, 0.102, 0.064))
         green |= (head | (body & (Y < -0.60))) & (X * sx > 0.05) & (np.linalg.norm(q, axis=1) < 1)
     # the eyes (owner pass, 2026-12-15): an almond of blue (the iris, 5 cm wide), a dark rim round it (red), and
     # clean white fur above and below it (green), so each eye reads as a multi-cell feature at 6 pt
@@ -202,6 +191,22 @@ def fields(P, N, part, cap):
     ear_spot = np.zeros(n, bool)
     for sx in (1, -1):
         ear_spot |= ears & (N[:, 1] > 0.1) & (np.linalg.norm((P - np.array((0.15 * sx, -0.655, 1.158))) * np.array((1, 1.6, 1)), axis=1) < 0.03)
+    # Light breaks above the orbital arch. A narrow dark tear runs down to each pad.
+    face = head & (Y < -.797)
+    mark(face & (Z < 1.024) & (Z > .939), .010 - np.abs(AX - (.042 + .32*(Z-.938))))
+    arch = 1.044 + .5 * (AX-.05) - 5.5 * (AX-.077)**2
+    green |= face & (AX > .033) & (AX < .125) & (Z > arch) & (Z < arch+.031) & ~near_eye
+    mark(face & (AX > .033) & (AX < .126), .010 - np.abs(Z-arch-.043))
+    # Claw-like cheek stripes fold back in towards the chin.
+    for z0, slope in ((.958, .38), (.918, .26), (.884, .16)):
+        flare = np.clip((AX-.068)/.065, 0, 1)
+        mark(head & (Y < -.716) & (AX > .068),
+             .014*flare - np.abs(Z - z0 - slope*(AX-.074) + 2.7*(AX-.091)**2))
+    # Dark shell, pale edging and a flash of white on the reverse of each ear.
+    mark(ears & (Z < 1.19), .01)
+    green |= ears & (Z >= 1.19)
+    # Nose leather: broad across the top and tapering to the philtrum.
+    mark(head & (Y < -.925) & (Z < .926), (.041 + .61 * (Z - .92)) - AX)
     stripe = red > 0
     stripe &= ~(green & body & (phi > bl))       # no stripes on the belly
     stripe &= ~ear_spot
@@ -226,5 +231,29 @@ def fields(P, N, part, cap):
             t, dd = seg_param(P, a, b)
             blue = np.where(head & (t >= -0.05) & (t <= 1.05) & (dd < 0.0075) & (blue == 0), 1 / 3, blue)
 
+    # Leave the lip line dark under a copper nose.
+    stripe &= ~((blue > .5) & (blue < .8))
+    # Hand-placed pools of light on the moving skin. The renderer combines this
+    # relief with actual sunlight. Tufts follow the sweep of the flank.
+    def wash(y, z, ry, rz):
+        return np.exp(-((Y-y)/ry)**2 - ((Z-z)/rz)**2)
+    relief = .28 + .48*np.clip((Z-.51)/.54, 0, 1)
+    relief += .42*wash(-.34,.88,.135,.21) - .22*wash(-.13,.77,.08,.18)
+    relief += .14*wash(.69,.94,.26,.19) - .16*wash(.45,.78,.12,.16)
+    relief += .12*N[:,2] - .10*N[:,1]
+    relief = np.where(legF | legB, .42 + .26*N[:,2] - .23*N[:,1], relief)
+    # Raking light down the front of the cannon bone onto the toes.
+    relief += legF * (.18 + .22*np.clip(-N[:,1]+.16,0,1))
+    # Cream inside the legs and under the ribs sits in deep reflected shade.
+    relief = np.where(green & (legF | legB | body), .10 + .19 * relief, relief)
+    relief = np.where(foot, .84+.28*N[:,2]-.18*N[:,1], relief)
+    relief = np.where(head | ears, .53 + .22*N[:,2] - .19*N[:,1], relief)
+    relief = np.where(tail, .57+.36*N[:,2], relief)
+    grain = np.sin(174*Z + 56*Y + 6*np.sin(13*Y+9*X)) * np.cos(117*Y - 70*X)
+    relief = np.clip(relief + .19*grain, 0, 1)
+    # The mask is Non-Color. Reserve a guard interval on either
+    # side of the palette boundary so filtering doesn't flip whole patches.
+    value = np.where(green, .57, .02) + .41 * relief
+    value = np.round(value*96)/96
     c = cap.astype(bool)
-    return np.where(c, 0, stripe).astype(float), np.where(c, 0, green).astype(float), np.where(c, 0, blue)
+    return np.where(c, 0, stripe).astype(float), np.where(c, 0, value), np.where(c, 0, blue)

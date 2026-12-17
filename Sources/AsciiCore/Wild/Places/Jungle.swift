@@ -46,12 +46,20 @@ final class Jungle: ModelPlace {
     private var poolR = SIMD2<Float>(1.4, 0.75)
 
     // a map of the pool from above, of how low anything is over it, for the rings it makes in the water
-    private let mapCols = 64, mapRows = 34
+    // sized in init to cover the whole pool (and the 1.15 margin `inPool` allows) at `mapCell`
+    private var mapCols = 160, mapRows = 88
     private let mapCell: Float = 0.06
-    private var map = CellBuffer(depths: 64, rows: 34)
-    private var seedAt = [SIMD2<Float>](repeating: .zero, count: 64 * 34)
-    private var seedD = [Float](repeating: .greatestFiniteMagnitude, count: 64 * 34)
+    private var map = CellBuffer(depths: 160, rows: 88)
+    private var seedAt = [SIMD2<Float>](repeating: .zero, count: 160 * 88)
+    private var seedD = [Float](repeating: .greatestFiniteMagnitude, count: 160 * 88)
     private var stirred = false
+
+    /// what is mirrored in the pool: for a cell of water, the cell of the animal seen in it
+    private let mirror = WaterMirror()
+    /// per cell, what `waterCell` drew there that the reflection must keep: 1 a ring crest, 2 the shore or shallows
+    private var waterTag: [UInt8] = []
+    /// the branches a climber sits on, drawn over the bark so the langur's branch reads
+    private var perches: [Landmark] = []
 
     // MARK: the sky
 
@@ -72,8 +80,16 @@ final class Jungle: ModelPlace {
             poolAt = w.at
             poolR = SIMD2(max(w.across.x, 0.3), max(w.across.y, 0.2))
         }
+        // the ring map spans the pool with its margin and a few cells to spare; every array matches it
+        mapCols = min(max(Int((2 * poolR.x * 1.15 / mapCell).rounded(.up)) + 4, 64), 256)
+        mapRows = min(max(Int((2 * poolR.y * 1.15 / mapCell).rounded(.up)) + 4, 34), 160)
+        map = CellBuffer(depths: mapCols, rows: mapRows)
+        map.undersides = true
+        seedAt = [SIMD2<Float>](repeating: .zero, count: mapCols * mapRows)
+        seedD = [Float](repeating: .greatestFiniteMagnitude, count: mapCols * mapRows)
 
         let trunks = room.landmarks(.trunk)
+        perches = room.landmarks(.perch)
         let n = layout.scenery.count
         roles = [Role](repeating: .other, count: n)
         axes = [Axis](repeating: Axis(x: 0, y: 0, z: 0, leanX: 0, leanZ: 0), count: n)
@@ -122,7 +138,7 @@ final class Jungle: ModelPlace {
                 }
             }
         }
-        for (number, top) in hi {
+        for (number, top) in hi.sorted(by: { $0.key < $1.key }) {
             let foot = lo[number] ?? (top - 4)
             let cx = (sx[number] ?? 0) / max(sn[number] ?? 1, 1)
             clumps[number] = Clump(foot: foot, height: max(top - foot, 0.5), phase: dice.range(0, TAU), cx: cx)
@@ -168,9 +184,9 @@ final class Jungle: ModelPlace {
 
     override var backdrop: Backdrop {
         let n = night, d = dusk
-        let top = Ink(0x15171A).mix(Ink(0x1C1416), d).mix(Ink(0x05080F), n)
-        let bottom = Ink(0x0A0A09).mix(Ink(0x0D0908), d).mix(Ink(0x020306), n)
-        let glow = Ink(r: 0.06, g: 0.055, b: 0.04).mix(Ink(r: 0.1, g: 0.05, b: 0.03), d).mix(Ink(r: 0.04, g: 0.05, b: 0.08), n)
+        let top = Ink(0x030302).mix(Ink(0x050302), d).mix(Ink(0x02030A), n)
+        let bottom = Ink(0x000000).mix(Ink(0x010000), d).mix(Ink(0x000102), n)
+        let glow = Ink(r: 0.018, g: 0.014, b: 0.008).mix(Ink(r: 0.03, g: 0.016, b: 0.008), d).mix(Ink(r: 0.02, g: 0.025, b: 0.04), n)
         let at = SIMD2<Float>(lerp(lerp(0.14, 0.05, d), 0.72, n), lerp(0.05, 0.08, n))
         return Backdrop(top: top, bottom: bottom, light: glow, lightCenter: at, lightRadius: lerp(0.8, 0.45, n), vignette: 0.5)
     }
@@ -212,6 +228,10 @@ final class Jungle: ModelPlace {
         if laneBand.count != laneCount { laneBand = [Float](repeating: -1, count: laneCount) } else {
             for k in laneBand.indices { laneBand[k] = -1 }
         }
+        let cells = buf.cols * buf.rows
+        if waterTag.count != cells { waterTag = [UInt8](repeating: 0, count: cells) } else {
+            for k in waterTag.indices { waterTag[k] = 0 }
+        }
         if let terrain = layout.terrain {
             drawSolid(buf, terrain, mat: Mat.ground, oid: ModelPlace.terrainOid)
         }
@@ -237,6 +257,99 @@ final class Jungle: ModelPlace {
             mapPool(cast)
         }
         if night > 0.3 { drawNight(buf, t) }
+    }
+
+    // MARK: after every cell is drawn
+
+    override func finish(_ buf: CellBuffer, backdrop: inout [V3], t: Float) {
+        mirror.update(buf, cam: cam, height: poolAt.y)
+        reflect(buf, t)
+        drawPerches(buf)
+    }
+
+    @inline(__always) private func put(_ buf: CellBuffer, _ i: Int, _ g: UInt8, _ c: V3) {
+        buf.glyph[i] = g
+        buf.color[i] = V3(clamp01(c.x), clamp01(c.y), clamp01(c.z))
+    }
+
+    /// The animal in the pool, laid on the water as broken horizontal strokes: gold where its coat is warm, cream
+    /// where it is pale, a dim steel teal where it is dark. A slow swell shifts each row a column or so, read only
+    /// from water cells, so the edge of the reflection frays. Ring crests, the shore and the shallows stay on top.
+    private func reflect(_ buf: CellBuffer, _ t: Float) {
+        let cols = buf.cols, rows = buf.rows
+        let tagged = waterTag.count == cols * rows
+        let day = 1 - nightNow
+        let gold = rgb(236, 138, 40), cream = rgb(236, 196, 128), steel = rgb(30, 92, 90)
+        for r in 0..<rows {
+            let swell = 1.2 * sin(Float(r) * 0.83 + t * 0.7) + 0.55 * sin(Float(r) * 2.3 - t * 1.25)
+            let dx = Int(swell.rounded())
+            for c in 0..<cols {
+                let i = r * cols + c
+                guard buf.mat[i] == Mat.water else { continue }
+                if tagged && waterTag[i] != 0 { continue }
+                var src = mirror.source(at: i)
+                let cc = c + dx
+                if dx != 0, cc >= 0, cc < cols, buf.mat[i + dx] == Mat.water { src = mirror.source(at: i + dx) }
+                guard let s = src, s >= 0, s < cols * rows else { continue }
+                // the water breaks the streaks into runs along the world, plus a few gaps that travel with the swell
+                let wp = buf.par[i]
+                let wx = wp.x.isFinite ? wp.x : 0, wz = wp.z.isFinite ? wp.z : 0
+                let runBand = Int((wz * 9).rounded(.down))
+                let runSeg = Int((wx * 2.6 + Float(runBand) * 0.61).rounded(.down))
+                if hash01(runSeg &* 5 &+ 3, runBand &+ 17) < 0.16 || sin(wx * 3.1 + wz * 11 - t * 0.9) > 0.86 {
+                    put(buf, i, 0, .zero)
+                    continue
+                }
+                let sc = buf.color[s]
+                let lum = sc.x * 0.3 + sc.y * 0.59 + sc.z * 0.11
+                if lum < 0.1 || buf.glyph[s] == 0 {
+                    // the dark of the coat: a low teal shadow, broken in runs
+                    if hash01(runSeg &+ 101, runBand &* 7 &+ 1) < 0.5 {
+                        put(buf, i, ch("-"), grade(steel * (0.28 * (0.7 + 0.3 * day))))
+                    } else {
+                        put(buf, i, 0, .zero)
+                    }
+                    continue
+                }
+                let tone = sc.x - sc.z > 0.12 ? gold : cream
+                let k = (0.42 + 0.4 * min(lum * 1.5, 1)) * (0.6 + 0.4 * day)
+                put(buf, i, lum > 0.4 ? ch("=") : ch("-"), grade(tone * k))
+            }
+        }
+    }
+
+    /// The branches a climber sits on, as one unbroken stroke over the bark, warm and a little brighter than it, so the
+    /// langur reads as sitting on something. Never over an animal, nor over anything that stands in front.
+    private func drawPerches(_ buf: CellBuffer) {
+        let cols = buf.cols, rows = buf.rows
+        let wood = rgb(170, 140, 102)
+        for pr in perches {
+            let a = pr.a, b = pr.b
+            guard simd_dot(a - cam.pos, cam.fwd) > 0.3, simd_dot(b - cam.pos, cam.fwd) > 0.3 else { continue }
+            let sa = cam.project(a), sb = cam.project(b)
+            guard sa.x.isFinite, sa.y.isFinite, sa.z.isFinite, sb.x.isFinite, sb.y.isFinite, sb.z.isFinite else { continue }
+            let dx = sb.x - sa.x, dy = sb.y - sa.y
+            let span = max(abs(dx), abs(dy))
+            guard span > 0, span < 400 else { continue }
+            let steps = Int(span.rounded(.up))
+            let g = strokeGlyph(dx, dy)
+            let fc = Float(cols), fr = Float(rows)
+            for k in 0...steps {
+                let u = Float(k) / Float(steps)
+                let fx = sa.x + dx * u, fy = sa.y + dy * u
+                guard fx >= 0, fy >= 0, fx < fc, fy < fr else { continue }
+                let x = Int(fx), y = Int(fy)
+                guard x < cols, y < rows else { continue }
+                let z = sa.z + (sb.z - sa.z) * u
+                let i = y * cols + x
+                let m = buf.mat[i]
+                if m == Mat.creature { continue }
+                if m != Mat.empty && buf.depth[i] < z - 0.3 { continue }
+                let f = cam.fog(z)
+                let sh = shaft(a + (b - a) * u)
+                put(buf, i, g, grade(lerp(wood, rgb(196, 158, 108), sh) * ((0.42 + 0.12 * sh) * (0.55 + 0.45 * f))))
+            }
+        }
     }
 
     // scratch for drawSolid: each vertex projected and lit once a frame
@@ -608,6 +721,17 @@ final class Jungle: ModelPlace {
         return (ch("\\"), tint * ((0.2 + 0.55 * inten) * day))
     }
 
+    /// A warm oblique shaft of sun, fixed in the world: 0 outside, up to about 1 in the middle of a slanted band that
+    /// runs from upper left to lower right, as the lanes do. Subdued; by day only, a little stronger in the low sun.
+    @inline(__always) private func shaft(_ p: V3) -> Float {
+        let day = 1 - nightNow
+        guard day > 0.05, p.x.isFinite, p.y.isFinite, p.z.isFinite else { return 0 }
+        let u = p.x + 0.75 * p.y - 0.35 * p.z
+        let m = u - 6.5 * (u / 6.5).rounded(.down)
+        let band = smooth(1.2, 2.0, m) * smooth(3.4, 2.5, m)
+        return band * day * (0.55 + 0.45 * duskNow) * (0.7 + 0.3 * vnoise(p.y * 0.8, p.x * 0.6 + 3))
+    }
+
     /// how bright each lane is this frame, one entry for every fourth diagonal, -1 until it is first needed
     private var laneBand: [Float] = []
     private var laneBase = 0
@@ -631,6 +755,18 @@ final class Jungle: ModelPlace {
         // the bank and the floor stand higher than the bed
         let bank = smooth(0.1, 0.42, p.y)
         let l = clamp01(buf.lum[i])
+        // the sloping amber ledge at the water's edge: a dense band of lit sand just outside the pool, by day,
+        // nearer and brighter where the eye is close
+        let lex = (p.x - poolAt.x) / poolR.x, lez = (p.z - poolAt.z) / poolR.y
+        let le = (lex * lex + lez * lez).squareRoot()
+        let ledge = smooth(0.98, 1.06, le) * smooth(1.42, 1.18, le) * (1 - nightNow) * (1 - 0.6 * bank)
+        if ledge > 0.25 {
+            let hl2 = hash01(laid.c &* 11 &+ 5, laid.r &* 3)
+            guard hl2 < 0.55 + 0.35 * ledge else { return (0, .zero) }
+            let amber = lerp(rgb(214, 128, 44), rgb(246, 190, 92), clamp01(l * 1.2 + 0.3 * hl2))
+            let g: UInt8 = hl2 < 0.3 ? ch("=") : hl2 < 0.6 ? ch(":") : ch("-")
+            return (g, grade(amber * ((0.3 + 0.35 * ledge) * fade * (0.8 + 0.2 * smooth(10, 4, at)))))
+        }
         // dry leaves on the floor and the edges of the bed
         let litter = (0.12 + 0.88 * bank) * 0.07
         let hl = hash01(laid.c &* 7 &+ 3, laid.r)
@@ -654,11 +790,17 @@ final class Jungle: ModelPlace {
         let e = (ex * ex + ez * ez).squareRoot()
         let damp = smooth(1.5, 1.05, e)
         b *= fade * (1 - 0.35 * damp)
+        // low warm light raking a few patches of the near sand, fixed to the world; the rest of the bed stays dim
+        let graze = (1 - bank) * (1 - damp) * (1 - nightNow) * smooth(9.5, 4, at)
+            * smooth(0.52, 0.74, vnoise(p.x * 0.42 + 1.7, p.z * 0.6 - 0.4))
+        b *= 1 + 0.45 * graze
         guard b > 0.3 else { return (0, .zero) }
-        let sand = lerp(rgb(168, 156, 132), rgb(108, 100, 80), max(bank, damp * 0.6))
+        let sh = shaft(p) * bank
+        var sand = lerp(rgb(168, 156, 132), rgb(108, 100, 80), max(bank, damp * 0.6))
+        sand = lerp(sand, rgb(236, 168, 64), min(0.75 * graze + 0.6 * sh, 0.85))
         let g: UInt8 = b > 0.75 && bank < 0.5 ? ch(":") : ch(".")
         // the sand at the eye's feet a little brighter: the near bed holds the picture's floor
-        let near = 1 + 0.35 * smooth(8.5, 3, at)
+        let near = (1 + 0.35 * smooth(8.5, 3, at)) * (1 + 0.4 * graze + 0.3 * sh)
         return (g, grade(sand * ((0.14 + 0.36 * min(b, 1.2)) * (1 - 0.25 * bank) * near)))
     }
 
@@ -667,14 +809,18 @@ final class Jungle: ModelPlace {
         let d = buf.depth[i]
         let f = cam.fog(d)
         let slate = rgb(96, 118, 128)
+        let steel = rgb(70, 94, 100)
+        let tagged = waterTag.count == buf.cols * buf.rows
         // the rings round anything that stands or lies in it
         if let rp = ripple(p.x, p.z), rp.d < 1.1 {
             if rp.d < 0.07 {
+                if tagged { waterTag[i] = 1 }
                 return (ch("~"), grade(rgb(170, 186, 196) * (0.55 * f)))
             }
             let phase = rp.d / 0.17 - t * 0.9
             let fr = phase - phase.rounded(.down)
             if fr < 0.24 {
+                if tagged { waterTag[i] = 1 }
                 let a = (1 - rp.d / 1.1)
                 let dx = p.x - rp.from.x, dz = p.z - rp.from.y
                 let tang = norm(V3(-dz, 0, dx), V3(1, 0, 0))
@@ -682,19 +828,69 @@ final class Jungle: ModelPlace {
                 return (strokeGlyph(s1.x - s0.x, s1.y - s0.y), grade(slate * ((0.25 + 0.55 * a) * f)))
             }
         }
-        // the far shore: a line where the water meets the bank
+        let cols = buf.cols, id = buf.oid[i]
+        // the far shore: a thin pale line where the water meets the bank, broken and uneven along it, with the
+        // bank's shadow a row under it
         if r > 0 {
-            let j = i - buf.cols
+            let j = i - cols
             let above = buf.mat[j]
-            if above != Mat.creature && (above != Mat.water || buf.oid[j] != buf.oid[i]) {
-                return (ch("_"), grade(slate * (0.42 * f)))
+            let poolAbove = above == Mat.water && buf.oid[j] == id
+            if above != Mat.creature && !poolAbove {
+                if tagged { waterTag[i] = 2 }
+                let hx = Int((p.x * 7 + 0.8 * sin(p.z * 5)).rounded(.down))
+                let h = hash01(hx &* 13 &+ 5, 41)
+                guard h > 0.2 else { return (0, .zero) }
+                let g: UInt8 = h < 0.62 ? ch("_") : h < 0.8 ? ch("-") : h < 0.92 ? ch("~") : ch(".")
+                return (g, grade(rgb(196, 190, 168) * ((0.34 + 0.2 * hash01(hx, 43)) * f)))
+            }
+            if r > 1 && poolAbove {
+                let j2 = j - cols
+                let above2 = buf.mat[j2]
+                if above2 != Mat.creature && !(above2 == Mat.water && buf.oid[j2] == id) {
+                    if tagged { waterTag[i] = 2 }
+                    let h = hash01(Int((p.x * 5).rounded(.down)) &+ 77, 47)
+                    guard h < 0.45 else { return (0, .zero) }
+                    return (h < 0.2 ? ch("_") : ch("-"), grade(steel * (0.2 * f)))
+                }
             }
         }
-        // the sky in it: a few long flat glints
-        let w = vnoise(p.x * 1.5 + t * 0.04, p.z * 6.5 - t * 0.03)
-        guard w > 0.64, (c + r) & 1 == 0 else { return (0, .zero) }
-        let g: UInt8 = w > 0.74 ? ch("~") : ch("-")
-        return (g, grade(slate * ((0.16 + 0.4 * (w - 0.6) / 0.4) * f)))
+        // the near edge: broken shallows over the sand
+        if r + 1 < buf.rows {
+            let j = i + cols
+            let below = buf.mat[j]
+            if below != Mat.creature && !(below == Mat.water && buf.oid[j] == id) {
+                if tagged { waterTag[i] = 2 }
+                let hx = Int((p.x * 6 + 0.5 * sin(p.z * 3)).rounded(.down))
+                let h = hash01(hx &* 7 &+ 3, 53)
+                guard h > 0.3 else { return (0, .zero) }
+                let g: UInt8 = h < 0.55 ? ch("~") : h < 0.8 ? ch(",") : ch(".")
+                return (g, grade(rgb(150, 156, 146) * ((0.2 + 0.2 * h) * f)))
+            }
+        }
+        // the body: short dashes of teal and cyan on wavering bands of depth, quiet dark between them, crowding
+        // towards the far shore; now and then a dash of the bank's orange light
+        let far = clamp01((poolAt.z + poolR.y - p.z) / (2 * poolR.y))
+        let bandF = p.z * 9 + 0.9 * sin(p.x * 1.1 + p.z * 2.3) + 0.4 * sin(p.x * 3.7 - t * 0.2)
+        let band = Int(bandF.rounded(.down))
+        // each band is cut into pieces of irregular length (about 2 to 14 cells), most of them dark
+        let hb = hash01(band &* 29 &+ 11, 59)
+        let run = p.x * (2.2 + 5.5 * hb) + Float(band) * 0.37 + t * 0.05
+        let seg = Int(run.rounded(.down))
+        let hs = hash01(seg &+ band &* 31, 61)
+        // pieces start a little late and end early, so neighbours never join into a ruler line
+        let fr = run - run.rounded(.down)
+        let inset = 0.05 + 0.15 * hash01(seg &* 7 &+ 1, band &+ 3)
+        guard fr > inset, fr < 1 - inset else { return (0, .zero) }
+        let on = 0.16 + 0.34 * far
+        guard hs < on else { return (0, .zero) }
+        let pick = hs / on
+        if pick < 0.12 {
+            return (ch("-"), grade(rgb(236, 132, 44) * ((0.42 + 0.2 * far) * f)))
+        }
+        if pick < 0.55 {
+            return (pick < 0.3 ? ch("=") : ch("-"), grade(rgb(60, 214, 200) * ((0.48 + 0.3 * far) * f)))
+        }
+        return (pick < 0.75 ? ch("~") : ch("-"), grade(rgb(34, 132, 128) * ((0.3 + 0.2 * far) * f)))
     }
 
     /// A sal trunk: its outline, and on the lit side a few vertical fissures of bark. Grey-brown and muted.
@@ -702,10 +898,27 @@ final class Jungle: ModelPlace {
         let l = clamp01(buf.lum[i])
         let f = cam.fog(buf.depth[i])
         let p = buf.par[i]
-        let bark = rgb(150, 138, 120)
-        let haze = 0.5 + 0.5 * f
+        // far trunks sink into a cool haze; a warm oblique shaft of sun crosses the bark, fixed in the world
+        let sh = shaft(p)
+        let bark = lerp(lerp(rgb(138, 112, 70), rgb(96, 92, 80), 0.45 * (1 - f)), rgb(240, 172, 60), 0.8 * sh)
+        let haze = (0.38 + 0.62 * f) * (1 + 0.6 * sh)
         let e = buf.rim(c, r)
         if e.edge {
+            // the outline breaks in irregular gaps, keyed to the height on the bark so they stay put
+            if p.y.isFinite {
+                let side = e.gx > 0 ? 1 : 0
+                let s1 = Int((p.y * 2.3 + hash01(k, 71) * 3).rounded(.down))
+                let s2 = Int((p.y * 5.1 + hash01(k, 79) * 2).rounded(.down))
+                if hash01(s1 &* 3 &+ side &+ k &* 19, 73) < 0.16 || hash01(s2 &+ side &* 7 &+ k, 83) < 0.08 {
+                    return (0, .zero)
+                }
+            }
+            // the lit edge of the bark, where the shaft or the sun falls on it, is dense and bright
+            if l > 0.6 || sh > 0.3 {
+                let hd = hash01(Int((p.y * 9).rounded(.down)) &+ k &* 13, 89)
+                let g: UInt8 = hd < 0.35 ? ch("#") : hd < 0.6 ? ch("%") : hd < 0.8 ? ch("=") : rimGlyph(e.gx, e.gy, round: false)
+                return (g, grade(bark * ((0.62 + 0.5 * l) * haze)))
+            }
             return (rimGlyph(e.gx, e.gy, round: false), grade(bark * ((0.5 + 0.5 * l) * haze)))
         }
         // sparse fissures of bark, more of them on the lit side
@@ -730,14 +943,14 @@ final class Jungle: ModelPlace {
     @inline(__always) private func culmCell(_ buf: CellBuffer, _ i: Int) -> (UInt8, V3) {
         let p = buf.par[i]
         let l = clamp01(buf.lum[i])
-        return (strokeGlyph(p.x, p.y), grade(rgb(138, 134, 88) * (0.3 + 0.62 * l)))
+        return (strokeGlyph(p.x, p.y), grade(rgb(188, 168, 62) * (0.34 + 0.62 * l)))
     }
 
     /// A bamboo leaf: a short stroke, a little greener than the culm and dimmer.
     @inline(__always) private func leafStroke(_ buf: CellBuffer, _ i: Int) -> (UInt8, V3) {
         let p = buf.par[i]
         let l = clamp01(buf.lum[i])
-        return (strokeGlyph(p.x, p.y), grade(rgb(122, 132, 80) * (0.25 + 0.5 * l)))
+        return (strokeGlyph(p.x, p.y), grade(rgb(176, 166, 58) * (0.32 + 0.55 * l)))
     }
 
     /// A spray of dry sal leaves: its outline, and inside a few leaf marks keyed to the world.
@@ -762,10 +975,16 @@ final class Jungle: ModelPlace {
     private func rockCell(_ buf: CellBuffer, _ c: Int, _ r: Int, _ i: Int) -> (UInt8, V3) {
         let l = clamp01(buf.lum[i])
         let f = cam.fog(buf.depth[i])
-        let pale = rgb(176, 170, 156)
-        let haze = 0.45 + 0.55 * f
+        let pale = lerp(rgb(176, 170, 156), rgb(124, 130, 136), 0.4 * (1 - f))
+        let haze = 0.35 + 0.65 * f
         let e = buf.rim(c, r)
         if e.edge {
+            // a lit edge, by day, is a dense warm run; the shaded edges stay thin
+            if l > 0.6 && nightNow < 0.6 {
+                let hd = hash01(c &* 7 &+ Int(buf.oid[i]), r &* 3)
+                let g: UInt8 = hd < 0.4 ? ch("#") : hd < 0.7 ? ch("%") : ch("=")
+                return (g, grade(lerp(pale, rgb(240, 168, 70), 0.7) * ((0.5 + 0.45 * l) * haze)))
+            }
             return (rimGlyph(e.gx, e.gy, round: false), grade(pale * ((0.42 + 0.4 * l) * haze)))
         }
         // a facet edge: the light steps between this cell and the next one of the same rock
@@ -776,6 +995,15 @@ final class Jungle: ModelPlace {
         if r + 1 < buf.rows, buf.oid[i + cols] == id { gy = buf.lum[i + cols] - l }
         if abs(gx) > 0.07 || abs(gy) > 0.07 {
             return (strokeGlyph(-gy, gx), grade(pale * ((0.3 + 0.35 * l) * haze)))
+        }
+        // a few planes turned to the sun catch it: a warm, denser grain on those facets only, by day
+        if l > 0.68 && nightNow < 0.6 && hash01(Int(id), Int((l * 6).rounded(.down))) < 0.4 {
+            let rp = buf.par[i]
+            guard rp.x.isFinite, rp.y.isFinite, rp.z.isFinite,
+                  hash01(Int((rp.x * 14).rounded(.down)) &* 3 &+ 7, Int((rp.y * 14 + rp.z * 9).rounded(.down))) < 0.65
+            else { return (0, .zero) }
+            let warm = lerp(pale, rgb(238, 170, 78), 0.75 * (1 - nightNow))
+            return (l > 0.82 ? ch(":") : ch("."), grade(warm * ((0.3 + 0.42 * l) * haze)))
         }
         guard l > 0.55, (c + 2 * r) % 4 == 0 else { return (0, .zero) }
         return (l > 0.8 ? ch(":") : ch("."), grade(pale * ((0.2 + 0.35 * l) * haze)))

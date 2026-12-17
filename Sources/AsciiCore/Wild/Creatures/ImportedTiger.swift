@@ -80,6 +80,11 @@ final class ImportedTiger: ModelCreature {
     private var sniffAt = V3.zero
     private var sniffAgain: Float = 0
     private var lastTrunk = V3(repeating: 1e6)
+    /// walking past the pool, broadside to the eye: a few seconds' look at you, chin down, then away again
+    private var passLeft: Float = 0
+    private var passLen: Float = 1
+    /// a pass look is ready; spent once per stretch beside the water, ready again once it has left it
+    private var passArmed = true
     private var yawnIn: Float = 14
     private var yawning = false
     private var time: Float = 0
@@ -113,8 +118,8 @@ final class ImportedTiger: ModelCreature {
     static let turnRadius: Float = 1.1
     /// the pupil: near black, a touch warm
     static let pupil = rgb(14, 9, 6)
-    /// the eye round the pupil: a warm white, so at this coarse grid the eye reads by black-on-white contrast
-    static let eyeWhite = rgb(238, 232, 218)
+    /// the eye round the pupil: honey gold against a dark lid
+    static let iris = rgb(255, 213, 78)
     /// the eyeshine at night: an amber halo behind the eye, given to the glow pass, not to the glyphs
     static let shine = rgb(255, 170, 50)
     /// how strong the halo is at full night
@@ -125,27 +130,26 @@ final class ImportedTiger: ModelCreature {
                    &+ UInt64(truncatingIfNeeded: birth.index) &* 0x2545_F491 ^ 0x71_6E5E)
         myId = birth.id
         super.init(birth)
-        // the hand-coded tiger's colours and light: orange fill, white/cream pale areas, the stripe colour for the
-        // mask's red marks, the averaged texture only as a tint, and Tiger.shade's light weights
+        // The material thresholds and sun direction stay common to the imported creatures.
         var striped = ModelLook()
         striped.palette = ModelLookPalette(fill: Tiger.orange, pale: Tiger.white, stripe: Tiger.stripe)
-        striped.textureMix = 0.2
+        striped.stripeFillGain = 0.36
         striped.lumAmbient = 0.32
         striped.lumSun = 0.45
         striped.lumFacing = 0.4
         striped.partGap = 0.04
         // broad stripes read as painted bands, not as cracks of thin strokes
         striped.stripeAsFill = true
-        // eyes as a multi-cell feature in black and white: white cells over the mask's eye, a black pupil at its
+        // eyes as a multi-cell feature: gold cells over the mask's eye, a black pupil at its
         // centre, the dark rim and the white fur round it from the mask
         striped.eyeCells = true
         striped.irisGlyph = ch("@")
         striped.eyeGlyph = ch("@")
-        striped.irisColor = ImportedTiger.eyeWhite
+        striped.irisColor = ImportedTiger.iris
         striped.irisShade = 0.9
         striped.eyeColor = ImportedTiger.pupil
         look = striped
-        aimLimit = 0.95
+        aimLimit = 0.88
 
         let room = birth.world.room
         let f = facing
@@ -185,8 +189,8 @@ final class ImportedTiger: ModelCreature {
             yawRate = 0
         }
         aimHead(h, world)
-        // at night the eye white dims a little; the eyeshine is a halo behind it (`glow`), not a colour on the glyphs
-        look.irisColor = ImportedTiger.eyeWhite * (1 - 0.25 * night)
+        // At night the iris dims a little. The glow pass adds the halo behind it.
+        look.irisColor = ImportedTiger.iris * (1 - 0.25 * night)
         look.eyeColor = ImportedTiger.pupil
     }
 
@@ -755,6 +759,10 @@ final class ImportedTiger: ModelCreature {
                 weight = 1
             }
         }
+        if target == nil, let t = passLook(dt, world) {
+            target = t
+            weight = 1
+        }
         if target == nil && leg == .sniff {
             target = sniffAt + V3(0, 0.15 * k * sin(time * 0.9), 0)
             weight = 0.9
@@ -783,7 +791,7 @@ final class ImportedTiger: ModelCreature {
                 lookTarget = t
             }
         }
-        let rate: Float = gazeLeft > 0 ? 2.2 : 1.6
+        let rate: Float = passLeft > 0 ? 3.6 : (gazeLeft > 0 ? 2.2 : 1.6)
         lookWeight += ((target == nil ? 0 : weight) - lookWeight) * min(1, dt * rate)
         if target == nil && lookWeight < 0.02 {
             lookWeight = 0
@@ -791,17 +799,77 @@ final class ImportedTiger: ModelCreature {
         }
     }
 
+    /// Walking along beside the pool and across the picture, broadside to the eye: early in that stretch it turns its
+    /// face nearly to you, chin down, and as it goes by the head comes up a little before the look eases away. An
+    /// alarm, a stop or leaving the water ends it; the smooth gaze easing in `aimHead` does the turning.
+    private func passLook(_ dt: Float, _ world: World) -> V3? {
+        let room = world.room
+        var beside = false
+        var across = false
+        if leg == .walk && plan != .near && alarmLeft <= 0, let w = room.landmarks(.water).first {
+            let ex = (pos.x - w.at.x) / (max(w.across.x, 0.3) + 1.2 * k)
+            let ez = (pos.z - w.at.z) / (max(w.across.y, 0.2) + 1.0 * k)
+            beside = ex * ex + ez * ez < 1
+            let toEye = norm(V3(eyeAt.x - pos.x, 0, eyeAt.z - pos.z), V3(0, 0, 1))
+            let f = V3(sin(yaw), 0, cos(yaw))
+            // broadside: the heading nearly square to the line to the eye, and going at a walk
+            across = abs(simd_dot(f, toEye)) < 0.45 && speed > 0.3 * pace
+        }
+        if !beside || alarmLeft > 0 || leg != .walk {
+            passLeft = 0
+            if !beside { passArmed = true }
+            return nil
+        }
+        if passLeft <= 0 {
+            guard passArmed && across else { return nil }
+            passArmed = false
+            passLen = dice.range(3.2, 5)
+            passLeft = passLen
+        }
+        passLeft = max(passLeft - dt, 0)
+        guard across else { passLeft = 0; return nil }
+        // the look starts low, chin tucked, and lifts a little as it goes by
+        let s = 1 - passLeft / passLen
+        let dist = simd_distance(V3(eyeAt.x, 0, eyeAt.z), V3(pos.x, 0, pos.z))
+        let d = dist.isFinite ? dist : 0
+        let drop = (0.24 - 0.12 * smooth(0.2, 0.9, s)) * d
+        return V3(eyeAt.x, eyeAt.y - drop, eyeAt.z)
+    }
+
+    /// A walking cat stabilises its gaze while its shoulders roll. Swinging the
+    /// pitched neck towards the eye also rolls the skull. Undo that twist about
+    /// the new sight line without changing the aim or the jaw and ear poses.
+    override func posedForDraw() -> Pose {
+        var pose = super.posedForDraw()
+        guard lookTarget != nil, lookWeight > 0.001, let skel = compiled.asset.skeleton,
+              let head = skel.index(of: "head") else { return pose }
+        let rest = Pose(rest: skel).worldMatrices(skel)
+        let world = pose.worldMatrices(skel)
+        let bind = Pose.rotation(of: rest[head])
+        let orientation = Pose.rotation(of: world[head]) * simd_conjugate(bind)
+        let forward = orientation.act(V3(0, 0, 1))
+        let right = orientation.act(V3(1, 0, 0))
+        let horizon = simd_cross(V3(0, 1, 0), forward)
+        guard simd_length_squared(horizon) > 0.08 else { return pose }
+        let roll = atan2(simd_dot(forward, simd_cross(right, horizon)), simd_dot(right, horizon))
+        let axis = simd_conjugate(bind).act(V3(0, 0, 1))
+        let twist = simd_quatf(angle: roll * clamp01(lookWeight), axis: axis)
+        pose.joints[head].rotation = simd_normalize(pose.joints[head].rotation * twist)
+        return pose
+    }
+
+    override var featureRelief: Float { 0.055 }
+
     // MARK: characters
 
-    /// The face's fill one step lighter than the body's: the head is turned to the eye and lit full on, and in the
-    /// body's heavy glyphs its marks, eyes and nose drown. Lighter, they stand out.
-    private static let faceGlyph: [UInt8] = {
-        var m = [UInt8](0...255)
-        m[Int(ch("8"))] = ch("#")
-        m[Int(ch("%"))] = ch("x")
-        m[Int(ch("#"))] = ch("x")
-        return m
-    }()
+    // An ochre undercoat, orange guard hairs and a thin line of honey at the crown.
+    private static let rust = rgb(114, 44, 13)
+    private static let amber = rgb(255, 115, 6)
+    private static let gold = rgb(255, 200, 56)
+    private static let ivory = rgb(255, 242, 202)
+    private static let fur = Ramp(":;xX#X8%M")
+    private static let down = Ramp(".:;coXO8#")
+    private static let muzzle = Ramp(".:coX%8")
 
     override var glows: Bool { night > 0.01 }
 
@@ -811,15 +879,56 @@ final class ImportedTiger: ModelCreature {
         return ImportedTiger.shine * (ImportedTiger.shineGain * night)
     }
 
-    override func cell(_ patch: Patch) -> (glyph: UInt8, color: V3) {
-        var out = super.cell(patch)
-        let z = patch.par.z
-        if z >= 1.5 && z <= 3.5 {
-            // the nose a dark pink-brown V, the mouth a dark line: the face's two marks below the eyes
-            out = z < 2.5 ? (ch("V"), Tiger.nose * 1.15) : (ch("w"), Tiger.stripe * 1.3)
+    /// G carries two separate tonal scales on opposite sides of the pale threshold.
+    /// This preserves the relief of the cheek and shoulder through a change of light.
+    private func coat(_ patch: Patch) -> (glyph: UInt8, color: V3) {
+        let p = patch.par
+        if p.z < -0.5 { return (strokeGlyph(p.x, p.y), ImportedTiger.ivory * 0.89) }
+        if p.z >= 1.5 {
+            return p.z < 2.5 ? (ch("V"), rgb(245, 104, 60)) : (ch("w"), rgb(68, 28, 13))
         }
-        let part = patch.part
-        if part == 1 || part == 2 { out.glyph = ImportedTiger.faceGlyph[Int(out.glyph)] }
+        if p.z >= 0.5 {
+            // A profile eye can be smaller than a single cell. Keep a glint
+            // in the pupil when the surrounding iris disappears.
+            return (look.eyeGlyph, patch.lum < 0.42 ? ImportedTiger.iris : look.eyeColor)
+        }
+
+        let m = maskColor(at: SIMD2(p.x, p.y))
+        let l = clamp01(patch.lum)
+        if m.z >= look.eyeMin { return (look.irisGlyph, look.irisColor) }
+        if (patch.part == 3 || patch.part == 4) && patch.rim().edge && m.x <= look.stripeThreshold {
+            return (ch("o"), ImportedTiger.gold)
+        }
+        if m.x > look.stripeThreshold {
+            let gain = look.stripeFillGain * (0.7 + 0.6 * l)
+            return (look.fill.glyph(0.6 + 0.4 * l), Tiger.stripe * gain)
+        }
+
+        if m.z > 0.53 { return (ch("#"), rgb(204, 74, 32)) }
+        let pale = m.y > look.paleThreshold
+        let relief = clamp01((m.y - (pale ? 0.57 : 0.02)) / 0.41)
+        let face = patch.part == 1 || patch.part == 2
+        let light = clamp01(0.69 * relief + 0.48 * l + 0.062)
+        let ink: V3
+        let mark: UInt8
+        if pale {
+            let wash = face ? max(light, 0.78) : max(light, 0.28)
+            ink = lerp(rgb(128, 70, 38), ImportedTiger.ivory, smooth(0.12, 0.78, wash))
+            mark = (face ? ImportedTiger.muzzle : ImportedTiger.down).glyph(max(l, face ? 0.73 : 0.46))
+        } else {
+            let sun = smooth(0.47, 0.94, light)
+            let copper = lerp(ImportedTiger.rust, ImportedTiger.amber, smooth(0.22, 0.64, light))
+            ink = lerp(copper, ImportedTiger.gold, sun)
+            mark = ImportedTiger.fur.glyph(0.24 + 0.64 * l + 0.15 * relief)
+        }
+        if !pale, let rim = modelRim(patch, lum: l, gap: look.partGap * size, below: look.rimBelow) {
+            return (rim, ink)
+        }
+        return (mark, ink)
+    }
+
+    override func cell(_ patch: Patch) -> (glyph: UInt8, color: V3) {
+        var out = coat(patch)
         guard night > 0.01 else { return out }
         // at night the fur cools and darkens; the eyes keep their shine
         if patch.par.z >= 0.5 && patch.par.z <= 1.5 { return out }

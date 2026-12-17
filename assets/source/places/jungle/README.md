@@ -23,6 +23,17 @@ python3 ../../lib/glb_tool.py info ../../../export/places/jungle.glb
 
 The build is deterministic: the random seed is fixed.
 
+At the end `build.py` prints `JUNGLE ok` or `JUNGLE FAIL` lines: where the waterline, the lookouts, the start, the
+langur seat, the bird perch, the right sal foot, the main bamboo foot and the ledge top land in the frame, whether
+the lookouts and the start are dry, whether the bird twig stays clear of `trunk.sal.0`, and the ground height along
+the path. Read them after each build.
+
+To see the scene in the engine, from the repo root:
+
+```
+.build/release/galley-render --scene jungle --time 3.94 --hour 9 --cell 6 --out frames/crossing.png
+```
+
 ## Coordinates
 
 All positions in `build.py` are engine coordinates (x right, y up, z toward the camera), as in
@@ -37,13 +48,13 @@ name, never from the glTF material name. The materials only carry real base colo
 | Name | What |
 | --- | --- |
 | `terrain` | The ground heightfield, 24 m x 39.5 m, step 0.3 m across and 0.25 to 1 m in depth: the sand bed, the pool scoop, a 0.6 m cut bank, then the forest floor that rises slowly |
-| `water.0` | The pool surface at y = -0.1. Its edge goes a little under the bank, and the terrain hides that part |
-| `rock.<n>` | Broken rock as convex hulls with flat facets: round the pool, along the foot and face of the bank, one big flat slab, and a few stones on the forest floor |
-| `trunk.sal.0` to `trunk.sal.11` | Straight sal trunks with a flared foot. Three of them have a low limb for the langur |
-| `trunk.bamboo.0` to `trunk.bamboo.2` | Bamboo culms and branchlets (twigs) as loose edges (glTF lines), one mesh for each clump: `.0` is the main clump on the bank, `.1` a clump off the left edge whose culms arch in over the frame, `.2` a far clump at the back right. The flycatcher twig is in `trunk.bamboo.0` |
+| `water.0` | The pool surface at y = -0.1. The scoop is centred at (0, 1.95) with radii (3.7, 1.97), so the water fills the full width of the bottom of the frame. Its far edge is near z = 0, just in front of the path (z = -0.5), and its near edge is past the bottom of the frame. The scoop rim is short and steep, so the path keeps its height. The water's edge goes a little under the bank, and the terrain hides that part |
+| `rock.<n>` | Broken rock as convex hulls with flat facets: along the far shore of the pool (none out in the water), the near right ledge at (1.7, 0.1), about 89% across the frame and standing out of the water, along the foot and face of the bank, one big flat slab, and a few stones on the forest floor |
+| `trunk.sal.0` to `trunk.sal.11` | Straight sal trunks with a flared foot. `.0` stands behind the path on the left. `.1` stands at the right edge at (2.6, -0.9), clear of the tiger's straight walk: it has a wider flared foot, exposed roots that pour over the near ledge into the pool, and one high crooked limb, a smooth curve, that reaches in to the langur's seat. `.2` and `.3` on the bank top have a low limb for the langur |
+| `trunk.bamboo.0` to `trunk.bamboo.2` | Bamboo culms and branchlets (twigs) as loose edges (glTF lines), one mesh for each clump: `.0` is the main clump far back on the bank at (-3.12, -3.7), at the left edge of the frame (upright culms, a few leaning in with drooping sprays; the middle of the frame stays open), `.1` a clump off the left edge whose culms arch in over the frame, `.2` a far clump at the back right. The flycatcher twig is in `trunk.bamboo.0` |
 | `foliage.sal.0` to `foliage.sal.4` | Small sal leaf sprays at the limb tips (`.0` to `.2`), and two high sprays at the top edge of the frame |
 | `foliage.bamboo.0` to `foliage.bamboo.2` | Bamboo leaves as loose edges, one mesh for each clump, numbered as the culms |
-| `grass.0`, `grass.1` | Dry grass tufts as loose edges: by the pool and on the near sand, and along the top of the bank |
+| `grass.0`, `grass.1` | Dry grass tufts as loose edges: on the far shore of the pool (never in the water), and along the top of the bank |
 | `lm.*` | Landmarks (see below) |
 | `camera.hero` | Perspective camera, yfov 21.28 deg, aspect 1.6, at (0, 0.933, 7.4), tilted down 1.72 deg |
 | `sun` | Directional light (KHR_lights_punctual). The direction to the light is (-0.45, 0.855, 0.25): high, from the upper left, a little from the eye's side |
@@ -55,12 +66,14 @@ name, never from the glTF material name. The materials only carry real base colo
   has `extras.galley.radius`. The trunk segments run from the ground to 7 m up.
 - `lm.scratch.0` and `lm.scratch.1` are on the axes of the two bed trunks, 0.6 m up. The scale is
   (trunk radius, 0.6, trunk radius), so the marked part goes from the ground to 1.2 m.
-- `lm.lookout.0` is the tiger's close "looks at you" spot on the near sand, to the right of the pool. It is placed by
-  framing, not by distance: at 6.4 m from the eye the real `tiger.glb` (1.23 m to the ear tips) fills about 55% of
-  the frame height. At 5.5 m it filled 65%.
-  `lm.lookout.1` is on the big slab at the foot of the bank.
-- `lm.perch.0` to `lm.perch.2` are for the langur, on the sal limbs. `lm.perch.3` is the flycatcher's bamboo twig,
-  about 2 m over the bed. `lm.start.trees` is the middle of `lm.perch.0`.
+- `lm.lookout.0` is the tiger's close spot at (0.9, -0.25): dry shore between the path and the water, so the tiger
+  stands over its reflection. The old spot on the near sand is now under water.
+  `lm.lookout.1` is on the big slab at the foot of the bank. The build checks that both are dry.
+- `lm.perch.0` to `lm.perch.2` are for the langur, on the sal limbs. `lm.perch.0` is the level seat of the right
+  sal's high limb, placed from the camera at 82% across and 23% down the frame (the Jungle langur is 0.55 m).
+  `lm.perch.3` is the flycatcher's bamboo twig. It starts on a culm of the main clump and runs through the spot
+  15.9% across and 16.5% down, left of `trunk.sal.0` and far back from the tiger's path. `lm.start.trees` is the
+  middle of `lm.perch.0`.
 
 ## How the camera was set
 

@@ -20,9 +20,10 @@ final class Langur: ModelCreature {
         about: "The Hanuman langur: it sits on a sal branch with its long tail hanging, grooms, leaps between "
             + "branches, climbs down to the bed, and barks an alarm when a large walker comes near.",
         realms: [.trees, .ground], home: [.jungle], size: 0.65,
-        // side heroes are drawn at twice their real size in the scenes (docs/V2.md): at 0.65 m the face is a few
-        // cells across on a branch 9 m from the eye, at 1.3 m it reads
-        sizes: [.jungle: 1.3, .philmont: 1.3], most: 3, parts: 10, heft: 1)
+        // side heroes are drawn at twice their real size in the scenes (docs/V2.md), so at 1.3 m it reads on a
+        // far branch. The Jungle is the exception: its langur sits on the right sal's high limb near the frame top,
+        // where 1.3 m was cropped by the frame edge, so it is drawn at 0.55 m to match the approved mockup
+        sizes: [.jungle: 0.55, .philmont: 1.3], most: 3, parts: 10, heft: 1)
 
     override class var species: Species { langurSpecies }
     override class var assetKey: String { "langur" }

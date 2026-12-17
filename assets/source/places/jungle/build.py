@@ -52,8 +52,9 @@ FOVY = 2 * math.atan(TAN_Y)
 PITCH = math.atan((1 - 2 * HORIZON) * TAN_Y)   # tilt down so the horizon sits 42% down
 
 # ---------------------------------------------------------------- the ground
-POOL = (-0.6, 0.6)       # centre of the pool scoop (x, z)
-POOL_R = (1.3, 0.68)    # scoop radii; the waterline lies at about 1.07 of these
+# the pool fills the bottom of the frame, full width, so the animals on the far shore have room for their reflection
+POOL = (0.0, 1.95)       # centre of the pool scoop (x, z)
+POOL_R = (3.7, 1.97)    # scoop radii; the waterline lies at about 1.03 of these (far edge near z = 0)
 WATER_Y = -0.1
 
 
@@ -78,13 +79,35 @@ def height(x, z):
     h += max(0.0, min(b - 1.0 - z, 30.0)) * 0.02 + 0.3 * nz(x * 0.15, z * 0.15, 3) * smooth(b - 2, b - 7, z)
     # the near edge of the bed rises a little behind the eye
     h += 0.15 * smooth(8.0, 9.5, z)
-    # the pool: a scoop in the bed
-    h -= 0.36 * smooth(1.35, 0.55, pool_e(x, z))
+    # the pool: a scoop in the bed, with a short steep rim so the path behind it (z -0.5) keeps its height
+    h -= 0.36 * smooth(1.15, 0.85, pool_e(x, z))
     return h
 
 
 def g(x, z):
     return height(x, z)
+
+
+def wet(x, z):
+    return g(x, z) < WATER_Y
+
+
+# the eye, and where an engine point lands in the frame (fractions across and down) and back
+EYE = Vector((0.0, g(0.0, EYE_Z) + EYE_H, EYE_Z))
+FWD = Vector((0.0, -math.sin(PITCH), -math.cos(PITCH)))
+UP = Vector((0.0, math.cos(PITCH), -math.sin(PITCH)))
+
+
+def on_screen(p):
+    rel = Vector(p) - EYE
+    zc = rel.dot(FWD)
+    return 0.5 + 0.5 * rel.x / (zc * TAN_X), 0.5 - 0.5 * rel.dot(UP) / (zc * TAN_Y)
+
+
+def at_screen(u, v, z):
+    """The engine point at depth z that lands u across and v down the frame."""
+    d = FWD + Vector((1, 0, 0)) * ((2 * u - 1) * TAN_X) + UP * ((1 - 2 * v) * TAN_Y)
+    return EYE + d * ((z - EYE.z) / d.z)
 
 
 # ---------------------------------------------------------------- scene setup
@@ -177,8 +200,8 @@ def waterline(ang):
     return t
 
 
-N_W = 48
-wl = [waterline(2 * math.pi * k / N_W) for k in range(N_W)]
+N_W = 64
+wl =[waterline(2 * math.pi * k / N_W) for k in range(N_W)]
 bm = bmesh.new()
 c = bm.verts.new(B(POOL[0], WATER_Y, POOL[1]))
 ring = []
@@ -225,15 +248,17 @@ def rock(x, z, r, squash=0.45, sink=0.35, depth=0.8, tilt=0.12, yaw=None, pts=24
     return Vector((x, gy + top.y - sink * r * squash + r * squash * 0.2, z))
 
 
-# around the pool
-rock(-2.25, 0.5, 0.32, squash=0.5)
-rock(-1.9, 1.05, 0.15)
-rock(0.8, -0.02, 0.2, squash=0.55)
-rock(2.15, 0.35, 0.13)
-rock(-1.3, -0.12, 0.13, squash=0.6)
-# the near sand, at the bottom corners of the frame
-rock(-1.55, 3.6, 0.2, squash=0.5)
-rock(2.0, 3.3, 0.28, squash=0.45)
+# along the far shore of the pool, none out in the water: a cluster on the left, flat stones under the path
+SHORE = [(-2.2, 0.3, 0.34, 0.5), (-2.7, 0.55, 0.28, 0.5), (-1.65, 0.05, 0.18, 0.45), (-1.2, -0.15, 0.14, 0.6),
+         (0.5, -0.12, 0.17, 0.55), (1.4, -0.1, 0.16, 0.45)]
+for (x, z, r, s) in SHORE:
+    if pool_e(x, z) < 0.9:
+        print("JUNGLE warning: rock at %.2f, %.2f is out in the water" % (x, z))
+    rock(x, z, r, squash=s)
+# the near right ledge, half in the water: the right sal's roots pour over it
+# it sits on its own spot of shore (seat 'mid'), not down at the lowest ground round it, so it stands out of the water
+LEDGE = (1.7, 0.1, 0.62, 0.62 * 0.75)   # x, z, radius across, radius in depth: about 89% across the frame
+ledge_top = rock(LEDGE[0], LEDGE[1], LEDGE[2], squash=0.38, sink=0.2, depth=0.75, tilt=0.06, yaw=0.15, seat='mid')
 # the foot and face of the far bank: broken slabs, some half buried in the cut
 for (x, z, r, s) in [(0.6, -2.5, 0.45, 0.55), (-3.1, -1.95, 0.5, 0.5), (-1.95, -2.8, 0.35, 0.55),
                      (1.55, -2.85, 0.5, 0.45), (2.6, -2.35, 0.4, 0.5), (3.9, -2.4, 0.55, 0.45),
@@ -276,20 +301,65 @@ def tube(bm, pts, radii, sides, cap=True, flare=None):
         bm.faces.new(list(reversed(rings[-1])))
 
 
-def sal(x, z, r, tall=16.0, limbs=(), scratch=False, lean=(0.0, 0.0)):
-    """A straight sal trunk with a flared foot. limbs: (height over ground, azimuth deg, length, rise)."""
+def ledge_y(x, z):
+    """The top of the near right ledge, as a dome falling to the waterline at its rim (for roots draped over it)."""
+    k = ((x - LEDGE[0]) / LEDGE[2]) ** 2 + ((z - LEDGE[1]) / LEDGE[3]) ** 2
+    return ledge_top.y - (ledge_top.y - WATER_Y) * k if k < 1 else -99.0
+
+
+def sal(x, z, r, tall=16.0, limbs=(), scratch=False, lean=(0.0, 0.0), buttress=1.0, bough=None, roots=()):
+    """A straight sal trunk with a flared foot. limbs: (height over ground, azimuth deg, length, rise).
+    bough: (engine points, index of the seat start, index of the seat end): one crooked limb whose seat is a perch.
+    roots: (azimuth deg, length): exposed roots running out from the foot over the ground and the ledge."""
     gy = g(x, z)
     hs = [-0.35, 0.0, 0.2, 0.55, 1.4, 4.0, 9.0, tall]
-    ks = [1.32, 1.3, 1.14, 1.04, 1.0, 0.94, 0.83, 0.68]
+    ks = [1.32 * buttress, 1.3 * buttress, 1.14 * (1 + 0.5 * (buttress - 1)), 1.04, 1.0, 0.94, 0.83, 0.68]
     pts = [Vector((x + lean[0] * h, gy + h, z + lean[1] * h)) for h in hs]
     ph = rng.uniform(0, 6.28)
 
     def flare(i, a):
         w = max(0.0, 1 - hs[i] / 0.6) if hs[i] > 0 else 1.0
-        return 1 + 0.13 * w * math.sin(4 * a + ph) + 0.05 * math.sin(7 * a + 2 * ph) * w
+        return 1 + 0.13 * buttress * w * math.sin(4 * a + ph) + 0.05 * math.sin(7 * a + 2 * ph) * w
 
     bm = bmesh.new()
     tube(bm, pts, [r * k for k in ks], 14, flare=flare)
+    for (az, ln) in roots:
+        a = math.radians(az) + 0.15 * nz(x, az * 0.1, 7)
+        rp, rr = [], []
+        for i in range(9):
+            t = i / 8
+            d = r * 0.7 + ln * t
+            px = x + math.cos(a) * d + 0.12 * nz(t * 3, az, 8) * t
+            pz = z + math.sin(a) * d + 0.12 * nz(t * 3, az, 9) * t
+            rad = r * (0.5 * (1 - t) ** 1.5 + 0.08)
+            ground = max(g(px, pz), ledge_y(px, pz)) + rad * 0.5
+            # the root leaves the trunk a little up and arches down onto the ground in its first third
+            rp.append(Vector((px, max(ground, gy + 0.45 * smooth(0.35, 0.0, t) + rad * 0.5), pz)))
+            rr.append(rad)
+        tube(bm, rp, rr, 7)
+    if bough:
+        ctl, ia, ib = bough
+        # a Catmull-Rom curve through the control points, so the limb bends gently instead of kinking
+        S = 5
+        P = [ctl[0]] + list(ctl) + [ctl[-1]]
+        bp = []
+        for i in range(1, len(P) - 2):
+            p0, p1, p2, p3 = P[i - 1], P[i], P[i + 1], P[i + 2]
+            for s in range(S):
+                t = s / S
+                bp.append(0.5 * (2 * p1 + (p2 - p0) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t * t
+                                 + (3 * p1 - p0 - 3 * p2 + p3) * t ** 3))
+        bp.append(ctl[-1].copy())
+        ia, ib = ia * S, ib * S
+        n = len(bp)
+        rb = [r * 0.42 * (1 - 0.75 * i / (n - 1)) for i in range(n)]
+        tube(bm, bp, rb, 9)
+        # a broken stub off the elbow that grows out of the limb and curves up, so the limb reads gnarled
+        el = bp[S]
+        tube(bm, [el, el + Vector((-0.05, 0.12, 0.04)), el + Vector((-0.08, 0.3, 0.1))],
+             [rb[S] * 0.6, rb[S] * 0.42, rb[S] * 0.25], 6)
+        PERCHES.append((bp[ia], bp[ib], rb[ia] * 0.8, "sal"))
+        print("PERCH", len(PERCHES) - 1, "seat %s .. %s" % (tuple(round(c, 2) for c in bp[ia]), tuple(round(c, 2) for c in bp[ib])))
     for (hh, az, ln, rise) in limbs:
         a = math.radians(az)
         d = Vector((math.cos(a), rise, math.sin(a))).normalized()
@@ -311,11 +381,24 @@ def sal(x, z, r, tall=16.0, limbs=(), scratch=False, lean=(0.0, 0.0)):
     TRUNKS.append((name, Vector((x, gy, z)), Vector((x + lean[0] * 7, gy + 7.0, z + lean[1] * 7)), r, scratch))
 
 
-# the two by the bed are scent-marked by the tiger; the right one carries a low limb for the langur
-sal(-2.1, -1.1, 0.2, scratch=True, lean=(0.006, 0.0))
-# (the langur limbs are low: the 2x langur stands 1.18 m over its branch and must stay in frame, so every limb top
-# is at least 1.3 m under the frame top room.ceiling(z))
-sal(2.05, -1.6, 0.18, limbs=[(0.85, 172, 0.8, 0.12)], scratch=True, lean=(-0.004, 0.0))
+# the two by the bed are scent-marked by the tiger. The left one stands back behind the path, clear of the bamboo
+sal(-1.35, -1.75, 0.2, scratch=True, lean=(0.006, 0.0))
+# the right one stands at the right edge of the frame, its roots pouring over the near ledge into the pool, and one
+# high crooked limb reaching in: its seat (perch.0, the langur's) lies 82% across and 23% down the frame
+RS = (2.6, -0.9, 0.27)   # far enough right that the tiger walks a clean straight line past the trunk
+_seat = at_screen(0.82, 0.23, RS[1] + 0.05)
+_gy = g(RS[0], RS[1])
+# x falls steadily from the trunk to the tip, so the curve never doubles back
+_bough = [Vector((RS[0], _gy + 2.15, RS[1])),                       # out of the trunk near the frame top
+          Vector((RS[0] - 0.32, _gy + 1.95, RS[1] + 0.04)),         # elbow, about midway to the seat
+          Vector((_seat.x + 0.22, _seat.y + 0.02, _seat.z)),         # the seat, nearly level
+          Vector((_seat.x - 0.22, _seat.y - 0.02, _seat.z + 0.03)),
+          Vector((_seat.x - 0.48, _seat.y + 0.12, _seat.z + 0.05)),  # the tip turns up
+          Vector((_seat.x - 0.68, _seat.y + 0.36, _seat.z + 0.08))]
+if not all(a.x > b.x for a, b in zip(_bough, _bough[1:])):
+    print("JUNGLE FAIL right bough doubles back: x %s" % [round(p.x, 2) for p in _bough])
+sal(RS[0], RS[1], RS[2], scratch=True, buttress=1.45, bough=(_bough, 2, 3),
+    roots=[(95, 1.45), (108, 1.6), (122, 1.5), (140, 1.2), (160, 1.0), (185, 0.8), (60, 0.9), (25, 0.7), (300, 0.6)])
 # the bank and the forest behind it: few, straight, thinning into the haze
 # the two langur trees on the bank top, near enough to stay out of the haze
 sal(-1.0, -3.4, 0.19, limbs=[(0.42, 12, 0.85, 0.12)])
@@ -385,7 +468,9 @@ def culm_points(foot, az, length, th0, th1, seg=22):
     return pts
 
 
-def bamboo(cx, cz, n, spec, twig_for_bird=False):
+def bamboo(cx, cz, n, spec, bird_at=None, leaf_from=None):
+    """leaf_from: branchlets from this height over the foot (default: the upper culm, node 8 on).
+    bird_at: an engine point; a twig runs to it from the nearest culm and becomes the bird's perch."""
     gy = g(cx, cz)
     culms, leaves, bird, mains = [], [], None, []
     for i in range(n):
@@ -395,8 +480,10 @@ def bamboo(cx, cz, n, spec, twig_for_bird=False):
         pts = culm_points(foot, az, length, th0, th1)
         culms.append(pts)
         mains.append(pts)
-        # branchlets at the nodes of the upper culm, with leaves hanging from them
-        for j in range(8, len(pts) - 1):
+        # branchlets at the nodes, each ending in a loose drooping spray of leaves
+        for j in range(1 if leaf_from is not None else 8, len(pts) - 1):
+            if leaf_from is not None and pts[j].y - gy < leaf_from:
+                continue
             if rng.random() > leafy:
                 continue
             base = pts[j]
@@ -404,36 +491,30 @@ def bamboo(cx, cz, n, spec, twig_for_bird=False):
             d = Vector((math.cos(side), rng.uniform(-0.1, 0.4), math.sin(side))).normalized()
             tip = base + d * rng.uniform(0.25, 0.5)
             culms.append([base, tip])
-            for _ in range(rng.randint(2, 5)):
-                ld = Vector((rng.uniform(-0.6, 0.6) + d.x * 0.5, -1.0, rng.uniform(-0.5, 0.5) + d.z * 0.5)).normalized()
-                at = base.lerp(tip, rng.uniform(0.5, 1.0))
-                leaves.append([at, at + ld * rng.uniform(0.17, 0.3)])
+            for _ in range(rng.randint(3, 6)):
+                ld = Vector((rng.uniform(-0.55, 0.55) + d.x * 0.6, -1.0, rng.uniform(-0.45, 0.45) + d.z * 0.6)).normalized()
+                at = base.lerp(tip, rng.uniform(0.8, 1.0))
+                leaves.append([at, at + ld * rng.uniform(0.18, 0.32)])
         # leaves at the tip
         if leafy > 0:
             for _ in range(rng.randint(3, 6)):
                 at = pts[-1 - rng.randint(0, 2)]
                 ld = Vector((rng.uniform(-0.7, 0.7), -1.0, rng.uniform(-0.6, 0.6))).normalized()
                 leaves.append([at, at + ld * rng.uniform(0.18, 0.3)])
-    if twig_for_bird:
-        # a twig about two metres over the bed, off the culm that leans out over it the most
-        want = 2.0
-        best = None
-        for pts in mains:
-            for p in pts:
-                if abs(p.y - want) < 0.15:
-                    if best is None or p.x + 0.5 * p.z > best.x + 0.5 * best.z:
-                        best = p
-                    break
-        d = Vector((0.85, 0.14, 0.35)).normalized()
-        a = best + d * 0.03
-        b = best + d * 0.55
-        mid = best + d * 0.3
-        culms.append([best, mid, b + Vector((0, 0.04, 0))])
+    if bird_at is not None:
+        # a twig from the culm node nearest the bird's spot, through it and a little past; the bird sits on the spot
+        best = min((p for pts in mains for p in pts), key=lambda p: (p - bird_at).length)
+        d = bird_at - best
+        if d.length < 0.3:   # the spot is nearly on the culm: keep the twig on the culm, 0.3 m long
+            d = (d if d.length > 1e-3 else Vector((0.85, 0.14, 0.35))).normalized() * 0.3
+        print("JUNGLE bird twig %.2f m from its culm" % d.length)
+        b = best + d * 1.3
+        culms.append([best, best + d * 0.6, b + Vector((0, 0.04, 0))])
         for t in (0.85, 1.0):
             at = best.lerp(b, t)
             leaves.append([at, at + Vector((0.05, -0.25, 0.06))])
             leaves.append([at, at + Vector((0.12, -0.2, -0.04))])
-        bird = (a + d * 0.05, best + d * 0.48)
+        bird = (best + d * 0.75, best + d * 1.25)
     k = CULM_N[0]
     CULM_N[0] += 1
     # the variant is in the mesh name (docs/ASSETS.md): the engine never reads glTF material names
@@ -443,23 +524,22 @@ def bamboo(cx, cz, n, spec, twig_for_bird=False):
 
 
 def main_clump(i):
-    # culms lean out from the foot and arch over the bed (to +x and toward the eye); the long ones bow down again
-    if i < 4:
-        # droopers: their tips come back down into the frame over the bed
-        az = math.radians(rng.uniform(5, 45))
-        return az, rng.uniform(6.5, 8.0), math.radians(rng.uniform(30, 42)), math.radians(rng.uniform(130, 155)), 0.5
-    if i < 10:
-        az = math.radians(rng.uniform(-15, 60))
-        return az, rng.uniform(8.0, 11.0), math.radians(rng.uniform(18, 40)), math.radians(rng.uniform(70, 115)), 0.4
-    if i < 13:
-        az = math.radians(rng.uniform(150, 220))
-        return az, rng.uniform(7.0, 10.0), math.radians(rng.uniform(10, 25)), math.radians(rng.uniform(45, 80)), 0.3
-    # dry, leafless culms that stand nearly straight
+    # at the left edge of the frame: mostly upright culms, and a few that lean in toward the middle and carry the
+    # drooping sprays out to about a fifth of the frame. Nothing arches back down: the middle of the frame stays open
+    if i < 3:
+        az = math.radians(rng.uniform(-10, 30))
+        return az, rng.uniform(7.0, 9.0), math.radians(rng.uniform(22, 30)), math.radians(rng.uniform(40, 60)), 0.55
+    if i < 9:
+        az = math.radians(rng.uniform(0, 360))
+        return az, rng.uniform(9.0, 12.0), math.radians(rng.uniform(2, 7)), math.radians(rng.uniform(8, 18)), 0.25
+    # dry, leafless culms
     az = math.radians(rng.uniform(0, 360))
     return az, rng.uniform(9.0, 12.0), math.radians(rng.uniform(3, 9)), math.radians(rng.uniform(12, 25)), 0.0
 
 
-BIRD = bamboo(-1.65, -3.45, 15, main_clump, twig_for_bird=True)
+MAIN_FOOT = (-3.12, -3.7)   # far back on the bank, so the bird's perch is well clear of the passing tiger
+BIRD_AT = at_screen(0.159, 0.165, MAIN_FOOT[1] + 0.15)   # the bird about 16% across and 15% down, left of the left sal
+BIRD = bamboo(MAIN_FOOT[0], MAIN_FOOT[1], 12, main_clump, bird_at=BIRD_AT, leaf_from=0.8)
 
 
 def near_clump(i):
@@ -472,7 +552,7 @@ def near_clump(i):
     return az, rng.uniform(7.0, 9.0), math.radians(rng.uniform(8, 20)), math.radians(rng.uniform(40, 80)), 0.3
 
 
-bamboo(-3.3, 2.6, 9, near_clump)
+bamboo(-4.3, 2.9, 9, near_clump)   # its foot on dry sand, past the left end of the pool
 
 
 def back_clump(i):
@@ -502,9 +582,9 @@ def tufts(name, spots):
     lines(name, blades, M_GRASS)
 
 
-# by the pool and on the near sand
-tufts("grass.0", [(-2.45, 0.85, 9, 0.45), (1.0, -0.12, 6, 0.4), (-1.9, 3.3, 6, 0.35), (2.5, 2.9, 7, 0.4),
-                  (2.25, 0.6, 5, 0.35)])
+# on the far shore of the pool, never in the water
+tufts("grass.0", [s for s in [(-2.45, 0.1, 9, 0.45), (-1.45, -0.3, 6, 0.4), (1.05, -0.2, 6, 0.4), (1.75, -0.35, 7, 0.45),
+                              (2.95, -0.2, 5, 0.4)] if not wet(s[0], s[1])])
 # along the top of the far bank
 tufts("grass.1", [(x, bank_line(x) - 1.55 + rng.uniform(-0.3, 0.3), rng.randint(7, 11), rng.uniform(0.45, 0.7))
                   for x in (-4.2, -3.1, -0.4, 0.6, 1.8, 3.6, 4.8)])
@@ -539,7 +619,7 @@ def segment(name, a, b, radius):
 
 empty("lm.water", (POOL[0], WATER_Y, POOL[1]), scale=(round(half_w, 3), 1, round(half_d, 3)))
 empty("lm.start.ground", (-0.9, g(-0.9, MID_Z), MID_Z))
-LOOK0 = (1.15, 1.0)
+LOOK0 = (0.9, -0.25)   # the close spot: the far shore just in front of the path, above the water
 empty("lm.lookout.0", (LOOK0[0], g(*LOOK0), LOOK0[1]))
 empty("lm.lookout.1", (slab_top.x, slab_top.y, slab_top.z))
 for i, (name, a, b, r, scratch) in enumerate(TRUNKS):
@@ -560,6 +640,35 @@ segment(f"lm.perch.{pi}", BIRD[0], BIRD[1], 0.012)
 empty("lm.start.trees", tuple(langur[0]))
 air = (BIRD[0] + BIRD[1]) / 2
 empty("lm.start.air", (air.x + 1.4, air.y - 0.1, air.z + 1.2))
+
+# ---------------------------------------------------------------- checks: where things land in the frame
+def check(label, p, want=None, dry=False):
+    u, v = on_screen(p)
+    bad = (want and (abs(u - want[0]) > 0.04 or abs(v - want[1]) > 0.04)) or (dry and wet(p[0], p[2]))
+    print("JUNGLE %s %-22s at (%.2f, %.2f, %.2f) -> %.0f%% across, %.0f%% down%s" % (
+        "FAIL" if bad else "ok  ", label, p[0], p[1], p[2], 100 * u, 100 * v, "  wet!" if dry and wet(p[0], p[2]) else ""))
+
+
+far = POOL[1] - wl[3 * N_W // 4] * POOL_R[1]   # the waterline straight across from the eye
+check("water far edge", (POOL[0], WATER_Y, far))
+check("water left end", (POOL[0] - wl[N_W // 2] * POOL_R[0], WATER_Y, POOL[1]))
+check("water right end", (POOL[0] + wl[0] * POOL_R[0], WATER_Y, POOL[1]))
+check("water near edge", (POOL[0], WATER_Y, POOL[1] + wl[N_W // 4] * POOL_R[1]))
+check("start.ground", (-0.9, g(-0.9, MID_Z), MID_Z), dry=True)
+check("lookout.0", (LOOK0[0], g(*LOOK0), LOOK0[1]), dry=True)
+check("lookout.1", tuple(slab_top), dry=True)
+check("perch.0 (langur)", tuple((PERCHES[0][0] + PERCHES[0][1]) / 2), want=(0.82, 0.23))
+check("bird perch", tuple((BIRD[0] + BIRD[1]) / 2), want=(0.159, 0.165))
+# the twig must stay joined to its culm (the twig starts on a culm node) and stay left of the nearer left sal
+_ls = TRUNKS[0]
+_ls_left = on_screen(_ls[1] + Vector((-_ls[3] * 1.3, BIRD[1].y - _ls[1].y, 0)))[0]
+_twig_right = max(on_screen(BIRD[0])[0], on_screen(BIRD[1])[0])
+print("JUNGLE %s bird twig right end %.0f%% across, left sal's left edge %.0f%% across" % (
+    "ok  " if _twig_right < _ls_left - 0.01 else "FAIL", 100 * _twig_right, 100 * _ls_left))
+check("right sal foot", (RS[0] - RS[2], g(RS[0], RS[1]), RS[1]))
+check("main bamboo foot", (MAIN_FOOT[0], g(*MAIN_FOOT), MAIN_FOOT[1]))
+check("ledge top", tuple(ledge_top))
+print("JUNGLE path z %.2f ground at x -2..2: %s" % (MID_Z, ", ".join("%.3f" % g(x, MID_Z) for x in (-2, -1, 0, 1, 2))))
 
 # ---------------------------------------------------------------- camera and sun
 eye_y = g(0.0, EYE_Z) + EYE_H

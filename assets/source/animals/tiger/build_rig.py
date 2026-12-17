@@ -192,6 +192,17 @@ for i in np.where(Wt.sum(1) < 1e-6)[0]:
         k = max(0, min(1, (p - h).dot(d) / d.length_squared)); return (p - h - d * k).length
     Wt[i, min(cand, key=dseg)] = 1
 print("WEIGHTS empty after clean-up:", int((Wt.sum(1) < 1e-6).sum()))
+# Keep the bony face and the cheek pads together in a turn. Heat weights
+# otherwise leave the lower part of each cheek behind on the neck.
+for i, (x, y, z) in enumerate(co):
+    if jaw_v[i] or z < .69 or y > -.615 or not allowed[i, col["head"]]:
+        continue
+    strength = min(1, (-y-.615)/.102) * min(1, (z-.69)/.096)
+    if z > 1.07 and abs(x) > .063:
+        continue
+    Wt[i] *= 1-strength
+    Wt[i, col["head"]] += strength
+
 # at most four joints a vertex
 order = np.argsort(-Wt, 1)
 for i in range(nv):
@@ -204,6 +215,41 @@ for j, n in enumerate(names):
     for i in np.where(Wt[:, j] > 1e-4)[0]:
         g.add([int(i)], float(Wt[i, j]), 'REPLACE')
 dom = np.array(names)[Wt.argmax(1)]
+
+# Sculpt in the bind pose, before separating the skin. One deformation
+# across part boundaries keeps shared points coincident, including the lips.
+def sculpt(point):
+    x, y, z = point
+    def bell(a, radius):
+        return math.exp(-(a/radius)**2)
+    def ramp(a):
+        a = min(1., max(0., a))
+        return a*a*(3-2*a)
+    head = ramp((-y-.465)/.238) * ramp((z-.55)/.22)
+    ruff = bell(y+.703,.087)*bell(z-.917,.095)
+    pad = bell(y+.897,.058)*bell(z-.898,.054)
+    brow = bell(y+.823,.051)*bell(z-1.053,.033)
+    blade = bell(y+.30,.152)*bell(z-.91,.226)
+    haunch = bell(y-.669,.232)*bell(z-.83,.205)
+    toe = ramp((.17-z)/.105)*ramp((.935-y)/.09)
+    # Flared ruff, broad skull, a little more projection over the eyes.
+    xx = x * (1 + .31*head + .29*ruff + .34*pad + .115*blade + .085*haunch)
+    yy = y + .13*(y+.65)*head - .018*brow - .014*pad
+    zz = z + head*(.18*(z-.96)-.051) - .019*ruff
+    # Lift the withers and sacrum; tuck the flank behind the last rib.
+    zz += .085*blade + .047*haunch + .065*bell(y-.34,.22)*bell(z-.48,.133)
+    zz -= .029*bell(y-.04,.21)*bell(z-1.04,.115)
+    if toe:
+        axis = math.copysign(.155,x)
+        xx += .225*(x-axis)*toe
+        yy += .16*(y-(-.313 if y < 0 else .77))*toe
+        zz += .17*toe*z
+    return Vector((xx, yy, zz))
+
+
+for vertex in me.vertices:
+    vertex.co = sculpt(vertex.co)
+me.update()
 
 # ---------------------------------------------------------------- parts
 def part_of(bone):
@@ -245,16 +291,16 @@ bpy.data.objects.remove(low)
 
 # ---------------------------------------------------------------- whiskers: loose edges on the head
 wv, we = [], []
-rng = np.random.default_rng(3)
+# Five arcing vibrissae per cheek. The outside pair dive below the chin.
 for sx in (1, -1):
-    for i, r in enumerate(spec.WHISKERS):
-        root = Vector((r[0] * sx, r[1], r[2]))
-        d = Vector((sx * 1.0, 0.30 + 0.12 * i, -0.18 - 0.08 * (i % 3) + 0.05 * (i == 0))).normalized()
-        L = 0.10 + 0.025 * rng.random()
-        pts = [root, root + d * L * 0.5 + Vector((0, 0, -0.004)), root + d * L + Vector((0, 0.01, -0.016))]
-        base = len(wv)
-        wv += pts
-        we += [(base, base + 1), (base + 1, base + 2)]
+    for i, (reach, drop) in enumerate(((.191,-.028),(.228,.009),(.206,.048),(.168,.084),(.121,.102))):
+        root = sculpt((sx*(.035+.004*i), -.924+.004*i, .895-.006*i))
+        for j in range(6):
+            t = j/5
+            if j:
+                we.append((len(wv)-1, len(wv)))
+            wv.append(root + Vector((sx*reach*t, -.035*t + .094*t*t,
+                                     .146*t*(1-t)-drop*t*t)))
 wme = bpy.data.meshes.new("head.thread"); wme.from_pydata([tuple(v) for v in wv], we, [])
 wob = bpy.data.objects.new("head.thread", wme); sc.collection.objects.link(wob)
 g = wob.vertex_groups.new(name="head"); g.add(list(range(len(wv))), 1.0, 'REPLACE')

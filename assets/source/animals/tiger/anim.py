@@ -290,7 +290,7 @@ for l, sx in (("FL", 1), ("FR", -1)):
 SOAK.tail = [-70, -10, 0, 0, 0, 0]
 SOAK.tside = [0, 10, 15, 15, 15, 10]
 
-WALK_HEAD = dict(neck=[-12, 0, 0], head=[9, 0, 0])
+WALK_HEAD = dict(neck=[-23, 0, 0], head=[17, 0, 0])
 # how far a fore paw rolls up onto its toes at the end of a stance (deg): the wrist rises, so the leg reaches a
 # paw far behind it without the IK falling short (which lifts and slides the toe)
 FRONT_ROLL = 40.0
@@ -343,7 +343,8 @@ def gait(t, T, duty, offsets, sweep, lift, bob, roll, hind_lift=None, head=None)
     s.neck = [hd["neck"][0] + 1.5 * math.cos(2 * ph), 1.2 * math.sin(ph), 0]
     s.head = [hd["head"][0] - 1.5 * math.cos(2 * ph), -1.2 * math.sin(ph), 0]
     for i in range(6):
-        s.tail[i] = [-8, 4, 6, 6, 8, 10][i]
+        # Off the ground through the stride, curling back at the last joint.
+        s.tail[i] = [-10, -16, -5, -12, -21, -31][i] + 2*math.sin(ph-.67*i)
         s.tside[i] = 3 * (0.4 + 0.2 * i) * math.sin(ph - 0.6 * i)
     s.ears = [6, 6]
     return s

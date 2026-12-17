@@ -16,10 +16,10 @@ Only CC0 and CC-BY material is used.
   - scaled to a 1.9 m body, turned to face +Z, origin on the ground under the middle of the body
   - reduced from 19,868 to 7,488 triangles, mirrored, and split into ten parts along planes
   - a hinged jaw cut out, with closed mouth surfaces
-  - new UV layout; the colour texture baked from the original with its thin stripes taken out and about ten bold
-    stripes painted on a side
-  - new mask texture (stripes, pale areas, eyes, nose, mouth) designed for Galley
-  - new armature, skin weights, 16 animation clips and whiskers, all made for Galley
+  - reshaped the brow, cheek ruff, muzzle, shoulders, haunches, flank and paws in the bind pose
+  - new UV layout and baked colour with branching stripes painted in rest space
+  - new mask for stripe shapes, coat shading, pale areas, eyes, nose and mouth
+  - new armature, skin weights, 16 in-place clips, 8 root-motion clips and curved whiskers
 
 The original download is kept in `source/animals/tiger/candidates/a_vavtrudner/` with its `license.txt`.
 

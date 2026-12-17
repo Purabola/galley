@@ -134,7 +134,19 @@ public final class GlyphAtlas {
         // already row-major with row 0 at the top of the image, which is the
         // order both renderers read. Reversing the rows here would store the
         // mask bottom-up and turn every glyph upside down.
-        self.mask = Array(UnsafeBufferPointer(start: bytes, count: width * height))
+        let coverage = UnsafeBufferPointer(start: bytes, count: width * height)
+        // At 4 pt on Retina a stem often straddles two pixels and neither gets
+        // much ink. Strengthen partial coverage without growing the outlines
+        // or filling the gaps. Apply once, to the shared CPU and Metal atlas.
+        if drawBold && scale >= 2 && pointSize < 6 {
+            let weight = min(1, Float((6 - pointSize) / 2))
+            self.mask = coverage.map { a in
+                let x = Float(a) / 255
+                return UInt8(min(255, (255 * x * (1 + weight * (1 - x))).rounded()))
+            }
+        } else {
+            self.mask = Array(coverage)
+        }
     }
 
     /// Mask value for a glyph index (1-based) at a cell-local pixel.
