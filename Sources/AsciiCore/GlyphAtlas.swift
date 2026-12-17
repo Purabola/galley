@@ -57,6 +57,19 @@ public final class GlyphAtlas {
         }
         let ctFont = font as CTFont
 
+        // At 6 pt and below the ascii ramp's regular strokes break up into faint dots. Draw its
+        // glyphs in SF Mono Bold, on the exact regular metrics, layout and baseline.
+        let drawBold = pointSize <= 6 && ramp.characters == GlyphRamp.ascii.characters
+        var drawFont = font
+        if drawBold {
+            drawFont = NSFont.monospacedSystemFont(ofSize: pointSize * scale, weight: .bold)
+            if let preferred = NSFont(name: "SFMono-Bold", size: pointSize * scale) {
+                drawFont = preferred
+            }
+            name = "SF Mono Bold"
+        }
+        let drawCTFont = drawFont as CTFont
+
         let ascent = CTFontGetAscent(ctFont)
         let descent = CTFontGetDescent(ctFont)
         let leading = CTFontGetLeading(ctFont)
@@ -99,9 +112,17 @@ public final class GlyphAtlas {
         for (i, ch) in ramp.characters.enumerated() {
             var unit = Array(String(ch).utf16)
             var glyph = [CGGlyph](repeating: 0, count: unit.count)
-            guard CTFontGetGlyphsForCharacters(ctFont, &unit, &glyph, unit.count) else { continue }
+            guard CTFontGetGlyphsForCharacters(drawCTFont, &unit, &glyph, unit.count) else { continue }
             var pos = CGPoint(x: CGFloat(i * cellW), y: CGFloat(descent))
-            CTFontDrawGlyphs(ctFont, &glyph, &pos, 1, ctx)
+            if drawBold {
+                // Keep bold ink inside its own cell.
+                ctx.saveGState()
+                ctx.clip(to: CGRect(x: CGFloat(i * cellW), y: 0, width: CGFloat(cellW), height: CGFloat(cellH)))
+                CTFontDrawGlyphs(drawCTFont, &glyph, &pos, 1, ctx)
+                ctx.restoreGState()
+            } else {
+                CTFontDrawGlyphs(drawCTFont, &glyph, &pos, 1, ctx)
+            }
         }
 
         guard let data = ctx.data else {
