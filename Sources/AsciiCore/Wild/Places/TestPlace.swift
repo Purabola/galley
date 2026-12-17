@@ -7,7 +7,7 @@ import simd
 /// The engine's own ground: a gently rolling meadow under a dark blue-black sky, with two plain trunks, a branch on
 /// each, and a shallow pool. Not offered in menus; for tests, probes and tools. Its `StagePlace` subclass is the same
 /// ground close up in a small patch, for looking at one animal.
-class TestPlace: Habitat {
+class TestPlace: Habitat, SceneryCaching {
     class var place: Place {
         Place(key: "test", title: "Test place",
               about: "The engine's own ground: a gently rolling meadow with two trunks and a pool.", listed: false)
@@ -165,6 +165,12 @@ class TestPlace: Habitat {
     }
 
     func draw(_ buf: CellBuffer, t: Float, cast: (CellBuffer, Camera) -> Void) {
+        drawStatic(buf)
+        drawDynamic(buf, t: t, cast: cast)
+    }
+
+    /// Everything of the test place is still scenery: the terrain, the pool and the trunks and perches.
+    func drawStatic(_ buf: CellBuffer) {
         terrain.draw(buf, cam: cam, mat: Mat.ground, oid: TestPlace.terrainOid)
         drawPool(buf)
         for (k, g) in trunkGeo.enumerated() {
@@ -173,8 +179,11 @@ class TestPlace: Habitat {
         for (k, g) in perchGeo.enumerated() {
             drawCylinder(buf, g.a, g.b, g.radius, mat: Mat.trunk, oid: TestPlace.perchOid + UInt16(k), sides: 8)
         }
+    }
+
+    /// Only the animals move in the test place.
+    func drawDynamic(_ buf: CellBuffer, t: Float, cast: (CellBuffer, Camera) -> Void) {
         cast(buf, cam)
-        _ = t
     }
 
     /// How bright the ground stays where a shadow falls on it: 0.25 in full shadow, 1 in full light.

@@ -143,7 +143,7 @@ struct PlaceHeights {
 /// A habitat built from a place layout: the terrain and scenery meshes drawn as triangles and threads, the camera
 /// from `camera.hero`, the light from `sun` and the clock, a room sampled from the terrain. A scene subclasses it
 /// and overrides whichever default it wants to tune.
-open class ModelPlace: Habitat {
+open class ModelPlace: Habitat, SceneryCaching {
     /// The default place; a subclass names its own.
     open class var place: Place {
         Place(key: "model", title: "Model place", about: "A place built from a glTF layout.", listed: false)
@@ -562,6 +562,12 @@ open class ModelPlace: Habitat {
     /// Draws the terrain and every scenery mesh: triangles as surfaces, loose edges as threads, each with its Mat
     /// and its light from Shade. `Vtx.p` carries the world position so `resolve` can key grain and shadows to it.
     open func draw(_ buf: CellBuffer, t: Float, cast: (CellBuffer, Camera) -> Void) {
+        drawStatic(buf)
+        drawDynamic(buf, t: t, cast: cast)
+    }
+
+    /// The terrain and every scenery mesh, which do not depend on `t`: the part `SceneryCache` snapshots.
+    open func drawStatic(_ buf: CellBuffer) {
         if let terrain = layout.terrain {
             drawMesh(buf, terrain, mat: Mat.ground, oid: ModelPlace.terrainOid)
         }
@@ -570,6 +576,10 @@ open class ModelPlace: Habitat {
                      oid: UInt16(truncatingIfNeeded: ModelPlace.sceneryOidBase + k),
                      noFog: entry.variant == "far")
         }
+    }
+
+    /// The animals, drawn into the picture with the place's camera.
+    open func drawDynamic(_ buf: CellBuffer, t: Float, cast: (CellBuffer, Camera) -> Void) {
         cast(buf, cam)
     }
 

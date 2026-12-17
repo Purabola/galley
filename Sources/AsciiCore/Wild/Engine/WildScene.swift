@@ -52,6 +52,23 @@ public final class WildScene {
     public var smoothingOverride: Float? = nil
     /// For tools and checks: whether the animals cast shadows on the ground. False leaves the ground in full light.
     public var shadowsOn = true
+    /// Whether the static scenery of the place is rasterised into a snapshot and restored each frame instead of
+    /// drawn every frame. False draws the whole place every frame.
+    public var sceneryCacheEnabled = true
+    /// How far the camera (sway and drift together) may move, in projected screen cells over the nearest scenery,
+    /// before the static scenery snapshot is rebuilt. 0 rebuilds on any camera change; a negative or non-finite
+    /// value is treated as 0. The default keeps the silhouette, grain and marks visually in place while saving a
+    /// quarter of the frame time.
+    public static let defaultSceneryCacheTolerance: Float = 0.04
+    public var sceneryCacheTolerance: Float = WildScene.defaultSceneryCacheTolerance
+    /// The snapshot of the place's static scenery; rebuilt when grid, place, drift, light or the camera change.
+    private let sceneryCache = SceneryCache()
+    /// For checks and tools: how many times the static scenery snapshot has been rebuilt, and how many frames
+    /// restored it instead.
+    public var sceneryCacheRebuilds: Int { sceneryCache.rebuilds }
+    public var sceneryCacheHits: Int { sceneryCache.hits }
+    /// For checks and tools: resets the scenery cache's rebuild and hit counters.
+    public func resetSceneryCacheStats() { sceneryCache.resetStats() }
     /// what the light of the place reaches in this frame
     public private(set) var shadows: ShadowMap
     /// where the animals may be
@@ -149,6 +166,7 @@ public final class WildScene {
                 emit[i] = .zero
             }
             emitting = false
+            sceneryCache.invalidate()
             troupes = []
             guests.removeAll(keepingCapacity: true)
             guestTags.removeAll(keepingCapacity: true)
@@ -239,6 +257,7 @@ public final class WildScene {
         lit = [V3](repeating: .zero, count: n)
         charCount = 0
         cellsBySpecies.removeAll(keepingCapacity: true)
+        sceneryCache.invalidate()
     }
 
     // MARK: simulation
@@ -396,8 +415,14 @@ public final class WildScene {
         let seen = guests.isEmpty ? nil : makeWorld()
         shadows.updateLight(place.light)
         if animalsOnly || !shadowsOn { shadows.clear() } else { castShadows(seen) }
-        buf.clear()
+        let castAnimals: (CellBuffer, Camera) -> Void = { [self] into, cam in
+            guard let world = seen else { return }
+            for (g, tag) in zip(guests, guestTags) {
+                g.draw(Pen(into, cam, ids: idsOf[tag.k]), world: world)
+            }
+        }
         if animalsOnly {
+            buf.clear()
             // No scenery pass: the animals are drawn straight into the buffer as the place's own cast step draws them.
             if let world = seen {
                 let cam = place.cam
@@ -405,18 +430,34 @@ public final class WildScene {
                     g.draw(Pen(buf, cam, ids: idsOf[tag.k]), world: world)
                 }
             }
+        } else if sceneryCacheEnabled, eye == nil, let cached = place as? SceneryCaching {
+            renderStatic(cached, cast: castAnimals)
         } else {
-            place.draw(buf, t: time, cast: { into, cam in
-                guard let world = seen else { return }
-                for (g, tag) in zip(guests, guestTags) {
-                    g.draw(Pen(into, cam, ids: idsOf[tag.k]), world: world)
-                }
-            })
+            buf.clear()
+            place.draw(buf, t: time, cast: castAnimals)
         }
         resolve(animalsOnly: animalsOnly)
         for i in lit.indices { lit[i] = .zero }
         place.finish(buf, backdrop: &lit, t: time)
         pack()
+    }
+
+    /// Restores the static scenery snapshot when it is still valid for this frame's camera, light, place and grid,
+    /// or rasterises the static part once into it, then draws the dynamic part and the animals on top.
+    private func renderStatic(_ cached: SceneryCaching, cast: (CellBuffer, Camera) -> Void) {
+        let cam = place.cam
+        let light = place.light
+        let tolerance = sceneryCacheTolerance.isFinite && sceneryCacheTolerance > 0 ? sceneryCacheTolerance : 0
+        let placeID = ObjectIdentifier(place)
+        let flightChars = place.flight.chars
+        if !sceneryCache.restore(into: buf, cam: cam, light: light, placeID: placeID,
+                                 flightChars: flightChars, tolerance: tolerance) {
+            buf.clear()
+            cached.drawStatic(buf)
+            let refs = SceneryCache.referencePoints(place: place, cam: cam, cols: cols, rows: rows)
+            sceneryCache.capture(buf, cam: cam, light: light, placeID: placeID, flightChars: flightChars, refs: refs)
+        }
+        cached.drawDynamic(buf, t: time, cast: cast)
     }
 
     /// Runs the shadow pass on the current animals, as `render` does before it draws: for tools and checks that
@@ -708,6 +749,11 @@ public final class WildScene {
 
     /// How many cells the last frame drew of a species, by its key.
     public func drawnCells(of key: String) -> Int { cellsBySpecies[key] ?? 0 }
+
+    /// For checks and tools: whether cell `i` of the last frame holds an animal's surface.
+    public func cellIsCreature(_ i: Int) -> Bool {
+        i >= 0 && i < buf.count && buf.mat[i] == Mat.creature
+    }
 
     /// For tools and checks: the species key of the animal drawn in each cell of the last frame, "" where the cell
     /// is not an animal's or holds no character. One entry per cell in row order.
