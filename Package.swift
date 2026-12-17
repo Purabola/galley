@@ -11,7 +11,9 @@ let package = Package(
         .executable(name: "GalleyAgent", targets: ["GalleyAgent"]),
     ],
     targets: [
-        .target(name: "AsciiCore"),
+        .target(name: "AsciiCore", swiftSettings: [
+            .unsafeFlags(["-enforce-exclusivity=unchecked"], .when(configuration: .release)),
+        ]),
         .executableTarget(name: "galley-render", dependencies: ["AsciiCore"]),
         .executableTarget(name: "Galley", dependencies: ["AsciiCore"]),
         .executableTarget(name: "GalleyAgent", dependencies: ["AsciiCore"]),

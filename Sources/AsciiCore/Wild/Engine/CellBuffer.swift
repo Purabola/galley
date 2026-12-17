@@ -87,27 +87,61 @@ public final class CellBuffer {
     }
 
     public func clear() {
-        for i in 0..<count {
-            depth[i] = .greatestFiniteMagnitude
-            mat[i] = 0
-            oid[i] = 0
-            glyph[i] = 0
-            color[i] = .zero
+        let n = count
+        let mag = Float.greatestFiniteMagnitude
+        depth.withUnsafeMutableBufferPointer { dp in
+            mat.withUnsafeMutableBufferPointer { mp in
+                oid.withUnsafeMutableBufferPointer { op in
+                    glyph.withUnsafeMutableBufferPointer { gp in
+                        color.withUnsafeMutableBufferPointer { cp in
+                            for i in 0..<n {
+                                dp[i] = mag
+                                mp[i] = 0
+                                op[i] = 0
+                                gp[i] = 0
+                                cp[i] = .zero
+                            }
+                        }
+                    }
+                }
+            }
         }
+    }
+
+    /// The body of `plot`, on raw pointers so a stroke pays the buffer access once.
+    @inline(__always)
+    private func plotUnsafe(_ s: V3, _ g: UInt8, _ c: V3,
+                            _ dp: UnsafeMutablePointer<Float>?,
+                            _ mp: UnsafeMutablePointer<UInt8>?, _ op: UnsafeMutablePointer<UInt16>?,
+                            _ gp: UnsafeMutablePointer<UInt8>?, _ cp: UnsafeMutablePointer<V3>?) {
+        guard let dp = dp else { return }
+        guard s.x >= 0, s.y >= 0, s.x < Float(cols), s.y < Float(rows) else { return }
+        let i = Int(s.y) * cols + Int(s.x)
+        let z = undersides ? -s.z : s.z
+        if z >= dp[i] { return }
+        dp[i] = z
+        if undersides || depthOnly { return }
+        guard let mp = mp, let op = op, let gp = gp, let cp = cp else { return }
+        mp[i] = Mat.direct
+        op[i] = 0
+        gp[i] = g
+        cp[i] = c
     }
 
     /// One finished character at a projected point.
     @inline(__always) public func plot(_ s: V3, _ g: UInt8, _ c: V3) {
-        guard s.x >= 0, s.y >= 0, s.x < Float(cols), s.y < Float(rows) else { return }
-        let i = Int(s.y) * cols + Int(s.x)
-        let z = undersides ? -s.z : s.z
-        if z >= depth[i] { return }
-        depth[i] = z
-        if undersides || depthOnly { return }
-        mat[i] = Mat.direct
-        oid[i] = 0
-        glyph[i] = g
-        color[i] = c
+        depth.withUnsafeMutableBufferPointer { dp in
+            mat.withUnsafeMutableBufferPointer { mp in
+                oid.withUnsafeMutableBufferPointer { op in
+                    glyph.withUnsafeMutableBufferPointer { gp in
+                        color.withUnsafeMutableBufferPointer { cp in
+                            plotUnsafe(s, g, c, dp.baseAddress, mp.baseAddress, op.baseAddress,
+                                       gp.baseAddress, cp.baseAddress)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// A stroke between two projected points, drawn with the character that
@@ -119,9 +153,22 @@ public final class CellBuffer {
         if span > 4000 { return }
         let n = max(Int(span.rounded(.up)), 1)
         let gl = g != 0 ? g : strokeGlyph(dx, dy)
-        for k in 0...n {
-            let t = Float(k) / Float(n)
-            plot(V3(a.x + dx * t, a.y + dy * t, a.z + (b.z - a.z) * t), gl, c)
+        depth.withUnsafeMutableBufferPointer { dp in
+            mat.withUnsafeMutableBufferPointer { mp in
+                oid.withUnsafeMutableBufferPointer { op in
+                    glyph.withUnsafeMutableBufferPointer { gp in
+                        color.withUnsafeMutableBufferPointer { cp in
+                            let d = dp.baseAddress, m = mp.baseAddress, o = op.baseAddress
+                            let glp = gp.baseAddress, clp = cp.baseAddress
+                            for k in 0...n {
+                                let t = Float(k) / Float(n)
+                                plotUnsafe(V3(a.x + dx * t, a.y + dy * t, a.z + (b.z - a.z) * t), gl, c,
+                                           d, m, o, glp, clp)
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -134,20 +181,34 @@ public final class CellBuffer {
         if span > 4000 { return }
         let n = max(Int(span.rounded(.up)), 1)
         let only = undersides || depthOnly, flip = undersides
-        for k in 0...n {
-            let t = Float(k) / Float(n)
-            let x = a.x + dx * t, y = a.y + dy * t
-            guard x >= 0, y >= 0, x < Float(cols), y < Float(rows) else { continue }
-            let i = Int(y) * cols + Int(x)
-            let along = a.z + (b.z - a.z) * t
-            let z = flip ? -along : along
-            if z >= depth[i] { continue }
-            depth[i] = z
-            if only { continue }
-            mat[i] = m
-            oid[i] = id
-            lum[i] = lumA + (lumB - lumA) * t
-            par[i] = p
+        depth.withUnsafeMutableBufferPointer { dp in
+            mat.withUnsafeMutableBufferPointer { mp in
+                oid.withUnsafeMutableBufferPointer { op in
+                    lum.withUnsafeMutableBufferPointer { lp in
+                        par.withUnsafeMutableBufferPointer { pp in
+                            guard let d = dp.baseAddress else { return }
+                            let mt = mp.baseAddress, oi = op.baseAddress
+                            let lm = lp.baseAddress, pr = pp.baseAddress
+                            for k in 0...n {
+                                let t = Float(k) / Float(n)
+                                let x = a.x + dx * t, y = a.y + dy * t
+                                guard x >= 0, y >= 0, x < Float(cols), y < Float(rows) else { continue }
+                                let i = Int(y) * cols + Int(x)
+                                let along = a.z + (b.z - a.z) * t
+                                let z = flip ? -along : along
+                                if z >= d[i] { continue }
+                                d[i] = z
+                                if only { continue }
+                                guard let mt = mt, let oi = oi, let lm = lm, let pr = pr else { continue }
+                                mt[i] = m
+                                oi[i] = id
+                                lm[i] = lumA + (lumB - lumA) * t
+                                pr[i] = p
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -160,16 +221,30 @@ public final class CellBuffer {
     @inline(__always) public func dot(_ s: V3, mat m: UInt8, oid id: UInt16, lum l: Float, par p: V3) {
         guard s.x >= 0, s.y >= 0, s.x < Float(cols), s.y < Float(rows) else { return }
         let i = Int(s.y) * cols + Int(s.x)
-        let near = undersides || depthOnly ? s.z : s.z * (1 - CellBuffer.lift)
-        let z = undersides ? -near : near
-        // a depth that is not a number never passes
-        if !(z < depth[i]) { return }
-        depth[i] = z
-        if undersides || depthOnly { return }
-        mat[i] = m
-        oid[i] = id
-        lum[i] = l
-        par[i] = p
+        let only = undersides || depthOnly, flip = undersides
+        let near = only ? s.z : s.z * (1 - CellBuffer.lift)
+        let z = flip ? -near : near
+        depth.withUnsafeMutableBufferPointer { dp in
+            mat.withUnsafeMutableBufferPointer { mp in
+                oid.withUnsafeMutableBufferPointer { op in
+                    lum.withUnsafeMutableBufferPointer { lp in
+                        par.withUnsafeMutableBufferPointer { pp in
+                            guard let d = dp.baseAddress else { return }
+                            // a depth that is not a number never passes
+                            if !(z < d[i]) { return }
+                            d[i] = z
+                            if only { return }
+                            guard let mp = mp.baseAddress, let op = op.baseAddress,
+                                  let lp = lp.baseAddress, let pp = pp.baseAddress else { return }
+                            mp[i] = m
+                            op[i] = id
+                            lp[i] = l
+                            pp[i] = p
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// A filled triangle, sampled at cell centres.
@@ -188,24 +263,42 @@ public final class CellBuffer {
         let inv = 1 / area
         let e: Float = -1e-4
         let only = undersides || depthOnly, flip = undersides
-        for r in r0...r1 {
-            let py = Float(r) + 0.5
-            for cc in c0...c1 {
-                let px = Float(cc) + 0.5
-                let w0 = ((x1 - px) * (y2 - py) - (x2 - px) * (y1 - py)) * inv
-                let w1 = ((x2 - px) * (y0 - py) - (x0 - px) * (y2 - py)) * inv
-                let w2 = 1 - w0 - w1
-                if w0 < e || w1 < e || w2 < e { continue }
-                let at = w0 * a.s.z + w1 * b.s.z + w2 * c.s.z
-                let z = flip ? -at : at
-                let i = r * cols + cc
-                if z >= depth[i] { continue }
-                depth[i] = z
-                if only { continue }
-                mat[i] = m
-                oid[i] = id
-                lum[i] = w0 * a.lum + w1 * b.lum + w2 * c.lum
-                par[i] = a.p * w0 + b.p * w1 + c.p * w2
+        let colsL = cols
+        let az = a.s.z, bz = b.s.z, cz = c.s.z
+        let alum = a.lum, blum = b.lum, clum = c.lum
+        let ap = a.p, bp = b.p, cp = c.p
+        depth.withUnsafeMutableBufferPointer { dp in
+            mat.withUnsafeMutableBufferPointer { mp in
+                oid.withUnsafeMutableBufferPointer { op in
+                    lum.withUnsafeMutableBufferPointer { lp in
+                        par.withUnsafeMutableBufferPointer { pp in
+                            guard let d = dp.baseAddress else { return }
+                            let mt = mp.baseAddress, oi = op.baseAddress
+                            let lm = lp.baseAddress, pr = pp.baseAddress
+                            for r in r0...r1 {
+                                let py = Float(r) + 0.5
+                                for cc in c0...c1 {
+                                    let px = Float(cc) + 0.5
+                                    let w0 = ((x1 - px) * (y2 - py) - (x2 - px) * (y1 - py)) * inv
+                                    let w1 = ((x2 - px) * (y0 - py) - (x0 - px) * (y2 - py)) * inv
+                                    let w2 = 1 - w0 - w1
+                                    if w0 < e || w1 < e || w2 < e { continue }
+                                    let at = w0 * az + w1 * bz + w2 * cz
+                                    let z = flip ? -at : at
+                                    let i = r * colsL + cc
+                                    if z >= d[i] { continue }
+                                    d[i] = z
+                                    if only { continue }
+                                    guard let mt = mt, let oi = oi, let lm = lm, let pr = pr else { continue }
+                                    mt[i] = m
+                                    oi[i] = id
+                                    lm[i] = w0 * alum + w1 * blum + w2 * clum
+                                    pr[i] = ap * w0 + bp * w1 + cp * w2
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -213,17 +306,33 @@ public final class CellBuffer {
     /// Is this cell on the visible rim of its object, and which way does the
     /// rim run? The gradient points into the object.
     @inline(__always) public func rim(_ c: Int, _ r: Int) -> (edge: Bool, gx: Float, gy: Float) {
-        let i = r * cols + c
-        let id = oid[i]
-        let z = depth[i]
+        return depth.withUnsafeBufferPointer { dp in
+            oid.withUnsafeBufferPointer { op in
+                mat.withUnsafeBufferPointer { mp in
+                    guard let dp = dp.baseAddress, let op = op.baseAddress, let mp = mp.baseAddress
+                    else { return (false, 0, 0) }
+                    return rimUnsafe(c, r, dp, op, mp)
+                }
+            }
+        }
+    }
+
+    @inline(__always)
+    private func rimUnsafe(_ c: Int, _ r: Int, _ dp: UnsafePointer<Float>, _ op: UnsafePointer<UInt16>,
+                           _ mp: UnsafePointer<UInt8>) -> (edge: Bool, gx: Float, gy: Float) {
+        let colsL = cols, rowsL = rows
+        let i = r * colsL + c
+        let id = op[i]
+        let z = dp[i]
+        let here = mp[i]
 
         @inline(__always) func inside(_ dc: Int, _ dr: Int) -> Float {
             let cc = c + dc, rr = r + dr
-            if cc < 0 || rr < 0 || cc >= cols || rr >= rows { return 1 }
-            let j = rr * cols + cc
-            if oid[j] == id && mat[j] == mat[i] { return 1 }
+            if cc < 0 || rr < 0 || cc >= colsL || rr >= rowsL { return 1 }
+            let j = rr * colsL + cc
+            if op[j] == id && mp[j] == here { return 1 }
             // something nearer covers that cell: the rim there is not ours
-            if mat[j] != Mat.empty && depth[j] < z - 0.02 { return 1 }
+            if mp[j] != Mat.empty && dp[j] < z - 0.02 { return 1 }
             return 0
         }
 
