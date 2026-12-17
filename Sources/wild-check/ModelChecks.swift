@@ -1208,8 +1208,9 @@ func runModelChecks() {
         let outlineShare = stats.total > 0 ? Float(stats.rimCells) / Float(stats.total) : 0
         let beforeOutline = before.total > 0 ? Float(before.rimCells) / Float(before.total) : 0
         let outlineOK = outlineShare < beforeOutline * 0.75 && outlineShare < 0.25
-        expect(paletteOK && stripesOK && outlineOK && scaleOK && dotsOK, "imported tiger look",
-               "tiger (imported) side-on on the stage, 160x50 (scale \(String(format: "%.3f", scale)) = size/Species.size): \(stats.total) cells = \(stats.fillCells) orange fill, \(stats.paleCells) pale, \(stats.stripeCells) stripe marks (\(String(format: "%.1f", stripeShare * 100))% of visible cells; \(stats.bodyStripes)/\(stats.bodyCells) = \(String(format: "%.1f", flankShare * 100))% of flank cells, want 18-35%), \(stats.rimCells) outline (\(String(format: "%.1f", outlineShare * 100))% vs \(String(format: "%.1f", beforeOutline * 100))% with the old seam rule), \(stats.dotCells) dots drawn of \(eyes) eyes/\(noses) nose/\(mouths) mouth features, \(stats.irisCells) iris cells (\(stats.irisBad) not the iris glyph); stripe colour wrong \(stats.stripeBad), cells darker than fill*0.25 (except stripes and rims) \(stats.darkBad), darkest fill/pale cell \(String(format: "%.2f", minRatio)) x fill luma; orange fill G/R \(String(format: "%.2f", stats.fillHueG)) B/R \(String(format: "%.2f", stats.fillHueB)); mean lum on the visible cells \(String(format: "%.3f", stats.meanLum)) (before, Shade.lum 0.3/0.5/0.3: \(String(format: "%.3f", beforeLum)))")
+        let threadsOK = stats.threadBad == 0
+        expect(paletteOK && stripesOK && outlineOK && scaleOK && dotsOK && threadsOK, "imported tiger look",
+               "tiger (imported) side-on on the stage, 160x50 (scale \(String(format: "%.3f", scale)) = size/Species.size): \(stats.total) cells = \(stats.fillCells) orange fill, \(stats.paleCells) pale, \(stats.stripeCells) stripe marks (\(String(format: "%.1f", stripeShare * 100))% of visible cells; \(stats.bodyStripes)/\(stats.bodyCells) = \(String(format: "%.1f", flankShare * 100))% of flank cells, want 18-35%), \(stats.rimCells) outline (\(String(format: "%.1f", outlineShare * 100))% vs \(String(format: "%.1f", beforeOutline * 100))% with the old seam rule), \(stats.dotCells) dots drawn of \(eyes) eyes/\(noses) nose/\(mouths) mouth features, \(stats.irisCells) iris cells (\(stats.irisBad) not the iris glyph), \(stats.threadCells) thread samples (\(stats.threadBad) without visible finite positive ink); stripe colour wrong \(stats.stripeBad), cells darker than fill*0.25 (except stripes and rims) \(stats.darkBad), darkest fill/pale cell \(String(format: "%.2f", minRatio)) x fill luma; orange fill G/R \(String(format: "%.2f", stats.fillHueG)) B/R \(String(format: "%.2f", stats.fillHueB)); mean lum on the visible cells \(String(format: "%.3f", stats.meanLum)) (before, Shade.lum 0.3/0.5/0.3: \(String(format: "%.3f", beforeLum)))")
 
         // stripe runs: how wide a stripe comes out across the body rows
         let runs = stats.stripeRowRuns
@@ -2346,6 +2347,10 @@ private struct TigerLookStats {
     /// with `eyeCells`: cells of the mask's eye regions, and those not drawn as the look's iris glyph
     var irisCells = 0
     var irisBad = 0
+    /// flat thread cells (`par.z <= -0.5`): counted in `total`, never read as UVs, and those without visible finite
+    /// positive ink
+    var threadCells = 0
+    var threadBad = 0
     var stripeBad = 0
     var darkBad = 0
     var minFillLuma: Float = 1
@@ -2388,6 +2393,14 @@ private func tigerLookStats(_ a: ModelCreature, scene: WildScene, grid: Grid) ->
             let l = clamp01(buf.lum[i])
             lumSum += l
             let par = buf.par[i]
+            // a flat thread cell: par.xy is the screen tangent, not a UV, so never sample a mask or fill for it
+            if par.z.isFinite && par.z <= -0.5 {
+                out.threadCells += 1
+                let visible = g > 32 && g < 127
+                let positiveInk = finite3(col) && col.x >= 0 && col.y >= 0 && col.z >= 0 && col.x + col.y + col.z > 0
+                if !visible || !positiveInk { out.threadBad += 1 }
+                continue
+            }
             let uv = SIMD2<Float>(par.x.isFinite ? par.x : 0, par.y.isFinite ? par.y : 0)
             let m = mask?.sample(uv: uv) ?? SIMD4<Float>(0, 0, 0, 0)
             let isDot = par.z.isFinite && par.z >= 0.5 && par.z <= 3.5
