@@ -6,8 +6,9 @@ Run in order with `/Applications/Blender.app/Contents/MacOS/Blender -b --factory
 2. `build_mesh.py`: stripe/pale/feature fields on a subdivided copy, decimate, cut the jaw and the part borders,
    new UVs (then a repair pass: faces with collapsed or oversized UVs are re-unwrapped), bake colour and mask. `work/mesh.blend`, `work/tiger_base.png`, `work/tiger_mask.png`
 3. `build_rig.py` fits the armature and skin weights before sculpting the mesh. The sculpt moves shared vertices before the split into parts. The whisker roots use the same transform. Output is `work/rig.blend`.
-4. `anim.py`: the 16 in-place clips and 8 root-motion clips (`walk.start`, `walk.stop`, `walk.L`, `walk.R`,
-   `turn.L90`, `turn.R90`, `turn.L180`, `turn.R180`; docs/ASSETS.md, "Clips that move the body"). `work/anim.blend`
+4. `anim.py`: the 16 in-place clips and 10 root-motion clips (`walk.start`, `walk.stop`, `walk.L`, `walk.R`,
+   `turn.L45`, `turn.R45`, `turn.L90`, `turn.R90`, `turn.L180`, `turn.R180`; docs/ASSETS.md, "Clips that move the body").
+   In the 45-degree turns the hind feet step twice and the fore feet once. `work/anim.blend`
 5. `export.py`: `assets/export/animals/tiger.glb` and `tiger_mask.png`
 6. `../preview_animal.py -- tiger [clip:seconds ...]`: previews in `assets/previews/`
 

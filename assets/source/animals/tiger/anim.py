@@ -886,7 +886,7 @@ def make_walk_curve(sign):
 
 
 # --- turn on the spot: the body yaws about a point a little behind the middle; each foot steps n times
-def make_turn(sign, deg, n, T, order, pivot=-0.10, roll=20.0):
+def make_turn(sign, deg, n, T, order, pivot=-0.10, roll=20.0, seq=None):
     th = math.radians(deg) * sign
     piv = V(0, pivot, 0)   # in front of the middle: the fore feet, which reach least sideways, travel least
     ang = lambda t: th * ease(t / T)
@@ -897,12 +897,14 @@ def make_turn(sign, deg, n, T, order, pivot=-0.10, roll=20.0):
         p = V(-piv.x, -piv.y, 0)
         return (piv.x + c * p.x - sn * p.y, piv.y + sn * p.x + c * p.y, a)
     sw = 0.36
-    N = n * 4
+    # the feet step in `order`, n rounds; or in an explicit sequence `seq` (a foot may come more than once)
+    seq = list(seq) if seq else [order[i % 4] for i in range(n * 4)]
+    N = len(seq)
     c0, c1 = 0.12 + sw / 2, T - 0.12 - sw / 2
     swings = {l: [] for l in LEGS}
     for i in range(N):
         tc = c0 + (c1 - c0) * i / (N - 1)
-        swings[order[i % 4]].append((tc - sw / 2, tc + sw / 2))
+        swings[seq[i]].append((tc - sw / 2, tc + sw / 2))
     rest = {l: REST_FOOT[l].copy() for l in LEGS}
     st = Steps(T, path, swings, rest, rest, rest, lift=(0.09, 0.08), roll=roll)
 
@@ -925,8 +927,12 @@ def make_turn(sign, deg, n, T, order, pivot=-0.10, roll=20.0):
     return T, st, body
 
 
+T45, P45, R45 = 1.5, -0.10, 20.0     # the 45-degree turns: 1.5 s, the pivot 0.10 m in front of the middle
 for name, maker in (("walk.start", make_walk_start), ("walk.stop", make_walk_stop),
                     ("walk.L", lambda: make_walk_curve(1)), ("walk.R", lambda: make_walk_curve(-1)),
+                    # 45 degrees: the hind feet, far from the pivot, step twice (early and late), the fore feet once
+                    ("turn.L45", lambda: make_turn(1, 45, 1, T45, None, P45, R45, seq=("BL", "BR", "FL", "FR", "BL", "BR"))),
+                    ("turn.R45", lambda: make_turn(-1, 45, 1, T45, None, P45, R45, seq=("BR", "BL", "FR", "FL", "BR", "BL"))),
                     ("turn.L90", lambda: make_turn(1, 90, 2, 2.4, ("FL", "BR", "FR", "BL"))),
                     ("turn.R90", lambda: make_turn(-1, 90, 2, 2.4, ("FR", "BL", "FL", "BR"))),
                     ("turn.L180", lambda: make_turn(1, 180, 4, 4.2, ("FL", "BR", "FR", "BL"), -0.12, 28.0)),
