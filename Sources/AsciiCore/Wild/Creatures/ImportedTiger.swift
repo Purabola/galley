@@ -69,6 +69,15 @@ final class ImportedTiger: ModelCreature {
     private var gaitTurned = false
     /// where in its stride the walk was last step, to start a stop at the stride's start
     private var lastWalkPhase: Float = 0
+    /// how fast the body really went over the ground last step (after the room and the trunks had their say): the
+    /// walk's stride follows this, not the pace it meant, so a body that is held still does not walk on the spot
+    private var groundGo: Float = 0
+    /// seconds it has meant to walk while hardly getting anywhere
+    private var blockedFor: Float = 0
+    /// side steps taken round something in the way on this leg of its walk; past a few it gives the goal up
+    private var detours = 0
+    /// the last curving stride it wanted did not fit in the room, so it turns the old way (the curve rule) for now
+    private var arcBlocked = false
 
     // the head: where it looks, and for how long
     private var gazeLeft: Float = 0
@@ -108,6 +117,8 @@ final class ImportedTiger: ModelCreature {
     static let spotTurnFrom: Float = 0.8
     /// the change of heading, in radians, past which a walking stride curves with `walk.L` / `walk.R` (30° each)
     static let curveFrom: Float = 0.3
+    /// how fast the straight walk may trim its heading between curving strides, radians a second
+    static let walkTrimRate: Float = 0.06
     /// On: a walking tiger turns with `walk.L` / `walk.R` strides, but only when the stride's whole arc fits
     /// inside the room (`curveArcFitsRoom`); an arc the room would clamp mid-stride slides its planted paws,
     /// so those strides are walked the ordinary way instead.
@@ -215,7 +226,9 @@ final class ImportedTiger: ModelCreature {
                     waypoints.removeFirst()
                     goal = next
                     legTime = 0
+                    if waypoints.isEmpty { detours = 0 }
                 } else {
+                    detours = 0
                     arrive(world)
                 }
             } else if legTime > 30 {
@@ -517,7 +530,12 @@ final class ImportedTiger: ModelCreature {
                 let r = simd_length(off)
                 let clear = t.radius + 0.4 * k
                 if r < clear + 0.5 * k && r > 1e-4 {
-                    push += off / r * (1 - max(r - clear, 0) / (0.5 * k)) * 2
+                    // round the trunk on the side of the goal, not straight away from it: a push that only points
+                    // out from the trunk can cancel the pull of the goal and hold the tiger against the bark
+                    let out = off / r
+                    var round = V3(-out.z, 0, out.x)
+                    if simd_dot(round, to) < 0 { round = -round }
+                    push += (out * 0.6 + round) * (1 - max(r - clear, 0) / (0.5 * k)) * 2
                 }
             }
             if simd_length_squared(push) > 1e-6 {
@@ -555,7 +573,14 @@ final class ImportedTiger: ModelCreature {
         // walking, it turns no tighter than a curve of radius `turnRadius` at the speed it goes, so the planted paws
         // are not swept round under it; settling on the spot keeps the old rate until turn clips with root motion exist
         let walkingTurn = leg == .walk && settleTo == nil && !goalInsideCurve
-        let most: Float = walkingTurn ? clampf(speed / (ImportedTiger.turnRadius * k), 0.12, 0.8) : 0.8
+        // With curving strides, a change of heading is made by `walk.L` / `walk.R` (their paws stay planted); the
+        // straight walk in between only trims the heading, slowly enough that its paws hardly slip (0.06 rad/s,
+        // about 4 cm/s at the paws). Where the last curving stride would not fit in the room, it falls back to the
+        // curve rule.
+        let trimOnly = ImportedTiger.curveStrides && !arcBlocked
+        if abs(dyaw) < ImportedTiger.curveFrom { arcBlocked = false }
+        let most: Float = walkingTurn
+            ? (trimOnly ? ImportedTiger.walkTrimRate : clampf(speed / (ImportedTiger.turnRadius * k), 0.12, 0.8)) : 0.8
         let wantRate = turning ? clampf(dyaw * 1.8, -most, most) : 0
         yawRate += (wantRate - yawRate) * min(1, dt * 3)
         yaw = wrapAngle(yaw + yawRate * dt)
@@ -575,6 +600,53 @@ final class ImportedTiger: ModelCreature {
         pos = next
         facing = dir
         vel = dt > 0 ? V3(next.x - was.x, 0, next.z - was.z) / dt : .zero
+        let go = (vel.x * vel.x + vel.z * vel.z).squareRoot()
+        groundGo = go.isFinite ? go : 0
+        unstick(want: want, dt: dt, room: room)
+    }
+
+    /// Something holds it where it is (a trunk, the room's edge) while it means to walk: after a moment it steps
+    /// aside round it by a point off to the side, and after a few such tries it gives the goal up for another.
+    private func unstick(want: Float, dt: Float, room: Room) {
+        guard leg == .walk, gaitMove == nil, alarmLeft <= 0, want > 0.1 * pace else {
+            blockedFor = max(blockedFor - dt, 0)
+            return
+        }
+        if groundGo < 0.3 * want {
+            blockedFor += dt
+        } else {
+            blockedFor = max(blockedFor - 2 * dt, 0)
+        }
+        guard blockedFor > 0.8 else { return }
+        blockedFor = 0
+        detours += 1
+        if detours > 3 {
+            detours = 0
+            plan = .patrol
+            pickNext(room)
+            return
+        }
+        let to = goal - pos
+        let d = max((to.x * to.x + to.z * to.z).squareRoot(), 1e-4)
+        let g = V3(to.x / d, 0, to.z / d)
+        let side = V3(g.z, 0, -g.x)
+        // the side point that the room leaves where it is, and the further from the trunks
+        var best: V3? = nil
+        var bestScore = -Float.infinity
+        for sgn: Float in [1, -1] {
+            let p = pos + side * (sgn * 1.2 * k) + g * (0.4 * k)
+            let f = room.fit(p, radius: radius, sink: 0)
+            var score = -simd_length(V3(f.x - p.x, 0, f.z - p.z)) * 10
+            for t in room.landmarks(.trunk) {
+                score += min(simd_length(V3(p.x - t.a.x, 0, p.z - t.a.z)) - t.radius, 2)
+            }
+            if score > bestScore { bestScore = score; best = V3(f.x, p.y, f.z) }
+        }
+        if let b = best {
+            waypoints.insert(goal, at: 0)
+            goal = b
+            legTime = 0
+        }
     }
 
     /// Starts a clip that carries the body when one fits what the tiger is about to do, and says whether it did:
@@ -609,7 +681,7 @@ final class ImportedTiger: ModelCreature {
         let d = (to.x * to.x + to.z * to.z).squareRoot()
         // start walking
         if leg == .walk && still && free && abs(dyaw) <= ImportedTiger.spotTurnFrom && want > 0.25 * pace,
-           let st = rootMotionClip("walk.start"), d > st.travel.z + 0.4 * k {
+           let st = rootMotionClip("walk.start"), d > st.travel.z + 0.4 * k, curveArcFitsRoom(st, room: room) {
             gaitTurned = false
             beginGait("walk.start", rate: w > 1e-4 ? clampf(pace / w, 0.3, 2) : 1, fade: 0.15)
             return true
@@ -630,13 +702,15 @@ final class ImportedTiger: ModelCreature {
                 // keeps walking its curve — the planted paws then slide at the clamped-away speed. When the
                 // arc does not fit, the stride is walked the ordinary way (the curve rule in `move`) instead.
                 if let totals = rootMotionClip(name), curveArcFitsRoom(totals, room: room) {
+                    arcBlocked = false
                     beginGait(name, rate: w > 1e-4 ? clampf(speed / w, 0.3, 2) : 1, fade: 0)
                     return true
                 }
+                arcBlocked = true
             }
             return false
         }
-        if strideStart {
+        if strideStart && curveArcFitsRoom(sp, room: room) {
             arriveAfterStop = arriving
             beginGait("walk.stop", rate: w > 1e-4 ? clampf(speed / w, 0.3, 2) : 1, fade: 0)
             return true
@@ -687,7 +761,9 @@ final class ImportedTiger: ModelCreature {
         if name == "walk" {
             let w = walkSpeed
             // turning on the spot it steps round as fast as its shoulders swing
-            let going = max(speed, abs(yawRate) * 0.55 * k)
+            // and it steps as fast as the body really goes, not as fast as it means to: held against something, its
+            // paws stand still rather than walk on the spot
+            let going = max(min(speed, groundGo), abs(yawRate) * 0.55 * k)
             // slowing to a stop, the stride slows with the body down to a near standstill, so the paws do not keep
             // stepping while the body has stopped
             return w > 1e-4 ? clampf(going / w, 0.02, 2.0) : 1
