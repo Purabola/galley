@@ -65,8 +65,6 @@ final class ImportedTiger: ModelCreature {
     private var gaitRate: Float = 1
     /// after `walk.stop`, it has arrived where it was going
     private var arriveAfterStop = false
-    /// a turn clip has just turned it: a rest settles for a heading within half a radian, not a hair's breadth
-    private var gaitTurned = false
     /// where in its stride the walk was last step, to start a stop at the stride's start
     private var lastWalkPhase: Float = 0
     /// how fast the body really went over the ground last step (after the room and the trunks had their say): the
@@ -101,6 +99,11 @@ final class ImportedTiger: ModelCreature {
     private var yawning = false
     private var time: Float = 0
     private var night: Float = 0
+    private var lid: Float = 0
+    private var sideLight: Float = 0
+    private var detail: Float = 0
+    private var cellAspect: Float = 1.7
+    private var gazeVelocity: Float = 0
     private var eyeAt = V3.zero
 
     /// Turned from outside (a tool, a check), it keeps that heading.
@@ -143,7 +146,7 @@ final class ImportedTiger: ModelCreature {
     static let turnFade: Float = 0
     /// the tightest curve it walks round, in metres at its own size
     static let turnRadius: Float = 1.1
-    /// the pupil: near black, a touch warm
+    /// the pupil around the catchlight, near black with a touch of warmth
     static let pupil = rgb(14, 9, 6)
     /// the eye round the pupil: honey gold against a dark lid
     static let iris = rgb(255, 213, 78)
@@ -167,11 +170,11 @@ final class ImportedTiger: ModelCreature {
         striped.partGap = 0.04
         // broad stripes read as painted bands, not as cracks of thin strokes
         striped.stripeAsFill = true
-        // eyes as a multi-cell feature: gold cells over the mask's eye, a black pupil at its
+        // eyes as a multi-cell feature: gold cells over the mask's eye, a glint in the pupil at its
         // centre, the dark rim and the white fur round it from the mask
         striped.eyeCells = true
         striped.irisGlyph = ch("@")
-        striped.eyeGlyph = ch("@")
+        striped.eyeGlyph = ch("*")
         striped.irisColor = ImportedTiger.iris
         striped.irisShade = 0.9
         striped.eyeColor = ImportedTiger.pupil
@@ -210,12 +213,23 @@ final class ImportedTiger: ModelCreature {
         move(h, world)
         pickClip(h)
         advanceClips(h)
-        if gaitMove != nil {
+        if let g = gaitMove {
             // the clip moved and turned the body (and `facing` set `yaw`): keep the steering's state in step with it
-            speed = (vel.x * vel.x + vel.z * vel.z).squareRoot()
+            // The last tick can cover a fraction of a frame. Keep the exit
+            // speed at a moving join so it doesn't register as a brief stop.
+            if (g == "walk.start" || g == "walk.L" || g == "walk.R") && clipDone(g) {
+                speed = gaitRate * walkSpeed
+            } else {
+                speed = (vel.x * vel.x + vel.z * vel.z).squareRoot()
+            }
             yawRate = 0
         }
         aimHead(h, world)
+        // Blink with a quicker downstroke. Separate the eyes from the gait
+        // clock and the behaviour RNG so a blink never changes the patrol.
+        let cycle = (time + Float(myId % 7) * 0.31).truncatingRemainder(dividingBy: 13.7)
+        let beat = cycle < 8 ? cycle - 6.75 : cycle - 12.3
+        lid = smooth(0, 0.075, beat) * (1 - smooth(0.105, 0.25, beat))
         // At night the iris dims a little. The glow pass adds the halo behind it.
         look.irisColor = ImportedTiger.iris * (1 - 0.25 * night)
         look.eyeColor = ImportedTiger.pupil
@@ -238,15 +252,7 @@ final class ImportedTiger: ModelCreature {
             let to = goal - pos
             let d = (to.x * to.x + to.z * to.z).squareRoot()
             if d < 0.3 * k {
-                if let next = waypoints.first {
-                    waypoints.removeFirst()
-                    goal = next
-                    legTime = 0
-                    if waypoints.isEmpty { detours = 0 }
-                } else {
-                    detours = 0
-                    arrive(world)
-                }
+                reachGoal(world)
             } else if legTime > 30 {
                 // it could not get there: give it up and do something else
                 plan = .patrol
@@ -312,7 +318,21 @@ final class ImportedTiger: ModelCreature {
     private func clipDone(_ name: String) -> Bool {
         guard let clip = compiled.asset.clips[name] else { return true }
         guard currentClip == name else { return false }
-        return fade >= 1 && clipTime >= clip.duration - 0.03
+        // A walk join matches the last sample exactly. Cutting it short pulls
+        // the weight-bearing paws back by the missing root travel.
+        let tolerance: Float = name.hasPrefix("walk.") ? 0 : 0.03
+        return fade >= 1 && clipTime >= clip.duration - tolerance
+    }
+
+    private func reachGoal(_ world: World) {
+        if !waypoints.isEmpty {
+            goal = waypoints.removeFirst()
+            legTime = 0
+            if waypoints.isEmpty { detours = 0 }
+        } else {
+            detours = 0
+            arrive(world)
+        }
     }
 
     private func arrive(_ world: World) {
@@ -508,24 +528,26 @@ final class ImportedTiger: ModelCreature {
 
     private func move(_ dt: Float, _ world: World) {
         let room = world.room
+        // Count time spent in walking clips too. Otherwise the previous
+        // turn can still block a new one after an entire crossing.
+        sinceTurn += dt
         // a clip that carries the body runs to its end; then the tiger carries on from where it put it
         if let g = gaitMove {
             if !clipDone(g) { return }
             gaitMove = nil
             switch g {
             case "walk.start", "walk.L", "walk.R":
-                speed = g == "walk.start" ? pace : max(speed, 0.25 * pace)
                 play("walk", fade: 0)
             case "walk.stop":
                 speed = 0
                 play("idle", fade: 0.25)
                 if arriveAfterStop {
                     arriveAfterStop = false
-                    if leg == .walk { arrive(world) }
+                    if leg == .walk { reachGoal(world) }
                 }
             default:
                 speed = 0
-                gaitTurned = true
+                sinceTurn = 0
                 play("idle", fade: 0.2)
             }
         }
@@ -581,7 +603,9 @@ final class ImportedTiger: ModelCreature {
         if resting && settle == .none { settleTo = restYaw }
         if let target = settleTo {
             let d = wrapAngle(target - yaw)
-            if abs(d) > (gaitTurned ? spotTurnFrom : 0.06) {
+            // Once the paws have settled, keep this heading unless a
+            // stepping turn would bring the tiger closer to the target.
+            if abs(d) > spotTurnFrom {
                 wantYaw = target
             } else if resting {
                 turned = true
@@ -589,7 +613,7 @@ final class ImportedTiger: ModelCreature {
         }
         let dyaw = wrapAngle(wantYaw - yaw)
         let spotDyaw = settleTo != nil ? dyaw : wrapAngle(goalYaw - yaw)
-        if startGait(dyaw: dyaw, spotDyaw: spotDyaw, want: &want, settling: settleTo != nil, room: room, dt: dt) { return }
+        if startGait(dyaw: dyaw, spotDyaw: spotDyaw, want: &want, settling: settleTo != nil, room: room) { return }
         let turning = (leg == .walk && alarmLeft <= 0) || settleTo != nil
         // walking, it turns no tighter than a curve of radius `turnRadius` at the speed it goes, so the planted paws
         // are not swept round under it; settling on the spot keeps the old rate until turn clips with root motion exist
@@ -674,15 +698,16 @@ final class ImportedTiger: ModelCreature {
     /// a turn on the spot (`turn.L90` ... `turn.R180`) when it stands and must face well away; `walk.start` when it
     /// stands and means to walk ahead; `walk.stop` at the start of a stride when it means to stop, timed so that it
     /// comes to rest at its goal. Without those clips in the asset it does nothing and the old steering goes on.
-    private func startGait(dyaw: Float, spotDyaw: Float, want: inout Float, settling: Bool, room: Room, dt: Float) -> Bool {
-        sinceTurn += dt
+    private func startGait(dyaw: Float, spotDyaw: Float, want: inout Float, settling: Bool, room: Room) -> Bool {
         let still = speed < 0.12 * pace
         let free = alarmLeft <= 0
         // the stride: where the walk is in its cycle, and whether it has just begun a new one
         var strideStart = false
         if currentClip == "walk", let wc = compiled.asset.clips["walk"], wc.duration > 0 {
             let phase = clipTime.truncatingRemainder(dividingBy: wc.duration)
-            strideStart = phase < lastWalkPhase
+            // A start or curve lands at phase zero. A short approach can
+            // go straight into the stopping steps without an extra stride.
+            strideStart = phase == 0 || phase < lastWalkPhase
             lastWalkPhase = phase
         } else {
             lastWalkPhase = 0
@@ -700,7 +725,6 @@ final class ImportedTiger: ModelCreature {
             if hasClip(name) && clipMove(name) != nil {
                 beginGait(name, rate: 1, fade: ImportedTiger.turnFade)
                 lastTurnLeft = left
-                sinceTurn = 0
                 return true
             }
         }
@@ -711,15 +735,24 @@ final class ImportedTiger: ModelCreature {
         // start walking
         if leg == .walk && still && free && (abs(spotDyaw) <= spotTurnFrom || reversing) && want > 0.25 * pace,
            let st = clipMove("walk.start"), d > st.travel.z + 0.4 * k, curveArcFitsRoom(st, room: room) {
-            gaitTurned = false
-            beginGait("walk.start", rate: w > 1e-4 ? clampf(pace / w, 0.3, 2) : 1, fade: 0.15)
+            let stopping = clipMove("walk.stop")?.travel.z ?? 0
+            let runout = d - st.travel.z - stopping
+            let launch = pace * (0.72 + 0.28 * smooth(0, 1.2 * k, runout))
+            beginGait("walk.start", rate: w > 1e-4 ? clampf(launch / w, 0.3, 2) : 1, fade: 0.15)
             return true
         }
         // stop at the start of a stride, so the stop begins where the walk is
         guard currentClip == "walk", fade >= 1, speed > 0.25 * pace,
               let sp = clipMove("walk.stop"), let wc = compiled.asset.clips["walk"] else { return false }
         let stride = w * wc.duration
-        let arriving = leg == .walk && free && waypoints.isEmpty && d < sp.travel.z + 0.5 * stride
+        // A sharp waypoint (e.g. the turn into the pool) needs the same
+        // braking distance as the final destination. Finish the stride, then
+        // step round in place instead of swivelling on the planted feet.
+        let corner = waypoints.first.map { next in
+            let out = next - goal
+            return abs(wrapAngle(atan2(out.x, out.z) - yaw)) > spotTurnFrom
+        } ?? false
+        let arriving = leg == .walk && free && (waypoints.isEmpty || corner) && d < sp.travel.z + 0.5 * stride
         // a big change of heading is not walked round: like a real cat it stops, turns with a turn clip, and walks
         // on (a plain walk spun round that far would sweep its planted paws sideways)
         // (it stops for a turn of more than 45°; smaller changes it walks off, and the 45° turn is for when it stands)
@@ -871,7 +904,11 @@ final class ImportedTiger: ModelCreature {
         }
         if target == nil, let t = passLook(dt, world) {
             target = t
-            weight = 1
+            // Let the nose lead the direction of travel by a few degrees.
+            // Look past the viewer briefly before returning to the trail.
+            let progress = 1 - passLeft / passLen
+            weight = 0.76 + 0.115 * smooth(0.12, 0.46, progress)
+                - 0.15 * smooth(0.65, 1, progress)
         }
         if target == nil && leg == .sniff {
             target = sniffAt + V3(0, 0.15 * k * sin(time * 0.9), 0)
@@ -901,10 +938,18 @@ final class ImportedTiger: ModelCreature {
                 lookTarget = t
             }
         }
-        let rate: Float = passLeft > 0 ? 3.6 : (gazeLeft > 0 ? 2.2 : 1.6)
-        lookWeight += ((target == nil ? 0 : weight) - lookWeight) * min(1, dt * rate)
+        // Critically damped turn. Carry angular velocity through changes
+        // of attention, including the moment the tiger looks back ahead.
+        let rate: Float = passLeft > 0 ? 7.2 : (gazeLeft > 0 ? 4.6 : 3.6)
+        let goal: Float = target == nil ? 0 : weight
+        let delta = lookWeight - goal
+        let speed = gazeVelocity + rate * delta
+        let decay = exp(-rate * dt)
+        lookWeight = clamp01(goal + (delta + speed * dt) * decay)
+        gazeVelocity = (gazeVelocity - rate * speed * dt) * decay
         if target == nil && lookWeight < 0.02 {
             lookWeight = 0
+            gazeVelocity = 0
             lookTarget = nil
         }
     }
@@ -942,7 +987,7 @@ final class ImportedTiger: ModelCreature {
         let s = 1 - passLeft / passLen
         let dist = simd_distance(V3(eyeAt.x, 0, eyeAt.z), V3(pos.x, 0, pos.z))
         let d = dist.isFinite ? dist : 0
-        let drop = (0.24 - 0.12 * smooth(0.2, 0.9, s)) * d
+        let drop = (0.19 - 0.12 * smooth(0.25, 0.8, s) + 0.055 * smooth(0.8, 1, s)) * d
         return V3(eyeAt.x, eyeAt.y - drop, eyeAt.z)
     }
 
@@ -954,6 +999,16 @@ final class ImportedTiger: ModelCreature {
         guard lookTarget != nil, lookWeight > 0.001, let skel = compiled.asset.skeleton,
               let head = skel.index(of: "head") else { return pose }
         let rest = Pose(rest: skel).worldMatrices(skel)
+        // One ear swivels back toward the trail while the eyes stay on
+        // the viewer. Time it to the glance, independently of the feet.
+        if passLeft > 0, let ear = skel.index(of: "ear.R") {
+            let t = passLen - passLeft
+            let flick = smooth(1.03, 1.16, t) * (1 - smooth(1.18, 1.52, t))
+            let local = simd_conjugate(Pose.rotation(of: rest[ear]))
+            let axis = local.act(norm(V3(1, 0, 0.64), V3(1, 0, 0)))
+            let turn = simd_quatf(angle: -0.48 * flick, axis: axis)
+            pose.joints[ear].rotation = simd_normalize(pose.joints[ear].rotation * turn)
+        }
         let world = pose.worldMatrices(skel)
         let bind = Pose.rotation(of: rest[head])
         let orientation = Pose.rotation(of: world[head]) * simd_conjugate(bind)
@@ -963,23 +1018,39 @@ final class ImportedTiger: ModelCreature {
         guard simd_length_squared(horizon) > 0.08 else { return pose }
         let roll = atan2(simd_dot(forward, simd_cross(right, horizon)), simd_dot(right, horizon))
         let axis = simd_conjugate(bind).act(V3(0, 0, 1))
-        let twist = simd_quatf(angle: roll * clamp01(lookWeight), axis: axis)
+        let twist = simd_quatf(angle: roll * smooth(0, 0.85, lookWeight) * 0.94, axis: axis)
         pose.joints[head].rotation = simd_normalize(pose.joints[head].rotation * twist)
         return pose
     }
 
     override var featureRelief: Float { 0.055 }
 
+    // The picture and the two depth passes use different cameras. Only
+    // the picture determines the projected size of the fur strokes.
+    override func draw(_ pen: Pen, light: V3) {
+        if !pen.isShadowMap {
+            let camera = pen.cam
+            let view = norm(camera.pos - pos, V3(0, 0, 1))
+            sideLight = view.x * cos(yaw) - view.z * sin(yaw)
+            cellAspect = camera.aspect
+            // A 2 cm tuft needs a full row before it can carry a glyph.
+            let rowsPerMetre = camera.focal * modelScale / camera.project(pos).z
+            detail = smooth(42, 68, rowsPerMetre)
+        }
+        super.draw(pen, light: light)
+    }
+
     // MARK: characters
 
     // An ochre undercoat, orange guard hairs and a thin line of honey at the crown.
-    private static let rust = rgb(114, 44, 13)
-    private static let amber = rgb(255, 115, 6)
-    private static let gold = rgb(255, 200, 56)
+    private static let rust = rgb(112, 38, 10)
+    private static let amber = rgb(255, 103, 3)
+    private static let gold = rgb(255, 197, 38)
     private static let ivory = rgb(255, 242, 202)
-    private static let fur = Ramp(":;xX#X8%M")
+    private static let fur = Ramp(":;oxX%#8XM")
     private static let down = Ramp(".:;coXO8#")
-    private static let muzzle = Ramp(".:coX%8")
+    private static let muzzle = Ramp(".:oxX%M8#")
+    private static let guardHair = Ramp(".,:i+x#X%M")
 
     override var glows: Bool { night > 0.01 }
 
@@ -993,19 +1064,32 @@ final class ImportedTiger: ModelCreature {
     /// This preserves the relief of the cheek and shoulder through a change of light.
     private func coat(_ patch: Patch) -> (glyph: UInt8, color: V3) {
         let p = patch.par
-        if p.z < -0.5 { return (strokeGlyph(p.x, p.y), ImportedTiger.ivory * 0.89) }
+        if p.z < -0.5 {
+            // The stroke picker expects square cells. A row here is almost
+            // twice the width of a column.
+            return (strokeGlyph(p.x, p.y * cellAspect), ImportedTiger.ivory)
+        }
         if p.z >= 1.5 {
             return p.z < 2.5 ? (ch("V"), rgb(245, 104, 60)) : (ch("w"), rgb(68, 28, 13))
         }
         if p.z >= 0.5 {
             // A profile eye can be smaller than a single cell. Keep a glint
             // in the pupil when the surrounding iris disappears.
-            return (look.eyeGlyph, patch.lum < 0.42 ? ImportedTiger.iris : look.eyeColor)
+            if lid > 0.45 { return (ch("-"), Tiger.stripe) }
+            return (look.eyeGlyph, lerp(look.irisColor, ImportedTiger.ivory, detail))
         }
 
         let m = maskColor(at: SIMD2(p.x, p.y))
         let l = clamp01(patch.lum)
-        if m.z >= look.eyeMin { return (look.irisGlyph, look.irisColor) }
+        if m.z >= look.eyeMin {
+            // G runs from the shaded lid to the lower crescent of the iris.
+            if lid > 0 && m.y < lid { return (ch("-"), Tiger.stripe) }
+            let u = (m.x - 0.2) / 0.19
+            let v = (m.y - 0.5) / 0.48
+            let radial = u * u + (v + 0.23) * (v + 0.23) * 0.75
+            let amber = lerp(look.eyeColor, look.irisColor, smooth(0.19, 0.41, radial))
+            return (look.irisGlyph, amber * (0.34 + 0.66 * smooth(-0.61, 0.06, v)))
+        }
         if (patch.part == 3 || patch.part == 4) && patch.rim().edge && m.x <= look.stripeThreshold {
             return (ch("o"), ImportedTiger.gold)
         }
@@ -1014,24 +1098,40 @@ final class ImportedTiger: ModelCreature {
             return (look.fill.glyph(0.6 + 0.4 * l), Tiger.stripe * gain)
         }
 
-        if m.z > 0.53 { return (ch("#"), rgb(204, 74, 32)) }
+        if m.z > 0.53 { return (ch("#"), rgb(241, 76, 35)) }
         let pale = m.y > look.paleThreshold
         let relief = clamp01((m.y - (pale ? 0.57 : 0.02)) / 0.41)
         let face = patch.part == 1 || patch.part == 2
-        let light = clamp01(0.69 * relief + 0.48 * l + 0.062)
+        // Both scales travel with the mesh. Break the colour into short
+        // strokes while the denser rows follow the smoothed light.
+        let tuft = (clamp01(m.x / 0.30) - 0.5) * detail
+        var key: Float = 0
+        if patch.part >= 5 && patch.part <= 8 {
+            key = (patch.part % 2 == 1 ? sideLight : -sideLight) * 0.14
+        }
+        let light = clamp01(0.78 * relief + 0.51 * l - 0.055 + 0.55 * tuft + key)
         let ink: V3
         let mark: UInt8
         if pale {
-            let wash = face ? max(light, 0.78) : max(light, 0.28)
-            ink = lerp(rgb(128, 70, 38), ImportedTiger.ivory, smooth(0.12, 0.78, wash))
-            mark = (face ? ImportedTiger.muzzle : ImportedTiger.down).glyph(max(l, face ? 0.73 : 0.46))
+            let wash = face ? 0.12 + 0.91 * light : light
+            ink = lerp(rgb(126, 74, 38), ImportedTiger.ivory, smooth(0.21, 0.84, wash))
+            if face {
+                let hairs = 0.10 + 0.85 * wash + 0.24 * tuft
+                mark = ImportedTiger.muzzle.glyph(lerp(max(l, 0.7), hairs, detail))
+            } else {
+                mark = ImportedTiger.down.glyph(0.21 + 0.63 * l + 0.15 * relief + key * detail)
+            }
         } else {
-            let sun = smooth(0.47, 0.94, light)
-            let copper = lerp(ImportedTiger.rust, ImportedTiger.amber, smooth(0.22, 0.64, light))
+            let sun = smooth(0.56, 0.99, light)
+            let copper = lerp(ImportedTiger.rust, ImportedTiger.amber, smooth(0.24, 0.68, light))
             ink = lerp(copper, ImportedTiger.gold, sun)
-            mark = ImportedTiger.fur.glyph(0.24 + 0.64 * l + 0.15 * relief)
+            if (face && detail > 0.5) || abs(tuft) > 0.407 {
+                mark = ImportedTiger.guardHair.glyph(0.24 + 0.58 * light + 0.23 * tuft)
+            } else {
+                mark = ImportedTiger.fur.glyph(0.14 + 0.78 * l + 0.12 * relief + key * detail)
+            }
         }
-        if !pale, let rim = modelRim(patch, lum: l, gap: look.partGap * size, below: look.rimBelow) {
+        if !pale && !face, let rim = modelRim(patch, lum: l, gap: look.partGap * size, below: look.rimBelow) {
             return (rim, ink)
         }
         return (mark, ink)

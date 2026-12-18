@@ -10,7 +10,7 @@ import simd
 ///
 /// What it does: it perches on a thin twig (`perch.idle`, and `idle` when it is alert), shifts its stance (`turn.L`,
 /// `turn.R`), spots an insect and sallies out to snap it, hovers, and loops back to the same twig (`sally`, carried
-/// along the loop). Now and then it flies to another perch (`fly`), and it flees to a perch far off when anything
+/// along the loop). It crosses between branches (`flight.short`, `flight.long`), and it flees to a perch far off when anything
 /// much larger than itself comes near and moves. Its two ribbon tail feathers are skinned threads, drawn with the
 /// stroke that follows them. At night it sleeps on its perch. Knob: plumage, white (the default) or rufous.
 final class Flycatcher: ModelCreature {
@@ -74,7 +74,13 @@ final class Flycatcher: ModelCreature {
 
     // a flight: a cubic curve from where it was to where it goes
     private var p0 = V3.zero, p1 = V3.zero, p2 = V3.zero, p3 = V3.zero
-    private var flyLen: Float = 1
+    private var lastPerch = -1
+    private var launchYaw: Float = 0
+    private var bank: Float = 0
+    private var pivotLift: Float = 0
+    private var underLimb = false
+    private var featherLinks: [Int] = []
+    private var trail: Float = 0
     private var flyDur: Float = 1
     /// no free perch: it flies a loop and looks again
     private var wandering = false
@@ -137,6 +143,9 @@ final class Flycatcher: ModelCreature {
         aimLimit = 1.0
         for (i, m) in compiled.asset.meshes.enumerated() where m.isLines { lineMeshes.append(i) }
         updateRibbonColour()
+        if let rig = compiled.asset.skeleton {
+            featherLinks = (2...7).flatMap { ["tail.\($0)", "ribbon.R.\($0)"] }.compactMap { rig.index(of: $0) }
+        }
 
         for other in birth.kin {
             if let f = other as? Flycatcher {
@@ -306,6 +315,13 @@ final class Flycatcher: ModelCreature {
         }
         stayLeft -= dt
         fidgetLeft -= dt
+        if stayLeft <= 0 {
+            stayLeft = dice.range(9, 18)
+            if let s = pickSpot(world, awayFrom: nil, notHere: true) {
+                flyTo(s.0, s.1, world)
+                return
+            }
+        }
         if fidgetLeft <= 0 {
             fidgetLeft = dice.range(2.5, 7)
             let r = dice.uni()
@@ -331,10 +347,6 @@ final class Flycatcher: ModelCreature {
             }
         }
         if currentClip != "perch.idle" && currentClip != "idle" { play("perch.idle", fade: 0.3) }
-        if stayLeft <= 0 {
-            stayLeft = dice.range(25, 60)
-            if let s = pickSpot(world, awayFrom: nil, notHere: true) { flyTo(s.0, s.1, world) }
-        }
     }
 
     private func sitDown(_ perch: Int, _ t: Float) {
@@ -347,7 +359,7 @@ final class Flycatcher: ModelCreature {
         yaw = seatYaw
         pitch = 0
         leg = .perch
-        stayLeft = dice.range(25, 60)
+        stayLeft = dice.range(8, 11)
         fidgetLeft = dice.range(1.5, 5)
         sallies = 0
         play("perch.idle", fade: 0)
@@ -397,8 +409,13 @@ final class Flycatcher: ModelCreature {
                 if let away = awayFrom {
                     score += min(simd_distance(seat, away), 6) * 0.8
                 } else if perchAt >= 0, perchAt < perches.count {
-                    // not too far a hop
-                    score -= simd_distance(seat, origin) * 0.15
+                    // Visit the other side of the glade before returning to the favourite twig.
+                    if i == lastPerch { score -= 3 }
+                    score -= simd_distance(seat, origin) * 0.09
+                    // Keep clear of the stout limb used by the langur.
+                    if p.radius > 0.06 { score -= 5 }
+                    // Favour the exposed, right-hand length of each sal branch.
+                    if p.radius > 0.03 { score += 1.65 * (seat.x - p.at.x) }
                 }
                 if score > bestScore {
                     bestScore = score
@@ -458,7 +475,7 @@ final class Flycatcher: ModelCreature {
             landed()
             return
         }
-        let t = clipTime
+        let t = clipTime + dt
         let seat = p3
         var at = seat
         var face = seatYaw
@@ -472,14 +489,16 @@ final class Flycatcher: ModelCreature {
         } else if t < 1.2 {
             // the hover: it hangs in the air after the insect and snaps it
             let w = t - 0.64
-            at = bug + V3(0.02 * k * sin(w * 23), 0.015 * k * sin(w * 31), 0.02 * k * cos(w * 19))
-            face = atan2(dir.x, dir.z)
+            let hover = smooth(0, 0.12, w) * (1 - smooth(0.40, 0.56, w))
+            at = bug + V3(sin(w * 19), sin(w * 25), cos(w * 15)) * (0.009 * k * hover)
+            let heading = atan2(dir.x, dir.z)
+            face = heading + wrapAngle(atan2(p1.x - bug.x, p1.z - bug.z) - heading) * smooth(1, 1.2, t)
         } else if t < 2.3 {
             let u = smooth(1.2, 2.3, t)
             at = bezier(bug, p1, p2, seat, u)
-            let ahead = bezier(bug, p1, p2, seat, min(u + 0.04, 1))
-            let dx = ahead.x - at.x, dz = ahead.z - at.z
-            if dx * dx + dz * dz > 1e-8 && u < 0.92 { face = atan2(dx, dz) } else { face = seatYaw }
+            let d = tangent(bug, p1, p2, seat, u)
+            let heading = atan2(d.x, d.z)
+            face = heading + wrapAngle(seatYaw - heading) * smooth(1.90, 2.30, t)
         } else {
             at = seat
             face = seatYaw
@@ -507,19 +526,133 @@ final class Flycatcher: ModelCreature {
     // MARK: flight
 
     private func flyTo(_ perch: Int, _ t: Float, _ world: World) {
+        let fromBranch = !wandering
+        lastPerch = perchAt
         wandering = false
+        turning = 0
         perchAt = perch
         perchT = t
         let p = perches[perch]
         let to = seatPoint(p, t)
         turnOff = (dice.uni() < 0.5 ? -1 : 1) * dice.range(0.45, 0.95)
         seatYaw = acrossYaw(p, at: to) + turnOff
-        launch(to, world)
+        let distance = simd_distance(origin, to)
+        let name = distance > 1.55 * k ? "flight.long" : "flight.short"
+        guard fromBranch, hasClip(name) else {
+            launch(to, world)
+            return
+        }
+        leg = .fly
+        bugSeen = false
+        launchYaw = yaw
+        p0 = origin
+        p3 = to
+        let chord = p3 - p0
+        // Bow out into the clearing between the two ranks of trunks. On
+        // longer crossings stay above the tiger until the final approach.
+        let bow = V3(0, 0, min(0.56 * k, distance * 0.48))
+        let rise = clampf(chord.y / k, -0.5, 0.5)
+        p1 = p0 + chord * 0.29 + bow + V3(0, (0.26 + rise * 0.40) * k, 0)
+        p2 = p3 - chord * 0.31 + bow + V3(0, (0.21 - rise * 0.32) * k, 0)
+        // The sal on the right sits below the langur. Pass under its
+        // overhanging limb, with the high part of the arc in the open gap.
+        underLimb = false
+        if let limb = perches.first(where: { $0.radius > 0.06 }) {
+            if p3.x > limb.at.x && p3.y < limb.at.y {
+                underLimb = name == "flight.long"
+                p1.y = max(p0.y, p3.y) + 0.25 * k
+                p2.y = p3.y - 0.04 * k
+            } else if p0.x > limb.at.x && p0.y < limb.at.y {
+                p1.y = p0.y + 0.02 * k
+                p2.y = max(p0.y, p3.y) + 0.58 * k
+                if rise > 0.2 { p2.y = p3.y + 0.19 * k }
+            }
+        }
+        playback = 1
+        play(name, fade: 0.13)
+    }
+
+    private func tangent(_ a: V3, _ b: V3, _ c: V3, _ d: V3, _ u: Float) -> V3 {
+        let v = 1 - u
+        return (b - a) * (v * v) + (c - b) * (2 * v * u) + (d - c) * (u * u)
+    }
+
+    private func branchFlight(_ dt: Float, _ duration: Float, _ world: World) {
+        // Sample path and pose on the same frame. Both flight clips have
+        // 21 frames of preparation and 39 frames of follow-through at 60 Hz.
+        let t = clipTime + dt
+        let contact = duration - 0.65
+        let s = clamp01((t - 0.35) / (contact - 0.35))
+        // A forceful departure and a slower braking approach.
+        let u = s * s * (3.7 - 3.4 * s + 0.7 * s * s)
+        origin = bezier(p0, p1, p2, p3, u)
+        var d = tangent(p0, p1, p2, p3, u)
+        if underLimb {
+            // Dip under the limb, then pull out level before the brake.
+            // The cubic tangent above omits a factor of three.
+            func pullUp(_ v: Float) -> Float {
+                let dip = smooth(0.48, 0.68, v) * (1 - smooth(0.68, 0.82, v))
+                let flare = smooth(0.72, 0.87, v) * (1 - smooth(0.87, 1, v))
+                return (0.069 * flare - 0.038 * dip) * k
+            }
+            origin.y += pullUp(u)
+            d.y += (pullUp(u + 0.001) - pullUp(u - 0.001)) / 0.006
+        }
+        let heading = atan2(d.x, d.z)
+        let turn = smooth(0.03, 0.23, t)
+        let pivot = clamp01(abs(wrapAngle(heading - launchYaw)) - 0.35)
+        pivotLift = 0.014 * pivot * 4 * turn * (1 - turn)
+        let air = smooth(0.35, 0.51, t) * (1 - smooth(contact - 0.25, contact, t))
+        let old = yaw
+        yaw = wrapAngle(launchYaw + wrapAngle(heading - launchYaw) * turn)
+        // Level off with the beak still pointing along the branch, before
+        // the feet lock. This keeps both white streamers visible in profile.
+        let brake = smooth(contact - 0.40, contact, t)
+        let across = atan2(d.x, abs(d.z) * 0.18)
+        yaw = wrapAngle(yaw + wrapAngle(across - yaw) * brake)
+        let slope = atan2(d.y, max(0.01, hypot(d.x, d.z)))
+        pitch = clampf(slope * 0.55, -0.37, 0.37) * air
+        let spin = wrapAngle(yaw - old) / max(dt, 0.001)
+        let lean = clampf(-spin * 0.29, -0.5, 0.5)
+        bank += (lean * air - bank) * (1 - exp(-dt * 17))
+        trail += (clampf(-spin * 0.19, -0.64, 0.64) - trail) * (1 - exp(-dt * 9))
+        // Accumulated Float time can undershoot the contact frame by a few microseconds.
+        if t >= contact - 0.0001 {
+            bank = 0
+            origin = p3
+        }
+        if t >= duration {
+            trail = 0
+            seatYaw = yaw
+            if perchAt < 0 || perchAt >= perches.count { wander(world); return }
+            leg = .perch
+            stayLeft = dice.range(9, 18)
+            fidgetLeft = dice.range(1.5, 4)
+            sallies = 0
+            play("perch.idle", fade: 0)
+        }
+    }
+
+    override func posedForDraw() -> Pose {
+        var pose = super.posedForDraw()
+        guard let rig = compiled.asset.skeleton, let root = rig.index(of: "root"),
+              bank != 0 || trail != 0 || pivotLift > 0 else { return pose }
+        pose.joints[root].translation.y += pivotLift
+        let roll = simd_quatf(angle: bank, axis: V3(0, 0, 1))
+        pose.joints[root].rotation = roll * pose.joints[root].rotation
+        // Give the outside of a turn a long, curved wake. Each link inherits
+        // the preceding bend, with the greatest delay at the feather tips.
+        let lag = simd_quatf(angle: trail / 6, axis: V3(0, 0, 1))
+        for j in featherLinks { pose.joints[j].rotation *= lag }
+        return pose
     }
 
     /// No free perch: a loop through the air, then it looks again.
     private func wander(_ world: World) {
         let room = world.room
+        bank = 0
+        trail = 0
+        pivotLift = 0
         wandering = true
         perchAt = -1
         var to = origin
@@ -546,7 +679,7 @@ final class Flycatcher: ModelCreature {
         // out and a little up from the perch, a dip on the way, and in to the landing from just above
         p1 = p0 + flat * (0.3 * d) + V3(0, 0.12 * k + 0.1 * d, 0) + side
         p2 = p3 - flat * (0.3 * d) + V3(0, 0.1 * k - 0.05 * d, 0) + side * 0.5
-        flyLen = 0
+        var flyLen: Float = 0
         var last = p0
         for i in 1...12 {
             let q = bezier(p0, p1, p2, p3, Float(i) / 12)
@@ -559,6 +692,10 @@ final class Flycatcher: ModelCreature {
     }
 
     private func flying(_ dt: Float, _ world: World) {
+        if currentClip.hasPrefix("flight."), let clip = compiled.asset.clips[currentClip] {
+            branchFlight(dt, clip.duration, world)
+            return
+        }
         let s = clamp01(legTime / flyDur)
         // ease out of the perch and into the landing
         let u = smooth(0, 1, s) * 0.5 + s * 0.5
@@ -574,7 +711,6 @@ final class Flycatcher: ModelCreature {
             pitch = approachAngle(pitch, 0, dt * 6)
         }
         origin = at
-        if s > 0.86 && !wandering && currentClip == "fly" { play("perch.idle", fade: 0.25) }
         if s >= 1 {
             pitch = 0
             if wandering {
@@ -586,7 +722,7 @@ final class Flycatcher: ModelCreature {
             } else if perchAt >= 0 && perchAt < perches.count {
                 leg = .perch
                 origin = seatPoint(perches[perchAt], perchT)
-                stayLeft = dice.range(25, 60)
+                stayLeft = dice.range(9, 18)
                 fidgetLeft = dice.range(1.5, 4)
                 sallies = 0
                 play("perch.idle", fade: 0.25)

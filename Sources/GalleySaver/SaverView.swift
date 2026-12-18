@@ -6,6 +6,9 @@ import AppKit
 public final class GalleySaverView: ScreenSaverView {
     private var surface: AsciiSceneView?
     private var builtSettings: LiveSettings?
+    // The macOS saver host can have a separate home directory with no
+    // access to the app's settings. Keep the installed scene in that case.
+    private static let fallback = LiveSettings(sceneID: "jungle", cellPoints: 4)
 
     public override init?(frame: NSRect, isPreview: Bool) {
         super.init(frame: frame, isPreview: isPreview)
@@ -25,7 +28,7 @@ public final class GalleySaverView: ScreenSaverView {
     }
 
     private func buildSurface() {
-        let settings = LiveSettings.load()
+        let settings = LiveSettings.load(fallback: Self.fallback)
         let info = PlateCatalog.named(settings.sceneID) ?? PlateCatalog.fallback
         let view = AsciiSceneView(frame: bounds, plate: info.make(0x5EED_0001), settings: settings)
         view.autoresizingMask = [.width, .height]
@@ -62,7 +65,7 @@ public final class GalleySaverView: ScreenSaverView {
     }
 
     private func reloadSettingsIfNeeded() {
-        let settings = LiveSettings.load()
+        let settings = LiveSettings.load(fallback: Self.fallback)
         guard settings != builtSettings else { return }
         if let surface {
             surface.apply(settings: settings)

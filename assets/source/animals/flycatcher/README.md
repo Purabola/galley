@@ -24,8 +24,8 @@ Run in order with `/Applications/Blender.app/Contents/MacOS/Blender -b --factory
    texel by texel, check the mask's feature regions. `work/mesh.blend`, `work/flycatcher_base.png`,
    `work/flycatcher_rufous.png`, `work/flycatcher_mask.png`
 3. `build_rig.py`: armature from `spec.py`, analytic skin weights, split into the parts, the ribbons
-   (`tail.thread`, 2 ribbons x 4 strands). `work/rig.blend`
-4. `anim.py`: the 7 clips. `work/anim.blend`
+   (`tail.thread`, 2 ribbons x 4 strands), and 9 flight feathers per wing. `work/rig.blend`
+4. `anim.py`: the 9 clips at 60 fps. `work/anim.blend`
 5. `export.py`: `assets/export/animals/flycatcher.glb` (real size) and `flycatcher_mask.png`
 6. `../preview_animal.py -- flycatcher perch.idle:1 fly:0.1 sally:0.5`: the standard previews (no ribbons: renders
    skip loose edges)
@@ -42,3 +42,18 @@ colours and the mask as functions of the surface point.
 The rufous plumage (docs/V2.md knob) is a second baseColor image embedded in the .glb as `flycatcher_rufous`; the
 bird material's extras list both (`galley.variants.white/rufous.baseColor`, image indices) and the ribbon
 material's extras give each variant's ribbon colour.
+
+
+## Branch flights
+
+The two non-looping clips start and end in the first pose of `perch.idle`. In
+`flight.short`, the feet leave at frame 21 and touch down at frame 87. In
+`flight.long`, they leave at frame 21 and touch down at frame 129. Both clips
+allow 39 more frames for the wings to fold and the streamers to settle.
+Keep these contact times in sync with `Flycatcher.branchFlight` in Swift.
+
+Blender controls the shoulder, elbow and wrist, spreads the primary and
+secondary feathers, and sends a delayed wave down each streamer. The scene
+supplies the path, body pitch, bank and extra tail bend through the turn.
+The two streamers share `tail.0` and `tail.1`, then follow `tail.2…7` and
+`ribbon.R.2…7`. Rebuild from `build_rig.py` after changing the bones.

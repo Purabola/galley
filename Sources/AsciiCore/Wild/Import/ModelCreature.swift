@@ -103,25 +103,12 @@ open class ModelCreature: Creature {
     /// how many missing or unreadable models have been logged so far (one per key, never more)
     public private(set) static var missingAssetLogs = 0
 
-    /// The package root, found from this file's path.
-    private static var packageRoot: URL {
-        let here = URL(fileURLWithPath: #filePath)
-        return here.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-    }
-
-    /// Where an animal's `.glb` is looked for: `<repo>/assets/export/animals/<key>.glb`, then
-    /// `<repo>/Tests/Fixtures/<key>.glb`. A key with a path separator or `..` finds nothing.
+    /// Where an animal's `.glb` is looked for: `assets/export/animals/<key>.glb`, then `Tests/Fixtures/<key>.glb`,
+    /// under the bundle's Resources first and the repository last (`AssetPaths.roots`). A key with a path separator
+    /// or `..` finds nothing.
     public static func findAssetURL(forKey key: String) -> URL? {
         guard !key.isEmpty, !key.contains("/"), !key.contains("\\"), !key.contains("..") else { return nil }
-        let fm = FileManager.default
-        let root = packageRoot
-        let candidates = [
-            root.appendingPathComponent("assets/export/animals/\(key).glb"),
-            root.appendingPathComponent("Tests/Fixtures/\(key).glb"),
-        ]
-        for url in candidates where fm.fileExists(atPath: url.path) { return url }
-        return nil
+        return AssetPaths.find(["assets/export/animals/\(key).glb", "Tests/Fixtures/\(key).glb"])
     }
 
     /// The compiled model of a species key, loaded once and kept. A missing or unreadable file gives the placeholder

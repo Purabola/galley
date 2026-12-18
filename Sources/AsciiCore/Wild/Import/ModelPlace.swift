@@ -220,27 +220,15 @@ open class ModelPlace: Habitat, SceneryCaching {
 
     // MARK: finding and loading the layout
 
-    /// The repository root, from this file's place in it (`Sources/AsciiCore/Wild/Import/ModelPlace.swift`).
-    public static var repoRoot: URL {
-        URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent() // Import
-            .deletingLastPathComponent() // Wild
-            .deletingLastPathComponent() // AsciiCore
-            .deletingLastPathComponent() // Sources
-            .deletingLastPathComponent() // repository root
-    }
+    /// The repository root (from `AssetPaths`). Only command-line tools and checks rely on it.
+    public static var repoRoot: URL { AssetPaths.repoRoot }
 
-    /// The layout file for `key` (or the given file name): `<repo>/assets/export/places/<file>`, else
-    /// `<repo>/Tests/Fixtures/<file>`. Nil when neither exists.
+    /// The layout file for `key` (or the given file name): `assets/export/places/<file>`, else
+    /// `Tests/Fixtures/<file>`, under the bundle's Resources first and the repository last (`AssetPaths.roots`).
+    /// Nil when neither exists.
     public static func assetURL(key: String, file: String? = nil) -> URL? {
         let name = file ?? (key + ".glb")
-        let root = repoRoot
-        let fm = FileManager.default
-        let inAssets = root.appendingPathComponent("assets/export/places/\(name)")
-        if fm.fileExists(atPath: inAssets.path) { return inAssets }
-        let inFixtures = root.appendingPathComponent("Tests/Fixtures/\(name)")
-        if fm.fileExists(atPath: inFixtures.path) { return inFixtures }
-        return nil
+        return AssetPaths.find(["assets/export/places/\(name)", "Tests/Fixtures/\(name)"])
     }
 
     /// Reads the layout, or the placeholder layout when the file is missing or cannot be read. Open so a place

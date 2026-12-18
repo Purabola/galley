@@ -15,6 +15,8 @@ public final class AsciiSceneView: MTKView, MTKViewDelegate {
     private var builtRamp: String = ""
     private var accumulated: TimeInterval = 0
     private var lastTick: CFTimeInterval = CACurrentMediaTime()
+    private var needsFirstFrame = true
+    private var drawingStill = false
 
     public var isPausedForPower: Bool = false {
         didSet {
@@ -22,6 +24,7 @@ public final class AsciiSceneView: MTKView, MTKViewDelegate {
             lastTick = CACurrentMediaTime()
             // Stop the display link outright; a paused view should cost nothing.
             isPaused = isPausedForPower
+            if isPausedForPower { releaseDrawables() }
         }
     }
 
@@ -62,6 +65,7 @@ public final class AsciiSceneView: MTKView, MTKViewDelegate {
     }
 
     public func apply(settings: LiveSettings) {
+        if self.settings != settings { needsFirstFrame = true }
         if settings.sceneID != self.settings.sceneID {
             if let info = PlateCatalog.named(settings.sceneID) {
                 plate = info.make(0x5EED_0001)
@@ -120,17 +124,28 @@ public final class AsciiSceneView: MTKView, MTKViewDelegate {
     // MARK: - MTKViewDelegate
 
     public func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
-        // the next draw rebuilds its grid from the new drawable size
+        needsFirstFrame = true
+    }
+
+    /// When launched behind a smaller window, show the scene once without
+    /// starting the display link or advancing the animation clock.
+    public func drawStillIfNeeded() {
+        guard isPausedForPower, needsFirstFrame, !drawingStill,
+              drawableSize.width > 0, drawableSize.height > 0 else { return }
+        drawingStill = true
+        defer { drawingStill = false }
+        draw()
     }
 
     public func draw(in view: MTKView) {
-        guard let renderer, !isPausedForPower else { return }
+        guard let renderer, !isPausedForPower || drawingStill else { return }
         let now = CACurrentMediaTime()
-        let dt = now - lastTick
+        let dt = drawingStill ? 0 : now - lastTick
         lastTick = now
         accumulated += dt * settings.speed
         lastDrawn = accumulated
         renderer.draw(in: view, plate: plate, time: accumulated, glowScale: max(0.05, settings.glow))
+        needsFirstFrame = false
     }
 
     /// One frame from the live Metal renderer, at the current drawable size.

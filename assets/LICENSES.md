@@ -18,8 +18,9 @@ Only CC0 and CC-BY material is used.
   - a hinged jaw cut out, with closed mouth surfaces
   - reshaped the brow, cheek ruff, muzzle, shoulders, haunches, flank and paws in the bind pose
   - new UV layout and baked colour with branching stripes painted in rest space
-  - new mask for stripe shapes, coat shading, pale areas, eyes, nose and mouth
-  - new armature, skin weights, 16 in-place clips, 8 root-motion clips and curved whiskers
+  - new mask for stripe shapes, fine fur strokes, coat shading, pale areas, eyelids, irises, nose and mouth
+  - new armature, skin weights, 16 in-place clips, 10 root-motion clips and curved whiskers
+  - revised walking sequence, shoulder movement, paw trajectories and tail motion
 
 The original download is kept in `source/animals/tiger/candidates/a_vavtrudner/` with its `license.txt`.
 
@@ -33,7 +34,7 @@ The original download is kept in `source/animals/tiger/candidates/a_vavtrudner/`
 - Changes (scripts in `source/animals/flycatcher/`): reshaped from a great tit into a paradise flycatcher (larger
   head and bill, slimmer body), scaled to real size (bill tip to tail base 0.11 m), wings decimated, bill cut into two mandibles with closed mouth surfaces, a
   crest added, new UVs and new hand-painted textures (white and rufous plumage, mask; the source texture is not used),
-  new armature and clips, ribbon tail feathers added as lines.
+  new armature and clips, independently rigged ribbon tail feathers added as lines, articulated flight feathers and branch flights.
 
 ## American black bear (`export/animals/bear.glb`, `export/animals/bear_mask.png`)
 

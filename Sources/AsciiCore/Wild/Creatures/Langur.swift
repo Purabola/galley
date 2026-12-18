@@ -9,8 +9,8 @@ import simd
 /// by a behaviour of its own.
 ///
 /// What it does: it sits on a branch (`perch.idle`) facing the eye with its long tail hanging, grooms now and then
-/// (`groom`), leaps to another free branch (`leap`, carried along an arc), or climbs head first down the trunk the
-/// branch grows from (`climb`, pitched onto the bark) and walks about the bed (`walk`, `idle`, `sit`), then climbs back
+/// (`groom`), swings below a clear bough, leaps to another free branch (`leap`), or climbs head first down the trunk
+/// (`climb`, pitched onto the bark) and walks about the bed (`walk`, `idle`, `sit`), then climbs back
 /// up to a free branch. When a large walker comes near, it barks (`alarm.perch`, or `alarm` on the ground), raises its
 /// own alarm so the others can react, and watches the walker with its head until it has gone. On the ground it then
 /// runs for the nearest trunk. It knows the walker only by its body: size, heft, whether it walks.
@@ -41,7 +41,7 @@ final class Langur: ModelCreature {
 
     // MARK: state
 
-    enum Leg: String { case perch, groom, alarm, down, ground, up, leap }
+    enum Leg: String { case perch, groom, alarm, swing, down, ground, up, leap }
     /// what it does on the ground
     private enum Foot { case walk, idle, sit, alarm }
 
@@ -66,6 +66,8 @@ final class Langur: ModelCreature {
     private var perchAt = -1
     private var perchT: Float = 0.45
     private var seatYaw: Float = 0
+    /// One excursion below the branch per visit. Wait out a passing walker.
+    private var swingIn: Float = 14
     /// the others of its kind, to keep off the branch one of them sits on or is going to
     private var kin: [Langur] = []
 
@@ -103,6 +105,7 @@ final class Langur: ModelCreature {
     private var calmFor: Float = 0
     private var alarmLevel: Float = 0
     private var barkLeft: Float = 0
+    private var callRate: Float = 1
     private var quietLeft: Float = 0
     /// how many more barks before it only watches, and the nearest the walker has come since
     private var barks = 0
@@ -238,6 +241,7 @@ final class Langur: ModelCreature {
         sense(world, h)
         switch leg {
         case .perch, .groom, .alarm: perched(h, world)
+        case .swing: swinging(world)
         case .down: down(h, world)
         case .up: up(h, world)
         case .leap: leaping(h, world)
@@ -323,8 +327,15 @@ final class Langur: ModelCreature {
         }
         let p = perches[perchAt]
         origin = seatPoint(p, perchT)
-        // it turns a little on its seat now and then; always across the branch, facing the eye's side
-        yaw = approachAngle(yaw, seatYaw, dt * 2)
+        // Follow a walker with the shoulders too, so the head doesn't hit
+        // its yaw limit while the body keeps facing the other way.
+        var bearing = seatYaw
+        if threat != nil {
+            let across = acrossYaw(p, at: origin)
+            let to = threatAt - origin
+            bearing = across + clampf(wrapAngle(atan2(to.x, to.z) - across), -0.8, 0.8)
+        }
+        yaw += wrapAngle(bearing - yaw) * (1 - exp(-dt * 3.2))
         pitch = 0
 
         if threat != nil && (leg == .alarm || barks > 0) {
@@ -333,7 +344,7 @@ final class Langur: ModelCreature {
                 barkLeft = dice.range(3, 6.5)
                 quietLeft = 0
                 barks -= 1
-                play("alarm.perch", fade: 0.2)
+                callFromPerch(fade: 0.2)
             }
             // it barks a while, watches a while, and barks again while the walker is still about
             if barkLeft > 0 {
@@ -348,7 +359,7 @@ final class Langur: ModelCreature {
                     if barks > 0 {
                         barks -= 1
                         barkLeft = dice.range(3, 6)
-                        play("alarm.perch", fade: 0.25)
+                        callFromPerch(fade: 0.25)
                     } else {
                         // done barking: it goes on with its life and keeps an eye on the walker
                         leg = .perch
@@ -365,6 +376,16 @@ final class Langur: ModelCreature {
             play("perch.idle", fade: 0.5)
             fidgetLeft = dice.range(4, 9)
             stayLeft = max(stayLeft, dice.range(8, 16))
+        }
+        swingIn -= dt
+        if swingIn <= 0 && threat == nil && gazeLeft <= 0 && canSwing(p, world) {
+            swingIn = .infinity
+            leg = .swing
+            legTime = 0
+            fromYaw = yaw
+            toYaw = acrossYaw(p, at: origin)
+            play("swing", fade: 0.35)
+            return
         }
         stayLeft -= dt
         fidgetLeft -= dt
@@ -386,6 +407,49 @@ final class Langur: ModelCreature {
         }
         if stayLeft <= 0 && gazeLeft <= 0 {
             decideFromPerch(world)
+        }
+    }
+
+    // Fit whole calls to the bout so the jaw closes and the tail settles
+    // before the quiet interval. Keep the alarm timing the other animals see.
+    private func callFromPerch(fade: Float) {
+        if let duration = compiled.asset.clips["alarm.perch"]?.duration, duration > 0, barkLeft > 0 {
+            callRate = max(1, (barkLeft / duration).rounded()) * duration / barkLeft
+        }
+        play("alarm.perch", fade: fade)
+    }
+
+    // The keyed hands straddle the seat by 14 cm. The outer end of the
+    // bough must clear both grips and the tail needs space below them.
+    private func canSwing(_ p: Landmark, _ world: World) -> Bool {
+        guard hasClip("swing"), p.radius >= 0.06 * k, p.radius <= 0.09 * k,
+              simd_distance(p.a, p.b) * min(perchT, 1 - perchT) > 0.17 * k,
+              abs(p.a.y - p.b.y) < 0.13 * simd_distance(p.a, p.b),
+              origin.y - world.room.ground(origin.x, origin.z) > 1.7 * k else { return false }
+        return !world.bodies.contains { body in
+            guard body.id != myId, body.pos.y < origin.y else { return false }
+            let d = body.pos - origin
+            let clearance = 0.65 * k + body.radius + body.reach
+            return d.x * d.x + d.z * d.z < clearance * clearance
+        }
+    }
+
+    private func swinging(_ world: World) {
+        guard perches.indices.contains(perchAt), let clip = compiled.asset.clips["swing"] else {
+            startOnGround(world)
+            return
+        }
+        // The clip moves the pelvis around the branch. Keep the root on
+        // the seat and finish turning before either hand takes the load.
+        origin = seatPoint(perches[perchAt], perchT)
+        let square = smooth(0, 0.65, clipTime) * smooth(0, 0.65, clip.duration - clipTime)
+        yaw = fromYaw + wrapAngle(toYaw - fromYaw) * square
+        if clipTime >= clip.duration {
+            leg = .perch
+            seatYaw = fromYaw
+            fidgetLeft = max(fidgetLeft, 4)
+            stayLeft = max(stayLeft, 7)
+            play("perch.idle", fade: 0)
         }
     }
 
@@ -562,6 +626,7 @@ final class Langur: ModelCreature {
         origin = seatPoint(perches[perchAt], perchT)
         pitch = 0
         leg = .perch
+        swingIn = 12
         stayLeft = dice.range(15, 40)
         fidgetLeft = dice.range(3, 8)
         play("perch.idle", fade: 0.4)
@@ -888,6 +953,7 @@ final class Langur: ModelCreature {
     }
 
     override func clipRate(_ name: String) -> Float {
+        if name == "alarm.perch" { return callRate }
         if name == "walk" {
             let w = walkSpeed
             return w > 1e-4 ? clampf(max(speed, 0.15 * w) / w, 0.1, 2) : 1

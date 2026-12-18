@@ -11,7 +11,7 @@ Built procedurally in Blender: no downloaded model or texture. Run in order with
 3. `build_rig.py`: armature from `spec.py`, skin weights (bone heat on a welded, scaled-up copy, then clean-up and
    smoothing at the groin, armpits and throat),
    split into the contract's parts, brow hairs as `head.thread`. `work/rig.blend`
-4. `anim.py`: the 16 clips. `work/anim.blend` (`-- poses <dir>` renders the key poses instead)
+4. `anim.py` writes 17 clips to `work/anim.blend`. Use `-- poses <dir>` to render key poses only.
 5. `export.py`: `assets/export/animals/langur.glb` and `langur_mask.png`
 6. `../preview_animal.py -- langur perch.idle:1 alarm:0.5 leap:0.3`: previews in `assets/previews/`
 
@@ -34,5 +34,22 @@ Frames of reference for the clips off the ground (also in `anim.py`):
   (glTF +Z); the engine pitches the animal onto the trunk (docs/ASSETS.md). Body low to the bark, hands and feet
   wide, tail trailing. `speed` (0.6 m/s) is along the trunk.
 - `leap`: one jump in place; the body stays over the origin and the engine carries it along the arc.
+- `swing` lasts 5.6 seconds. The hands grip the crown of the sal branch 14 cm to each side of the seat in model space.
+  The wrists rotate, the hips pass behind the limb and the tail follows the hips with a delay along its length.
+  The clip starts and ends on the first frame of `perch.idle`. The engine holds the origin at the seat and turns
+  the langur across the branch before the hands take its weight.
 - `alarm`: on all fours on the ground (feet at the origin's height), three bounces, a bark with the mouth open at
   each, tail up in a high loop. Loops. `alarm.perch` is the same call on the branch.
+
+## Motion checks
+
+The langur swings once per visit to a suitable limb. It waits for the large walker to leave and checks clearance
+under the branch. In the default morning scene with seed `0x5EED0001`, it gives the first alarm near 6 seconds
+and swings near 59 seconds. Other scenes can have different timing. The `langur branch swing` test in
+`wild-check` measures grip drift after the scene applies the body transform. It also checks the hip arc and return.
+
+To render the swing after a release build, run this command from the repository root.
+
+```
+.build/release/galley-render --scene jungle --hour 9 --cell 4 --time 58 --frames 480 --fps 60 --gpu --out frames/langur/swing60
+```

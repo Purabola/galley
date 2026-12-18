@@ -367,8 +367,14 @@ public final class WildScene {
         let pa = spots[i], pb = spots[j], a = trunks[i], b = trunks[j]
         let walkers = a.walks && b.walks
         var apart = pb - pa
-        if walkers { apart.y = 0 }
         let room = a.radius + b.radius
+        if walkers {
+            // Ground-capable animals can also be on a branch. Only separate their
+            // footprints when the vertical extents of the two bodies overlap.
+            let height = room + abs(a.facing.y) * a.reach + abs(b.facing.y) * b.reach
+            guard abs(apart.y) < height else { return false }
+            apart.y = 0
+        }
         let far = room + a.reach + b.reach
         guard simd_length_squared(apart) < far * far else { return false }
         let (ca, cb) = closest(pa + a.facing * a.reach, pa - a.facing * a.reach, pb + b.facing * b.reach, pb - b.facing * b.reach)

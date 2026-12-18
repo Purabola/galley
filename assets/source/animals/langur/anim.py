@@ -136,10 +136,13 @@ def bump(t, a, b):
 AX_X, AX_Y, AX_Z = V(1, 0, 0), V(0, 1, 0), V(0, 0, 1)
 
 
-def rot(pb, pitch_up=0.0, yaw_left=0.0, roll=0.0):
+def rot(pb, pitch_up=0.0, yaw_left=0.0, roll=0.0, bank=0.0):
     """Turn a bone about armature axes through its rest frame: pitch up (nose up), yaw to the left, roll."""
     R = pb.bone.matrix_local.to_quaternion()
     q = Quaternion(AX_Z, math.radians(yaw_left)) @ Quaternion(AX_X, math.radians(-pitch_up)) @ Quaternion(AX_Y, math.radians(roll))
+    # A lateral swing rotates about the world Y axis, independent of torso pitch.
+    if bank:
+        q = Quaternion(AX_Y, bank) @ q
     pb.rotation_quaternion = R.inverted() @ q @ R
 
 
@@ -152,7 +155,7 @@ def apply(s):
         pb.rotation_quaternion = (1, 0, 0, 0)
         pb.location = (0, 0, 0)
     put_loc(P["spine.0"], s.hip)
-    rot(P["spine.0"], s.hp, s.hy, s.hr)
+    rot(P["spine.0"], s.hp, s.hy, s.hr, getattr(s, "bank", 0.0))
     rot(P["spine.1"], *s.s1)
     rot(P["spine.2"], *s.s2)
     rot(P["neck"], *s.neck)
@@ -164,7 +167,19 @@ def apply(s):
         P[f"ear.{side}"].rotation_quaternion = R.inverted() @ Quaternion(AX_Y, math.radians(-sx * s.ears[i])) @ R
         rot(P[f"leg.F{side}.0"], pitch_up=s.scap[i])
     for i in range(NT):
-        rot(P[f"tail.{i}"], s.tail[i], s.tside[i])
+        pb = P[f"tail.{i}"]
+        if hasattr(s, "tail_bank"):
+            # tail_to supplies relative pitches, measured down from the hip.
+            if i == 0:
+                total = s.hp
+                prev = Quaternion(AX_Y, s.bank) @ Quaternion(AX_X, -math.radians(total))
+            total += s.tail[i]
+            absolute = Quaternion(AX_Y, s.tail_bank[i]) @ Quaternion(AX_X, -math.radians(total))
+            R = pb.bone.matrix_local.to_quaternion()
+            pb.rotation_quaternion = R.inverted() @ prev.inverted() @ absolute @ R
+            prev = absolute
+        else:
+            rot(pb, s.tail[i], s.tside[i])
     for l in LEGS:
         put_loc(P[f"pole.{l}"], s.pole[l] - REST_POLE[l])
     bpy.context.view_layer.update()
@@ -496,7 +511,19 @@ def held(pose, amp=1.0, look=8.0, ears=True, hang=False):
 
 def perch_idle(t):
     # 6 s: looks about; at 3.4 s a quick scratch of the left flank with the right hand
-    s = held(PERCH, amp=1.0, look=12, hang=True)(t)
+    # Settle on one haunch before scratching. Keep the feet on the wood
+    # and end the breath and the tail wave on the same six-second loop.
+    s = breathe(PERCH.copy(), t, rate=1/3)
+    lean = bump(t, 0.28, 2.6) - 0.66 * bump(t, 3.0, 5.65)
+    s.hip.x += 0.014 * lean
+    s.hr += 3 * lean
+    s.s2[2] -= 4 * lean
+    s.neck[1] += 11 * (smooth((t - 0.58) / 0.23) - smooth((t - 1.84) / 0.40))
+    s.head[0] += 5 * bump(t, 0.35, 1.36) - 8 * bump(t, 2.05, 2.92)
+    for i in range(NT):
+        s.tside[i] = 1.6 * math.sin(math.pi * t / 3) * math.sin(math.pi * t - 0.37 * i)
+    s.ears[0] += 13 * bump(t, 1.5, 1.76)
+    s.ears[1] += 9 * bump(t, 1.61, 1.89)
     k = bump(t, 3.2, 4.8)
     if k > 0:
         tgt = V(0.06, -0.06, 0.30)
@@ -568,26 +595,113 @@ for l in ("FL", "FR"):
     APERCH.foot[l] = V(0.07 * SX[l], -0.10, 0.012)
     APERCH.fdir[l] = V(0.1 * SX[l], -0.6, -0.8).normalized()
     APERCH.pole[l] = V(0.30 * SX[l], 0.25, 0.25)
-tail_to(APERCH, [25, 45, 62, 76, 86, 92, 96, 99, 101, 103], side=[0] * NT)
+ALARM_TOP = [25, 45, 62, 76, 86, 92, 96, 99, 101, 103]
+tail_to(APERCH, ALARM_TOP, side=[0] * NT)
 
 
 def alarm_perch(t):
     env = smooth(t / 0.45) * (1 - smooth((t - (APERCH_T - 0.5)) / 0.5))
-    ph = ((t - 0.45) / 0.7) % 1.0 if 0.45 <= t < 0.45 + 3 * 0.7 else 0.0
-    up = math.sin(2 * math.pi * ph) if 0.45 <= t < 0.45 + 3 * 0.7 else 0.0
+    # A paired call, a listening pause, then a longer last call.
+    def beats(time):
+        return (bump(time, 0.42, 0.83) + 0.69 * bump(time, 0.90, 1.24)
+                + 0.87 * bump(time, 1.85, 2.43))
+
+    up = beats(t)
+    gather = beats(t + 0.19)
+    bark = beats(t - 0.055)
     s = APERCH.copy()
-    s.hip = APERCH.hip + V(0, 0, 0.035 * max(0.0, up) - 0.012 * max(0.0, -up))
-    s.hp += 3 * up
-    bark = bump(ph, 0.05, 0.55)
-    s.jaw = 30 * bark
-    s.head[0] += 10 * bark
-    s.ears = [10 * bark] * 2
-    s.neck[1] = 10 * math.sin(2 * math.pi * t / APERCH_T)
-    for i in range(NT):
-        s.tside[i] = 3 * (0.2 + 0.1 * i) * math.sin(2 * math.pi * ph - 0.4 * i)
-    el = [e + 8 * up * (i / NT) for i, e in enumerate([25, 45, 62, 76, 86, 92, 96, 99, 101, 103])]
-    tail_to(s, el, side=s.tside)
+    s.hip += V(0.012 * bump(t, 1.13, 1.88), 0, 0.038 * up - 0.013 * gather)
+    s.hp += 4 * up - 3 * gather
+    s.jaw = 33 * bark
+    s.head[0] += 13 * bark - 8 * bump(t, 1.23, 1.81)
+    s.ears = [12 * bark, 10 * beats(t - 0.1)]
+    s.neck[1] = 11 * bump(t, 1.13, 1.88)
+    el = [e + 10 * beats(t - i * 0.032) - 9 * bump(t - i * 0.04, 1.24, 1.85)
+          for i, e in enumerate(ALARM_TOP)]
+    tail_to(s, el, side=[2.4 * math.sin(6 * t - 0.41 * i) for i in range(NT)])
     return mix(perch_idle(0.0), s, env)
+
+
+# Swing under the sal limb. The branch runs along X, its top through
+# (0,0,0). The hips leave the seat on the far side, tail first. The
+# fingertips stay on the crown as the wrists turn around the wood.
+SWING_T = 5.6
+
+
+def swing(t):
+    # Pull up faster than the descent, with a pause to look down beforehand.
+    u = min(t, (SWING_T - t) * 1.13)
+    reach = smooth((u - 0.50) / 0.44)
+    drop = smooth((u - 1.10) / 0.82)
+    hang = smooth((u - 1.52) / 0.49)
+    look = bump(t, 0.03, 1.10)
+    # Damped pendulum. The pelvis leads the legs into the first arc.
+    def angle(time):
+        beat = time - 1.63
+        return 0.78 * math.sin(4.05 * beat) * math.exp(-0.26 * max(0, beat))
+
+    a = angle(t) * smooth((u - 1.36) / 0.66)
+    s = perch_idle(0)
+    s.s1[0] *= 1 - reach
+    s.s2[0] *= 1 - reach
+    brace = smooth((u - 0.83) / 0.38)
+    s.hp = 62 - 12 * look - 9 * reach + 14 * brace + 22 * drop
+    s.scap = [24 * drop + 18 * hang] * 2
+    s.bank = -a
+    # Guide the shoulders round the back of the branch. The chest must
+    # pass behind the bark before the head can come out underneath.
+    q = Quaternion(AX_Y, s.bank) @ Quaternion(AX_X, -math.radians(s.hp))
+    axis = V(0, -0.365, -0.040)
+    arc = math.pi * drop
+    shoulder = V(0.14 * math.sin(a),
+                 -0.103 + 0.213 * brace + 0.16 * math.sin(arc) + 0.177 * drop - 0.109 * hang,
+                 0.312 - 0.034 * brace - 0.648 * drop - 0.016 * hang + 0.245 * (1 - math.cos(a)))
+    pelvis = shoulder - q @ axis
+    s.hip = s.hip.lerp(pelvis - rest_head("spine.0"), reach)
+    s.neck = [-48 - 5 * look - 7 * drop - 34 * hang, 16 * look - 18 * hang, 0]
+    s.head = [-30 - 14 * look + 4 * drop + 28 * hang + 14 * bump(t, 3.28, 4.35),
+              (1 - reach) * s.head[1] + 21 * hang * math.sin(4.05 * (t - 1.42)),
+              0]
+    s.jaw = 6 * bump(t, 3.82, 4.41)
+    s.ears = [8 * bump(t, 1.35, 2.08), 6 * bump(t, 1.45, 2.18)]
+    for l in LEGS:
+        sign = SX[l]
+        if l[0] == "F":
+            # One hand catches before the other. Stay square to the branch
+            # through the pull, then let go after the feet are supporting it.
+            catch = smooth((u - (0.42 if sign > 0 else 0.51)) / 0.39)
+            grip = V(0.14 * sign, 0.048, 0.003 + sign * 0.0125)
+            s.foot[l] = s.foot[l].lerp(grip, catch)
+            s.fdir[l] = s.fdir[l].lerp(V(0, -1, -0.94 + 2.27 * drop).normalized(), catch).normalized()
+            s.pole[l] = s.pole[l].lerp(V(0.49 * sign, 0.18, shoulder.z - 0.15), catch)
+        else:
+            # Peel the feet up and over the branch one at a time. Tuck one
+            # knee and extend the other, changing the lead at the apex.
+            release = smooth((u - (0.825 if sign > 0 else 0.92)) / 0.70)
+            kick = angle(t - 0.14) * hang
+            tuck = 0.5 + 0.5 * sign * math.sin(4.05 * (t - 1.86))
+            leg = V(sign * 0.109 + 0.22 * kick,
+                    -0.16 - 0.12 * tuck * hang,
+                    -0.19 - 0.16 * hang + 0.18 * tuck * hang + 0.08 * bump(t, 3.62, 4.34))
+            s.foot[l] = s.foot[l].lerp(pelvis + leg, release)
+            fold = math.sin(math.pi * release)
+            s.foot[l].z += 0.202 * fold
+            s.foot[l].y += 0.085 * bump(release, 0.15, 0.90) - 0.105 * bump(u, 1.21, 1.92)
+            s.foot[l].x -= sign * 0.032 * fold
+            # Fold the ankle as the toes clear the crown.
+            s.fdir[l] = V(sign * (0.18 * release + 0.15 * fold), -0.75 + 0.63 * fold - 0.10 * release,
+                          -0.66 + 0.08 * release).normalized()
+            s.pole[l] = s.pole[l].lerp(pelvis + V(0.33 * sign, -0.56, 0.14), release)
+            s.pole[l].x += sign * 0.57 * bump(u, 0.55, 1.68)
+            s.toe[l] *= 1 - release
+    # The tail follows in a travelling wave. Its tip is still moving as
+    # the hips settle. It never carries the weight of the animal.
+    curve = [-55, -78, -88, -90, -90, -90, -89, -87, -84, -80]
+    tail_to(s, [e + (12 + i * 3) * bump(u, 0.68, 2.38) for i, e in enumerate(curve)])
+    s.tail_bank = [-angle(t - 0.075 * (i + 1)) * (0.62 + 0.08 * i)
+                   * smooth((t - 1.39 - i * 0.03) / 0.46)
+                   * smooth((SWING_T - t) / (1.45 - 0.06 * i)) for i in range(NT)]
+    return s
 
 
 def climb_gait(t):
@@ -726,6 +840,7 @@ clip("lie.idle", 6.0, held(LIE, amp=1.3, look=10), loop=True)
 clip("rise", 1.4, blend_clip(LIE, REST, 1.4, step_hands((("FL", 0.3, 0.7), ("FR", 0.45, 0.85)), 1.4, 0.05)))
 clip("climb", CLIMB_T, climb_gait, loop=True, speed=CLIMB_SPEED)
 clip("perch.idle", 6.0, perch_idle, loop=True)
+clip("swing", SWING_T, swing)
 clip("leap", 1.5, leap, speed=1.3)   # the engine carries it along the arc; 1.3 m/s is a 2 m leap over the clip
 clip("groom", 6.0, groom, loop=True)
 clip("alarm", 2.4, alarm, loop=True)

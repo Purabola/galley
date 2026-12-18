@@ -203,6 +203,37 @@ for i, (x, y, z) in enumerate(co):
     Wt[i] *= 1-strength
     Wt[i, col["head"]] += strength
 
+# Blend across the axilla. The heat solver gives two neighbouring rings
+# almost entirely to the chest and elbow respectively. Relax along the
+# connected skin only, never across the air gap between the legs.
+edges = np.array([tuple(e.vertices) for e in me.edges])
+a, b = np.concatenate((edges, edges[:, ::-1])).T
+degree = np.bincount(a, minlength=nv)
+x, y, z = co.T
+# Let the elbow pull on the adjacent fold of skin even across the rigid
+# part boundary. The opposite foreleg and distant belly stay independent.
+fold = (y < .034) & (y > -.556) & (z > .29) & (z < .74)
+for side, sign in (("L", 1), ("R", -1)):
+    for bone in ("spine.2", f"leg.F{side}.0", f"leg.F{side}.1", f"leg.F{side}.2"):
+        allowed[fold & (sign*x >= -.01), col[bone]] = True
+relax = np.clip((.21 - np.abs(z-.51))/.105,0,1) * fold
+relax *= np.clip((.287 - np.abs(y+.26))/.116,0,1)
+for _ in range(10):
+    total = np.zeros_like(Wt)
+    np.add.at(total, a, Wt[b])
+    mean = total / np.maximum(degree[:,None], 1)
+    mean = np.where(allowed, mean, 0)
+    mean /= np.maximum(mean.sum(1,keepdims=True), 1.e-9)
+    Wt += .74 * relax[:,None] * (mean-Wt)
+
+# The moving ridge over the shoulder follows the blade up to the withers.
+for side, sign in (("L", 1), ("R", -1)):
+    j = col[f"leg.F{side}.0"]
+    w = .67*np.exp(-((y+.302)/.151)**2 - ((z-.97)/.165)**2)
+    w *= np.clip((sign*x-.015)/.098, 0, 1)*allowed[:,j]
+    Wt *= (1-w[:,None])
+    Wt[:,j] += w
+
 # at most four joints a vertex
 order = np.argsort(-Wt, 1)
 for i in range(nv):
@@ -233,9 +264,12 @@ def sculpt(point):
     haunch = bell(y-.669,.232)*bell(z-.83,.205)
     toe = ramp((.17-z)/.105)*ramp((.935-y)/.09)
     # Flared ruff, broad skull, a little more projection over the eyes.
-    xx = x * (1 + .31*head + .29*ruff + .34*pad + .115*blade + .085*haunch)
-    yy = y + .13*(y+.65)*head - .018*brow - .014*pad
-    zz = z + head*(.18*(z-.96)-.051) - .019*ruff
+    # The ruff flares below the temples. Pinch the bridge in front of
+    # the brow and keep the two pads distinct as the head turns.
+    bridge = bell(y+.88,.061)*bell(z-.97,.054)
+    xx = x * (1 + .205*head + .42*ruff + .29*pad - .11*bridge + .115*blade + .085*haunch)
+    yy = y + .13*(y+.65)*head - .024*brow - .027*pad - .018*bridge
+    zz = z + head*(.20*(z-.96)-.055) - .026*ruff
     # Lift the withers and sacrum; tuck the flank behind the last rib.
     zz += .085*blade + .047*haunch + .065*bell(y-.34,.22)*bell(z-.48,.133)
     zz -= .029*bell(y-.04,.21)*bell(z-1.04,.115)
@@ -293,14 +327,14 @@ bpy.data.objects.remove(low)
 wv, we = [], []
 # Five arcing vibrissae per cheek. The outside pair dive below the chin.
 for sx in (1, -1):
-    for i, (reach, drop) in enumerate(((.191,-.028),(.228,.009),(.206,.048),(.168,.084),(.121,.102))):
+    for i, (reach, drop) in enumerate(((.132,-.016),(.160,.012),(.146,.052),(.119,.081),(.087,.093))):
         root = sculpt((sx*(.035+.004*i), -.924+.004*i, .895-.006*i))
         for j in range(6):
             t = j/5
             if j:
                 we.append((len(wv)-1, len(wv)))
-            wv.append(root + Vector((sx*reach*t, -.035*t + .094*t*t,
-                                     .146*t*(1-t)-drop*t*t)))
+            wv.append(root + Vector((sx*reach*t, -.058*t + .082*t*t,
+                                     (.132-.016*i)*t*(1-t)-drop*t*t)))
 wme = bpy.data.meshes.new("head.thread"); wme.from_pydata([tuple(v) for v in wv], we, [])
 wob = bpy.data.objects.new("head.thread", wme); sc.collection.objects.link(wob)
 g = wob.vertex_groups.new(name="head"); g.add(list(range(len(wv))), 1.0, 'REPLACE')

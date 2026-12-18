@@ -26,10 +26,10 @@ No Xcode is needed. Shaders compile at run time.
 Open `build/Galley.app`.
 
 - **Install screen saver** copies `Galley.saver` into `~/Library/Screen Savers` and restarts the saver host. Pick Galley in System Settings → Screen Saver.
-- **Run as wallpaper** starts `GalleyAgent`. It draws a window on every display, one level above the desktop picture and below the icons. Its menu bar item switches plates, pauses, freezes a frame, or stops. It animates at 20 fps (10 on battery or in Low Power Mode) and stops drawing entirely when it is hidden, the screen is locked, the displays sleep, or the screen saver runs.
+- **Run as wallpaper** starts `GalleyAgent`. It draws a window on every display, one level above the desktop picture and below the icons. Its menu bar item switches plates, pauses, freezes a frame, or stops. It targets 60 fps by default (capped at 30 on battery or in Low Power Mode) and pauses on each display with an ordinary app window in front, even if the window is translucent or only covers part of the desktop. It also pauses when the screen is locked, the displays sleep, or the screen saver runs.
 - **Freeze frame as wallpaper** renders a still at display resolution and sets it as the desktop picture on every screen.
 
-Settings live in `~/Library/Application Support/Galley/settings.json`. The app, the saver and the agent all read it, so a change in the app applies to all three. `wallpaperFPS` sets the wallpaper frame rate (default 20).
+Settings live in `~/Library/Application Support/Galley/settings.json`. The app, the saver and the agent all read it, so a change in the app applies to all three. `wallpaperFPS` sets the wallpaper frame rate (default 60).
 
 ## Render a frame without the app
 

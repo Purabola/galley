@@ -12,6 +12,7 @@ func runFootChecks() {
         expect(false, "model foot slide", "no jungle place in Places.all")
         return
     }
+    checkOpeningFootwork(jungle)
     var opts = SceneOptions()
     for type in Creatures.all {
         let k = type.species.key
@@ -65,4 +66,62 @@ func runFootChecks() {
         && report.totalContactSamples > 0
     expect(ok, "model foot slide",
            "jungle tiger, 60 s at 1/60 s, seed \(seedVal): classify boundaries = \(classifyOK), feet \(report.pawJoints.count) (\(report.pawJoints.joined(separator: ", "))), contact < \(String(format: "%.3f", report.contactHeight)) m; straight walk \(fmt(straight)); standing \(fmt(standing)); turning \(fmt(turning)); \(strideText); all finite = \(report.allFinite)")
+}
+
+/// The first crossing with all the animals present. Follow the centre of each
+/// skinned sole from touchdown to lift, including fades and clip boundaries.
+/// A wrist joint alone moves several centimetres when the paw rolls forward.
+private func checkOpeningFootwork(_ jungle: Habitat.Type) {
+    let scene = WildScene(place: jungle, grid: Grid(cols: 504, rows: 196, cellAspect: 10 / 6 as Float),
+                          seed: 0x5EED_0001, options: SceneOptions())
+    scene.clock = Clock(hour: 9, day: 172)
+    let label = "tiger opening footwork"
+    guard let tiger = scene.troupe("tiger")?.animals.first as? ModelCreature,
+          let skeleton = tiger.compiled.asset.skeleton else {
+        expect(false, label, "missing tiger rig")
+        return
+    }
+    let asset = tiger.compiled.asset
+    var soles: [(name: String, mesh: ModelMesh, indices: [Int])] = []
+    for name in ["leg.FL", "leg.FR", "leg.BL", "leg.BR"] {
+        guard let part = asset.parts.firstIndex(of: name),
+              let mesh = asset.meshes.first(where: { $0.part == part }) else { continue }
+        let indices = mesh.positions.indices.filter { mesh.positions[$0].y < 0.051 }
+        if !indices.isEmpty { soles.append((name, mesh, indices)) }
+    }
+    var prints: [String: V3] = [:], positions = [V3](), normals = [V3]()
+    var worst: Float = 0, launch: Float = -1, finish: Float = -1
+    var touches = 0
+    for _ in 0..<600 {
+        scene.advance(1 / 60)
+        guard tiger.currentClip.hasPrefix("walk"), let clip = asset.clips[tiger.currentClip] else {
+            if touches > 0 { break }
+            continue
+        }
+        let matrices = Skinning.matrices(pose: tiger.posedForDraw(), skeleton: skeleton)
+        let yaw = atan2(tiger.facing.x, tiger.facing.z)
+        let rotation = simd_quatf(angle: yaw, axis: V3(0, 1, 0))
+        for (name, mesh, indices) in soles {
+            guard clip.contacts[name]?.contains(where: { $0.x <= tiger.clipTime && tiger.clipTime <= $0.y }) == true else {
+                prints[name] = nil
+                continue
+            }
+            Skinning.apply(mesh, matrices: matrices, positions: &positions, normals: &normals)
+            let centre = indices.reduce(V3.zero) { $0 + positions[$1] } / Float(indices.count)
+            var point = tiger.pos + rotation.act(centre * tiger.modelScale)
+            point.y = 0
+            if let anchor = prints[name] {
+                let drift = simd_distance(point, anchor)
+                worst = drift.isFinite ? max(worst, drift) : .infinity
+                if tiger.currentClip == "walk.start" { launch = max(launch, drift) }
+                if tiger.currentClip == "walk.stop" { finish = max(finish, drift) }
+            } else {
+                prints[name] = point
+                touches += 1
+            }
+        }
+    }
+    expect(soles.count == 4 && touches >= 8 && launch >= 0 && finish >= 0 && worst < 0.01, label,
+           String(format: "%d plants, peak drift %.1f mm on departure, %.1f mm on approach, %.1f mm overall",
+                  touches, launch * 1000, finish * 1000, worst * 1000))
 }

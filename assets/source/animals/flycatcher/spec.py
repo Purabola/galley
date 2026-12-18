@@ -37,6 +37,12 @@ for i in range(RIBBON_BONES):
     _p = q
 TAIL_BONES = [f"tail.{i}" for i in range(RIBBON_BONES + 2)]
 
+# The central feathers share the fan, then each has its own flexible shaft.
+OTHER_RIBBON = [f"ribbon.R.{i}" for i in range(2, RIBBON_BONES + 2)]
+for j, name in enumerate(OTHER_RIBBON):
+    h, t, _, _ = BONES[TAIL_BONES[j + 2]]
+    BONES[name] = (h, t, OTHER_RIBBON[j - 1] if j else "tail.1", True)
+
 # wings: shoulder, elbow, wrist, tip of the folded wing (left; the right is mirrored)
 WING = [(0.022, -0.008, 0.106), (0.027, 0.035, 0.104), (0.025, 0.085, 0.099), (0.017, 0.1425, 0.092)]
 # legs: knee (hidden in the belly feathers), ankle (where the leg leaves the feathers), foot, front toe tips
@@ -47,6 +53,16 @@ for s, sx in (("L", 1), ("R", -1)):
     for i in range(3):
         BONES[f"wing.{s}.{i}"] = (w[i], w[i + 1], "spine.1" if i == 0 else f"wing.{s}.{i - 1}", True)
         BONES[f"leg.B{s}.{i}"] = (l[i], l[i + 1], "spine.0" if i == 0 else f"leg.B{s}.{i - 1}", True)
+
+# Parent segment, insertion point, shaft length, fan angle. The outer
+# primaries pivot at the hand, the broader secondaries along the forearm.
+FEATHERS = [(2, 0.085, 0.098, -10), (2, 0.084, 0.116, 4), (2, 0.083, 0.109, 18),
+            (2, 0.082, 0.096, 30), (2, 0.081, 0.089, 42), (2, 0.080, 0.085, 54),
+            (1, 0.074, 0.081, 65), (1, 0.061, 0.079, 72), (1, 0.047, 0.074, 78)]
+for s, sx in (("L", 1), ("R", -1)):
+    for j, (parent, y, length, _) in enumerate(FEATHERS):
+        x, z = sx * (0.021 + 0.0006 * j), 0.096 + j * 0.0007
+        BONES[f"vane.{s}.{j}"] = ((x, y, z), (x, y + length, z), f"wing.{s}.{parent}", True)
 
 # the parts, in part-number order (docs/ASSETS.md)
 PARTS = ["body", "head", "jaw", "wing.L", "wing.R", "leg.BL", "leg.BR", "tail"]

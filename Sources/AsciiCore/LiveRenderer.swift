@@ -26,7 +26,7 @@ public struct LiveSettings: Codable, Equatable {
         glow: Double = 1.0,
         speed: Double = 1.0,
         showCaption: Bool = false,
-        wallpaperFPS: Double = 20,
+        wallpaperFPS: Double = 60,
         wild: [String: SceneOptions] = [:]
     ) {
         self.sceneID = sceneID
@@ -66,12 +66,12 @@ public struct LiveSettings: Codable, Equatable {
     /// agent picks the change up at once. (The saver re-reads the file itself.)
     public static let changedNotification = Notification.Name("com.purab.galley.settingsChanged")
 
-    public static func load() -> LiveSettings {
+    public static func load(fallback: LiveSettings = LiveSettings()) -> LiveSettings {
         guard
             let url = SettingsStore.url,
             let data = try? Data(contentsOf: url),
             var s = try? JSONDecoder().decode(LiveSettings.self, from: data)
-        else { return LiveSettings() }
+        else { return fallback }
         s.cellPoints = min(max(s.cellPoints, cellRange.lowerBound), cellRange.upperBound)
         return s
     }

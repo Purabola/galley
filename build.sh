@@ -67,11 +67,32 @@ cat > "$SAVER/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-cp -R "$SAVER" "$APP/Contents/Resources/Galley.saver"
+echo "→ bundle assets"
+# The engine looks for assets/export/{animals,places}/<key>.glb (and <key>_mask.png) under each bundle's
+# Contents/Resources first, so an installed copy never needs the repository (see Sources/AsciiCore/Wild/Import/AssetPaths.swift).
+EXPORT="$ROOT/assets/export"
+if [[ -z "$(find "$EXPORT/animals" -maxdepth 1 -name '*.glb' 2>/dev/null)" ||
+      -z "$(find "$EXPORT/places" -maxdepth 1 -name '*.glb' 2>/dev/null)" ]]; then
+    echo "error: no GLBs under $EXPORT/animals and $EXPORT/places" >&2
+    exit 1
+fi
+for B in "$APP" "$SAVER"; do
+    for SUB in animals places; do
+        DEST="$B/Contents/Resources/assets/export/$SUB"
+        mkdir -p "$DEST"
+        find "$EXPORT/$SUB" -maxdepth 1 -type f \( -name '*.glb' -o -name '*_mask.png' \) -exec cp {} "$DEST/" \;
+    done
+done
 
 echo "→ sign"
-codesign --force --deep --sign - "$SAVER" >/dev/null 2>&1 || true
-codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true
+# Sign the saver before embedding it. The copy under Resources is also
+# installed on its own by the app and must have its own resource seal.
+codesign --force --sign - "$SAVER"
+codesign --force --sign - "$APP/Contents/MacOS/GalleyAgent"
+cp -R "$SAVER" "$APP/Contents/Resources/Galley.saver"
+codesign --force --sign - "$APP"
+codesign --verify --strict "$APP/Contents/Resources/Galley.saver"
+codesign --verify --strict --deep "$APP"
 
 echo "→ built"
 echo "   $APP"

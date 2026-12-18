@@ -1,6 +1,6 @@
 """The tiger's mask, as functions of a surface point: position P, normal N, part name, cap flag (numpy arrays).
 
-Red: bold stripes, hard-edged. Green: coat light, gold below 0.5 and pale above it. Blue: eye 255, nose 170, lip line 85.
+Red: stripes above 0.5, hair direction and density below. Green: coat light, gold below 0.5 and pale above it. Blue: eye 255, nose 170, lip line 85.
 Evaluated per texel of the final mesh (build_mesh.py), so edges are crisp and each mark sits only on its own part.
 """
 import numpy as np
@@ -55,13 +55,12 @@ TAIL_RINGS = [0.18, 0.31, 0.43, 0.54, 0.64, 0.73, 0.81]
 
 
 # eye shape: half width along the eye, half height, the rim's outer edge as a multiple of the almond, the slant
-EYE_HW, EYE_HH, EYE_RIM, EYE_SLANT = 0.031, 0.015, 1.73, 0.29
+EYE_HW, EYE_HH, EYE_RIM, EYE_SLANT = 0.029, 0.019, 1.57, 0.21
 
 
 def eye_frame(P, e):
     """The eye at spec point `e` in its own frame: along the eye (outward and back), up, and out of the face.
-    Returns (r, inside, ring, above, below): r the almond radius (1 at the iris edge), the iris, the dark rim, and the
-    pale patches above and below."""
+    Return iris, rim, pale patches and local iris coordinates."""
     e = np.asarray(e, float); sx = 1.0 if e[0] >= 0 else -1.0
     nrm = np.array((0.45 * sx, -0.85, 0.25)); nrm /= np.linalg.norm(nrm)
     h = np.array((0.85 * sx, 0.45, 0.0)); h -= nrm * (h @ nrm); h /= np.linalg.norm(h)
@@ -78,7 +77,7 @@ def eye_frame(P, e):
     rr = EYE_RIM * EYE_HH
     above = near & ~inside & ~ring & (np.abs(dh) < 1.25 * EYE_HW) & (dv > 0) & (dv < rr + 0.024)
     below = near & ~inside & ~ring & (np.abs(dh) < 1.1 * EYE_HW) & (dv < 0) & (dv > -(rr + 0.018))
-    return r, inside, ring, above, below
+    return inside, ring, above, below, dh/EYE_HW, dv/EYE_HH
 
 
 def fields(P, N, part, cap):
@@ -111,12 +110,17 @@ def fields(P, N, part, cap):
         distance = np.abs(Y[take] - np.interp(h, z, y) - bend - offset)
         red[take] = np.maximum(red[take], np.interp(h, z, w) - distance)
 
+    # Short tapered hooks around the wrist and back of the hock.
+    for leg, centre, level, pitch in ((legF,-.30,.327,.31), (legF,-.29,.267,.25),
+                                     (legB,.87,.29,.34), (legB,.85,.224,.25)):
+        stroke = np.clip((Y-centre+.051)/.136, 0, 1)
+        mark(leg & (Y>centre-.051), .012*stroke - np.abs(Z-level-pitch*(Y-centre)))
     # Cream toe caps with short clefts, widening at the sole.
     foot = (legF | legB) & (Z < .12)
     front = np.where(legF, -.365, .756)
     toe = foot & (Y < front + .034 - .51 * Z)
     for gap in (-.043, 0, .043):
-        mark(toe, .011 - .065 * Z - np.abs(AX - .156 - gap - .065 * Z))
+        mark(toe, .013 - .056 * Z - np.abs(AX - .156 - gap - .065 * Z))
 
     # tail: rings, and a black tip
     s_tail = np.full(n, 9.0); best = np.full(n, 9.0); acc = 0.0
@@ -133,19 +137,21 @@ def fields(P, N, part, cap):
     for k, r0 in enumerate(TAIL_RINGS):
         mark(tail, 0.024 + 0.006 * k / len(TAIL_RINGS) - np.abs(s_tail - r0))
     mark(tail, s_tail - 0.875)
-    # head (owner pass, 2026-12-15): forehead bars, a dark line back from each eye, two bold bars on each cheek,
-    # the dark lower-lip edge
+    # Follow the slope of the forehead over the brow and round the skull.
+    # Two broken chevrons either side of a tapering central spear.
     head = is_["head"]
     jaw = is_["jaw"]
     Pyz = np.stack([np.zeros(n), Y, Z], 1)
-    top = head & (Z > 1.045) & (N[:, 2] > 0.15) & (Y > -0.885) & (Y < -0.69)
-    v = np.clip((Y + 0.885) / 0.195, 0, 1)                       # 0 at the brow, 1 back on the crown
-    # centre bar, then a bar each side that fans out as it runs back over the crown
-    bars = [(0.0, 0.0, 0.011, 0.0, 1.0)] + [(sx * 0.043, sx * 0.20, 0.010, 0.05, 0.9) for sx in (1, -1)]
-    for (x0, dx, w, v0, v1) in bars:
-        xc = x0 + dx * (Y + 0.885) + 0.004 * np.sin(18 * Y)
-        ends = np.clip(np.minimum((v - v0) / 0.12, (v1 - v) / 0.18), 0, 1) ** 0.5
-        mark(top, w * (0.55 + 0.45 * np.sin(np.pi * np.clip(v, 0, 1))) * ends - np.abs(X - xc))
+    forehead = head & (Y < -.705) & (Z > 1.008)
+    h = Z - 1.015 + .57*(Y+.83)
+    x = AX + .003*np.sin(119*Z + 21*Y) + .002*sgn
+    mark(forehead & (h > .008), .003 + .010*np.sin(np.clip((h-.008)*19,0,np.pi)) - x)
+    for height, width, end, slope in ((.065,.009,.055,.92), (.106,.012,.10,.71),
+                                      (.154,.013,.14,.49), (.202,.011,.15,.25)):
+        length = np.clip(1 - x/end, 0, 1)
+        ridge = height - slope*x + .008*np.sin(62*x+height*46)
+        mark(forehead & (x < end), width*np.sqrt(length) - np.abs(h-ridge))
+    mark(forehead & (x > .105) & (x < .169), .009 - np.abs(h-.05-.45*(x-.107)))
     for sx in (1, -1):
         side = X * sx
         # the line back from the outer corner of the eye
@@ -179,32 +185,59 @@ def fields(P, N, part, cap):
         # the cheek ruff: big and clean, back onto the neck below the jaw line
         q = (P - np.array((0.13 * sx, -0.72, 0.915))) / np.array((0.105, 0.102, 0.064))
         green |= (head | (body & (Y < -0.60))) & (X * sx > 0.05) & (np.linalg.norm(q, axis=1) < 1)
-    # the eyes (owner pass, 2026-12-15): an almond of blue (the iris, 5 cm wide), a dark rim round it (red), and
-    # clean white fur above and below it (green), so each eye reads as a multi-cell feature at 6 pt
+    # Light above a heavy lid, with only a sliver of cream under the eye.
     in_eye = np.zeros(n, bool); rim_eye = np.zeros(n, bool)
+    iris_x = np.zeros(n)
+    iris_y = np.zeros(n)
     for e in spec.EYES:
-        er, inside, ring, above, below = eye_frame(P, e)
+        inside, ring, above, below, ix, iy = eye_frame(P, e)
+        iris_x[inside] = ix[inside]
+        iris_y[inside] = iy[inside]
         in_eye |= head & inside
         rim_eye |= head & ring
-        green |= head & (above | below)
+        green |= head & (above | (below & (AX < .083)))
     near_eye = in_eye | rim_eye
     ear_spot = np.zeros(n, bool)
     for sx in (1, -1):
         ear_spot |= ears & (N[:, 1] > 0.1) & (np.linalg.norm((P - np.array((0.15 * sx, -0.655, 1.158))) * np.array((1, 1.6, 1)), axis=1) < 0.03)
-    # Light breaks above the orbital arch. A narrow dark tear runs down to each pad.
-    face = head & (Y < -.797)
-    mark(face & (Z < 1.024) & (Z > .939), .010 - np.abs(AX - (.042 + .32*(Z-.938))))
-    arch = 1.044 + .5 * (AX-.05) - 5.5 * (AX-.077)**2
-    green |= face & (AX > .033) & (AX < .125) & (Z > arch) & (Z < arch+.031) & ~near_eye
-    mark(face & (AX > .033) & (AX < .126), .010 - np.abs(Z-arch-.043))
-    # Claw-like cheek stripes fold back in towards the chin.
-    for z0, slope in ((.958, .38), (.918, .26), (.884, .16)):
-        flare = np.clip((AX-.068)/.065, 0, 1)
-        mark(head & (Y < -.716) & (AX > .068),
-             .014*flare - np.abs(Z - z0 - slope*(AX-.074) + 2.7*(AX-.091)**2))
+    # Keep the bridge copper all the way from the inner canthus to the
+    # nose. White arches and black tear lines curve round it.
+    face = head & (Y < -.783)
+    green &= ~(face & (AX < .043) & (Z > .922))
+    arch = 1.042 + .79*(AX-.046) - 7.5*(AX-.078)**2
+    eyebrow = face & (AX > .039) & (AX < .115) & (Z > arch) & (Z < arch+.025) & ~near_eye
+    green |= eyebrow
+    red[eyebrow] = -1.
+    mark(face & (AX > .033) & (AX < .123), .007 - np.abs(Z-arch-.033))
+    tear = .042 + 4.4*(Z-.98)**2 + .003*np.sin(146*Z)
+    mark(face & (Z < 1.03) & (Z > .917), .006 + .004*(Z > .968) - np.abs(AX-tear))
+    # Separate the cheek fan with hooked strokes, leaving gaps of russet.
+    for z0, tilt, width in ((.954,.69,.012), (.908,.47,.009), (.875,.26,.007)):
+        q = np.clip((AX-.064)/.093, 0, 1)
+        ridge = z0 + tilt*(AX-.078) - 3.1*(AX-.086)**2 + .005*np.sin(73*AX+z0*60)
+        mark(head & (Y < -.716) & (AX > .064), width*np.sqrt(q) - np.abs(Z-ridge))
+    # A pale crescent below the eye. Keep a russet island at the temple
+    # and separate the throat ruff from the white muzzle by a black seam.
+    below_lid = head & (Y < -.776) & (AX > .049) & (AX < .107)
+    crescent = below_lid & (np.abs(Z - (.98 + .29*(AX-.072))) < .009) & ~near_eye
+    fringe = .006*np.sin(217*Z + 47*Y) + .004*np.sin(371*Z - 31*Y)
+    beard = (head | body) & (AX > .094) & (Z > .818 + fringe) & (Z < 1.02 + fringe)
+    beard &= (Y < -.618) & (Y > -.76 + .34*(Z-.92) + fringe)
+    green |= beard | crescent
+    red[crescent] = -1.
+    red[beard & (np.sin(136*Z-81*Y+.6*np.sin(190*Z)) < .54)] = -1.
+    mark(head & (AX > .073) & (Z < 1.006) & (Z > .844),
+         .010 - np.abs(Y + .757 - .31*(Z-.92) - fringe))
+    # Whisker follicles lie in staggered rows on the cream pads.
+    for i in range(4):
+        for j in range(3):
+            dx = AX-(.027+.016*i+.004*j)
+            dz = Z-(.895-.013*j+.002*i)
+            mark(head & (Y < -.87), .0049 - np.hypot(dx, dz))
     # Dark shell, pale edging and a flash of white on the reverse of each ear.
-    mark(ears & (Z < 1.19), .01)
-    green |= ears & (Z >= 1.19)
+    ear_rad = np.hypot((AX-.15)/.056, (Z-1.146)/.066)
+    mark(ears & (ear_rad < .74), .01)
+    green |= ears & (ear_rad > .84)
     # Nose leather: broad across the top and tapering to the philtrum.
     mark(head & (Y < -.925) & (Z < .926), (.041 + .61 * (Z - .92)) - AX)
     stripe = red > 0
@@ -220,11 +253,10 @@ def fields(P, N, part, cap):
     green = (green & ~stripe) | ear_spot
 
     # blue: eyes, nose, lip line (head only)
-    blue = np.zeros(n)
-    for e in spec.EYES:
-        blue = np.where(head & eye_frame(P, e)[1], 1.0, blue)
-    d = np.linalg.norm((P - np.array(spec.NOSE)) * np.array((0.8, 1.0, 1.3)), axis=1)
-    blue = np.where(head & (d < 0.028) & (blue == 0), 2 / 3, blue)
+    blue = in_eye.astype(float)
+    nose = head & (Y < -.908) & (Z > .886) & (Z < .923-.12*AX) & (AX < .041+.83*(Z-.92))
+    nose &= ~((AX > .021) & (Z < .91) & (Z > .893 + .31*AX))
+    blue = np.where(nose & (blue == 0), 2 / 3, blue)
     for sx in (1, -1):
         pts = [np.array((p[0] * sx, p[1], p[2])) for p in spec.LIP]
         for a, b in zip(pts, pts[1:]):
@@ -247,7 +279,16 @@ def fields(P, N, part, cap):
     # Cream inside the legs and under the ribs sits in deep reflected shade.
     relief = np.where(green & (legF | legB | body), .10 + .19 * relief, relief)
     relief = np.where(foot, .84+.28*N[:,2]-.18*N[:,1], relief)
-    relief = np.where(head | ears, .53 + .22*N[:,2] - .19*N[:,1], relief)
+    # The cheek tucks into shadow below the eye. Brighten only the outer
+    # ruff and the high planes rather than every pale hair on the face.
+    plane = .30 + .27*N[:,2] - .15*N[:,1] + .22*np.clip((AX-.095)/.045,0,1)
+    plane += .31*wash(-.823,1.102,.066,.045) - .24*wash(-.834,.978,.083,.035)
+    plane += .13*wash(-.896,.94,.046,.047) - .21*wash(-.907,.894,.066,.033)
+    relief = np.where(head | ears | jaw, plane, relief)
+    relief[eyebrow | crescent] = .98
+    relief[beard] = .66 + .20*np.sin(204*Z - 108*Y)[beard]
+    relief[jaw] += .27
+    relief[head & (Z < .9) & green] += .12
     relief = np.where(tail, .57+.36*N[:,2], relief)
     grain = np.sin(174*Z + 56*Y + 6*np.sin(13*Y+9*X)) * np.cos(117*Y - 70*X)
     relief = np.clip(relief + .19*grain, 0, 1)
@@ -255,5 +296,14 @@ def fields(P, N, part, cap):
     # side of the palette boundary so filtering doesn't flip whole patches.
     value = np.where(green, .57, .02) + .41 * relief
     value = np.round(value*96)/96
+    # Pack a second, finer comb into the unused interval below the stripe
+    # threshold. Both the strokes and the broken edges travel with the skin.
+    angle = 298*Z - 83*Y + 76*X + 3*np.sin(35*Y-14*Z)
+    lock = np.sin(angle)*np.cos(147*Y+142*X+32*Z)
+    edge = np.clip(.5 + .5*lock,0,1)
+    pigment = np.where(stripe, 1., np.round(12*edge)*.025)
+    # Iris coordinates give the shader a stable pupil and lid at any scale.
+    pigment[in_eye] = .2 + .19*iris_x[in_eye]
+    value[in_eye] = .5 - .48*iris_y[in_eye]
     c = cap.astype(bool)
-    return np.where(c, 0, stripe).astype(float), np.where(c, 0, value), np.where(c, 0, blue)
+    return np.where(c, 0, pigment), np.where(c, 0, value), np.where(c, 0, blue)

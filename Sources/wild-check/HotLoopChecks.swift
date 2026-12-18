@@ -182,11 +182,12 @@ func runHotLoopChecks() {
     // bit-identical to b3c92b2 (the jungle-with-animals and test-place hashes at the time, and the synthetic raster
     // check). They hold animals' behaviour out of the hash, so re-take them only when the place's art, its assets,
     // the test dog fixture or the scenery cache's tolerance changes the frames on purpose.
+    // Re-sampled the place alone for the First Light bank, canopy and pool.
     let expectedJungle: [(Double, UInt64)] = [
-        (0, 0xe6a5_3af7_4a9d_c4fe),
-        (5, 0x1769_2d6e_3bd0_6480),
-        (20, 0xc088_e64f_becc_a5a7),
-        (60, 0x83f9_23fc_4d98_bd1b),
+        (0, 0x5211_54a4_b9b0_f9b9),
+        (5, 0x162c_2c25_598f_84d3),
+        (20, 0xde34_4a8b_c781_fab3),
+        (60, 0x86df_f4fe_16d1_a532),
     ]
     let expectedDog: [(Double, UInt64)] = [
         (0, 0xd8a6_6930_16b5_ebfe),

@@ -14,7 +14,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import spec
 WORK = os.path.join(HERE, "work")
-FPS = 30
+FPS = 60
 NT = len(spec.TAIL_BONES)
 bpy.ops.wm.open_mainfile(filepath=os.path.join(WORK, "rig.blend"))
 sc = bpy.context.scene
@@ -52,6 +52,8 @@ class State:
         self.wing = {"L": wing0(), "R": wing0()}
         self.tail = [0.0] * NT       # lift per bone (deg, up)
         self.tside = [0.0] * NT      # swing per bone (deg, to the left)
+        self.split = [0.0] * NT      # difference in elevation between streamers
+        self.fan = [0.0] * NT
         self.foot = {s: V(0, 0, 0) for s, _ in SIDES}   # foot offset on the perch
         self.carry = 0.0             # 0 feet on the perch, 1 feet carried by the body
         self.tuck = 0.0              # carried feet: 0 hanging, 1 tucked up and back under the belly
@@ -129,12 +131,25 @@ def apply(s):
     rot(P["jaw"], -s.jaw)
     for side, sx in SIDES:
         w = s.wing[side]
-        set_rot(P[f"wing.{side}.0"], Q(AX_Y, -sx * w["flap"]) @ Q(AX_Z, sx * (w["sweep"] - 78 * w["spread"]))
-                @ Q(AX_Y, -sx * 90 * w["spread"]))
-        set_rot(P[f"wing.{side}.1"], Q(AX_X, w["fold1"]) @ Q(AX_Z, -sx * w["flex1"]))
-        set_rot(P[f"wing.{side}.2"], Q(AX_X, w["fold2"]) @ Q(AX_Z, -sx * w["flex2"]))
+        # Specify the elevation and sweep of each span in shoulder space. Convert
+        # back to joint rotations, so wrist lag survives even on a steep stroke.
+        prev = Quaternion()
+        for j, fold, flex in [(0, 0, 0), (1, w["fold1"], w["flex1"]), (2, w["fold2"], w["flex2"])]:
+            q = (Q(AX_Y, -sx * (w["flap"] + flex))
+                 @ Q(AX_Z, sx * (w["sweep"] + fold - 78 * w["spread"]))
+                 @ Q(AX_Y, -sx * (90 * w["spread"] - 0.4 * fold)))
+            set_rot(P[f"wing.{side}.{j}"], prev.inverted() @ q)
+            prev = q
+        # Open the vanes into a continuous fan on the power stroke. The
+        # outer feathers slip together again as the hand folds back.
+        open_fan = w["spread"] * (1 - 0.58 * smooth(w["fold2"] / 39))
+        for j, (_, _, _, angle) in enumerate(spec.FEATHERS):
+            cant = 0.06 * w["flex2"] * (8 - j)
+            set_rot(P[f"vane.{side}.{j}"], Q(AX_X, angle * open_fan) @ Q(AX_Z, -sx * cant))
     for i, n in enumerate(spec.TAIL_BONES):
-        rot(P[n], -s.tail[i], -s.tside[i])        # the tail bones point back: up and left turn the other way
+        rot(P[n], -s.tail[i] - s.split[i], -s.tside[i] - s.fan[i])
+        if i >= 2:
+            rot(P[spec.OTHER_RIBBON[i - 2]], -s.tail[i] + s.split[i], -s.tside[i] + s.fan[i])
     bpy.context.view_layer.update()
     # feet: on the perch, or carried by the body (hanging, or tucked up and back)
     Mb = P["spine.0"].matrix @ B["spine.0"].matrix_local.inverted()
@@ -249,27 +264,33 @@ def ribbon_wave(s, t, period, amp_lift=2.5, amp_side=4.0, waves=1, grow=0.25, ph
     w = 2 * math.pi * waves / period
     for i in range(NT):
         k = 0.25 + grow * i
+        if i >= 2:
+            s.split[i] += 1.5 * math.sin(2 * w * t - 0.78 * i + phase)
+            s.fan[i] += 0.9 * math.cos(w * t - 0.6 * i + phase)
         s.tail[i] += amp_lift * k * math.sin(w * t - 0.9 * i + phase)
         s.tside[i] += amp_side * k * math.sin(w * t - 0.7 * i + 1.3 + phase)
     return s
 
 
 def flap_wings(s, ph, depth=1.0):
-    """One wingbeat per unit of phase ph: top at 0, bottom at 0.5. Downstroke spread and flexed up at the tip,
-    upstroke swept back and folded at the wrist."""
-    c = math.cos(2 * math.pi * ph)
-    sn = math.sin(2 * math.pi * ph)
-    for s_ in "LR":
-        w = s.wing[s_]
-        w["flap"] += depth * (12 + 48 * c)
-        up = max(0.0, -sn)                       # upstroke weight
-        w["fold1"] += depth * 22 * up
-        w["fold2"] += depth * 38 * up
-        w["sweep"] += depth * 14 * up
-        w["flex1"] += depth * 10 * sn
-        w["flex2"] += depth * 16 * sn
-    s.lift = s.lift + V(0, 0, 0.003 * depth * -sn)
-    s.pitch += 2.0 * depth * sn
+    """Fast power stroke, bent recovery. The primaries reverse after the shoulder."""
+    angle = math.tau * ph
+    a = angle + 0.34 * (1 - math.cos(angle))
+    sn = math.sin(a)
+    for side, sign in SIDES:
+        w = s.wing[side]
+        phase = a + sign * 0.032
+        up = (0.5 - 0.5 * math.sin(phase - 0.22)) ** 2
+        shoulder = 9 + 55 * math.cos(phase)
+        w["flap"] += depth * shoulder
+        w["sweep"] += depth * (5 - 14 * math.sin(phase))
+        w["fold1"] += depth * (-9 + 21 * up)
+        w["fold2"] += depth * (1 + 38 * up)
+        w["flex1"] += depth * (7 + 54 * math.cos(phase - 0.24) - shoulder)
+        w["flex2"] += depth * (4 + 57 * math.cos(phase - 0.54) - shoulder)
+    s.lift.z -= 0.0045 * depth * math.cos(a - 0.6)
+    s.pitch += 2.3 * depth * sn
+    s.neck[0] -= 1.8 * depth * sn
     return s
 
 
@@ -313,7 +334,7 @@ def perch_idle(t):
     fl = bump(t, 1.8, 1.92, 2.0, 2.5)
     for i in range(NT):
         lag = ramp(t, 1.8 + 0.05 * i, 1.95 + 0.05 * i) * (1 - ramp(t, 2.05 + 0.07 * i, 2.7 + 0.08 * i))
-        s.tail[i] += (22 if i == 0 else 8) * (fl if i == 0 else lag)
+        s.tail[i] += (17 if i == 0 else 4) * (fl if i == 0 else lag)
     # wings shuffle
     sh = bump(t, 3.8, 3.95, 4.05, 4.3)
     for s_ in "LR":
@@ -344,6 +365,77 @@ def fly(t):
         s.lift = s.lift + V(0, 0, -0.002 * math.sin(math.pi * (t - 2 * beat) / (FLY_T - 2 * beat)))
     s = ribbon_wave(s, t, FLY_T, amp_lift=4.0, amp_side=3.0, waves=1, grow=0.3)
     return s
+
+
+# Keep the contact frames in sync with Flycatcher.branchFlight. The feet
+# leave at 0.35s. The last 0.65s are spent absorbing the landing on the twig.
+PUSH, SETTLE = 0.35, 0.65
+
+
+def branch_flight(airtime, beats):
+    rest = perch_idle(0)
+
+    def pose(t):
+        x = t - PUSH
+        r = x - airtime  # relative to foot contact
+        crouch = bump(x, -0.30, -0.115, -0.075, 0.015)
+        absorb = bump(r, -0.025, 0.065, 0.08, 0.24)
+        flare = bump(r, -0.32, -0.085, -0.03, 0.135)
+        flight = ramp(x, -0.19, 0.09) * (1 - ramp(r, -0.27, 0.14))
+        s = mix(rest, FLY, flight)
+        s.pitch += 12 * flare - 10 * crouch - 7 * absorb + 3 * bump(r, 0.09, 0.2, 0.22, 0.38)
+        s.lift.z += 0.004 * flight - 0.007 * crouch - 0.008 * absorb
+        s.neck[0] += 5 * crouch - 8 * flare + 4 * absorb
+        s.carry = ramp(x, 0, 0.08) * (1 - ramp(r, -0.09, 0))
+        s.tuck = ramp(x, 0.04, 0.18) * (1 - ramp(r, -0.31, -0.12))
+
+        # Push high, accelerate, sail briefly with the wrists open, then
+        # brake with two deeper strokes. The final high stroke sweeps back.
+        spread = ramp(x, -0.115, 0.018) * (1 - ramp(r, 0.018, 0.215))
+        sail = bump(x, beats * 0.17 - 0.045, beats * 0.17 + 0.075, airtime - 0.50, airtime - 0.38)
+        # The first two strokes come quickly. Let the cadence lengthen
+        # as the load falls, then brake more slowly than at takeoff.
+        progress = min(1, max(0, x) / (beats * 0.17))
+        ph = beats * progress + 0.14 * math.sin(math.pi * progress)
+        if r >= -0.38:
+            ph = min(2, 2 + r / 0.19)
+        drive = spread * (1 - sail) * (1 - 0.18 * bump(x, 0.12, 0.28, airtime - 0.48, airtime - 0.27))
+        flap_wings(s, ph, drive)
+        glide_wings(s, sail)
+        for side in "LR":
+            w = s.wing[side]
+            w["spread"] = spread
+            w["sweep"] += spread * (12 * crouch - 16 * flare + 18 * absorb)
+            w["fold2"] += spread * (17 * absorb + 7 * sail)
+            w["flap"] -= 12 * absorb * spread
+
+        # The fan steers immediately. Travel time down a streamer delays both
+        # its climb into the slipstream and its pendulum motion after braking.
+        # Difference the desired link angles so a bend doesn't accumulate
+        # the full wave amplitude at every joint.
+        prev = lateral = split = fan = trailing = 0
+        for i in range(NT):
+            f = i / (NT - 1)
+            u = x - 0.32 * f
+            v = r - 0.31 * f
+            catch = ramp(u, -0.09, 0.23) * (1 - ramp(v, -0.24, 0.16))
+            wave = math.tau * (1.76 * x - 0.83 * f)
+            trailing += rest.tail[i]
+            level = 3 * max(0, i - 1) - 9 - 7 * f
+            swing = bump(v, -0.09, 0.095, 0.11, 0.28)
+            lift = lerp(trailing, level, catch) - (7 + 12 * f) * swing
+            lift += catch * ((7 + 20 * f) * math.sin(wave) + 4 * math.sin(2.5 * wave))
+            lift -= catch * 12 * math.sin(1.5 * math.pi * f - 2.7 * x)
+            side = catch * (3 + 7 * f) * math.sin(wave * 0.61 + 0.8)
+            delta = catch * max(0, f - 0.15) * (10 + 12 * math.sin(wave + 0.9))
+            width = catch * max(0, f - 0.15) * (8 + 6 * math.sin(wave - 0.7))
+            s.tail[i] = lift - prev
+            s.tside[i] = rest.tside[i] + side - lateral
+            s.split[i] = rest.split[i] + delta - split
+            s.fan[i] = rest.fan[i] + width - fan
+            prev, lateral, split, fan = lift, side, delta, width
+        return s
+    return pose
 
 
 HOP_T = 0.5
@@ -399,7 +491,7 @@ def sally(t):
     spot = bump(t, 0.0, 0.18, 0.3, 0.42)
     perch.neck[0] += 10 * spot
     perch.head[0] += 6 * spot
-    perch.lift = V(0, 0, -0.005 * bump(t, 0.18, 0.30, 0.32, 0.40))      # crouch before the leap
+    perch.lift.z -= 0.005 * bump(t, 0.18, 0.30, 0.32, 0.40)      # crouch before the leap
     perch = ribbon_wave(perch, t, 2.6, amp_lift=1.5, amp_side=3.0)
 
     # in the air: the hover (pitched up, tail down to brake), then the glide (level, banking round)
@@ -430,8 +522,13 @@ def sally(t):
     air.carry = 1.0
     air.tuck = 1.0 - ramp(t, 1.9, 2.2)                     # feet come down for the landing
     air = ribbon_wave(air, t, 2.6, amp_lift=5.0, amp_side=4.0, waves=3, grow=0.3)
-    up = ramp(t, 0.30, 0.48) * (1 - ramp(t, 2.30, 2.48))
+    up = ramp(t, 0.28, 0.43) * (1 - ramp(t, 2.26, 2.46))
     s = mix(perch, air, up)
+    s.lift.z -= 0.009 * bump(t, 2.19, 2.30, 2.33, 2.44)
+    s.carry = ramp(t, 0.30, 0.40) * (1 - ramp(t, 2.20, 2.30))
+    spread = ramp(t, 0.20, 0.31) * (1 - ramp(t, 2.31, 2.49))
+    for side in "LR":
+        s.wing[side] = {key: value * spread for key, value in air.wing[side].items()}
     # the wings fold last on landing; the ribbons swing down after the body and settle
     settle = ramp(t, 2.30, SALLY_T)
     for i in range(2, NT):
@@ -442,6 +539,8 @@ def sally(t):
 clip("idle", 4.0, idle, loop=True)
 clip("perch.idle", 6.0, perch_idle, loop=True)
 clip("fly", FLY_T, fly, loop=True, speed=round(6.0 * spec.EXPORT_SCALE, 3))        # speeds in real-size metres
+for distance, airtime, beats in [("short", 1.10, 3), ("long", 1.80, 6)]:
+    clip("flight." + distance, PUSH + airtime + SETTLE, branch_flight(airtime, beats))
 clip("hop", HOP_T, hop, loop=True, speed=round(0.24 * spec.EXPORT_SCALE, 3))
 clip("sally", SALLY_T, sally, extra={"fadeIn": 0.2, "fadeOut": 0.3})
 clip("turn.L", 0.7, turn(1))

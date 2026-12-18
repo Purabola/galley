@@ -1,7 +1,7 @@
 """Step 3 of the flycatcher: armature from spec.py, skin weights, the contract's parts, the ribbon tail as loose
 edges (tail.thread). Writes work/rig.blend.
 
-Deform joints: root, spine.0-1, neck, head, jaw, tail.0-7, wing.L/R.0-2, leg.BL/BR.0-2 (26).
+Deform joints: root, spine.0-1, neck, head, jaw, tail.0-7, ribbon.R.2-7, wing.L/R.0-2, vane.L/R.0-8, leg.BL/BR.0-2.
 Control bones (not exported): ik.BL/BR foot targets under root, pole.BL/BR under spine.0.
 Weights are analytic (functions of the rest position), so the seams between parts follow the same bones on both
 sides and never open: the body, head and tail by the head plane and by y; the wings by where a point falls along
@@ -185,6 +185,44 @@ for name in spec.PARTS:
     print("PART", name, "tris", len(ob.data.polygons), "groups", [g.name for g in ob.vertex_groups])
 bpy.data.objects.remove(low)
 
+# Thin, cambered flight feathers nest inside the folded wing. Keep the
+# plumage variant by sampling the coverts on the existing UV island.
+for side, sign in (("L", 1), ("R", -1)):
+    ob = parts["wing." + side]
+    bm = bmesh.new()
+    bm.from_mesh(ob.data)
+    uv = bm.loops.layers.uv.active
+    weights = bm.verts.layers.deform.verify()
+    covert = min(bm.faces, key=lambda f: (f.calc_center_median() - Vector((sign * 0.032, 0.031, 0.104))).length)
+    colour = sum((loop[uv].uv for loop in covert.loops), Vector((0, 0))) / len(covert.loops)
+    for j, (_, _, length, _) in enumerate(spec.FEATHERS):
+        name = f"vane.{side}.{j}"
+        anchor = Vector(spec.BONES[name][0])
+        group = ob.vertex_groups.new(name=name)
+        prev = []
+        for u, width in [(0, 0.003), (0.34, 0.010), (0.71, 0.012), (0.92, 0.008), (1, 0.001)]:
+            width *= 1 - 0.45 * u * max(0, 1 - j / 5)
+            centre = anchor + Vector((-sign * (0.012 * u * u), length * u, -0.004 * u))
+            ring = []
+            for dx, dz in [(0.0014, 0), (0, width), (-0.0014, 0), (0, -width)]:
+                v = bm.verts.new(centre + Vector((dx, 0, dz)))
+                v[weights][group.index] = 1
+                ring.append(v)
+            if prev:
+                for i in range(4):
+                    bm.faces.new([prev[i-1], ring[i-1], ring[i], prev[i]])
+            else:
+                bm.faces.new(ring)
+            prev = ring
+        bm.faces.new(prev[::-1])
+    for f in bm.faces:
+        if f.index < 0:
+            for loop in f.loops:
+                loop[uv].uv = colour
+    bmesh.ops.triangulate(bm, faces=list(bm.faces))
+    bm.to_mesh(ob.data)
+    bm.free()
+
 # ---------------------------------------------------------------- the ribbons: loose edges following the tail bones
 TB = spec.TAIL_BONES
 heads = [Vector(spec.BONES[n][0]) for n in TB] + [Vector(spec.BONES[TB[-1]][1])]
@@ -241,8 +279,10 @@ tob = bpy.data.objects.new("tail.thread", tme); sc.collection.objects.link(tob)
 vw = np.array(vw)
 for j, n in enumerate(TB):
     g = tob.vertex_groups.new(name=n)
+    # Each half of the vertex buffer is one complete ribbon, including its four strands.
+    other = tob.vertex_groups.new(name=spec.OTHER_RIBBON[j - 2]) if j >= 2 else g
     for i in np.where(vw[:, j] > 1e-4)[0]:
-        g.add([int(i)], float(vw[i, j]), 'REPLACE')
+        (g if i < len(vw) // 2 else other).add([int(i)], float(vw[i, j]), 'REPLACE')
 print("RIBBONS", len(edges), "edges", len(verts), "verts; length from the tail base", round(float(total), 3))
 
 for ob in list(parts.values()) + [tob]:

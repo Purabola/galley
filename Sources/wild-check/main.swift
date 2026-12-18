@@ -1310,6 +1310,8 @@ runPlaceChecks()
 // MARK: (s) imported-animal foot slide
 
 runFootChecks()
+runLangurChecks()
+runFlycatcherChecks()
 
 // MARK: (t) root-motion clips
 

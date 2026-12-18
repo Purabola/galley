@@ -121,10 +121,9 @@ final class AgentDelegate: NSObject, NSApplicationDelegate {
         let stopped = manualPause || screenLocked || displaysAsleep || saverRunning
         for (index, view) in views.enumerated() {
             let inFront = index < covered.count && covered[index]
-            let visible = index < windows.count && windows[index].occlusionState.contains(.visible) && !inFront
-            // A window can be covered from launch. The delayed check in
-            // buildWindows handles the initial AppKit visibility transition.
-            view.isPausedForPower = stopped || !visible
+            let visible = index < windows.count && windows[index].occlusionState.contains(.visible)
+            view.isPausedForPower = stopped || !visible || inFront
+            if visible && inFront && !stopped { view.drawStillIfNeeded() }
         }
     }
 
@@ -224,6 +223,7 @@ final class AgentDelegate: NSObject, NSApplicationDelegate {
         for view in views {
             view.preferredFramesPerSecond = fps
         }
+        refreshPauseState()
     }
 
     private func observePowerSource() {
@@ -316,6 +316,7 @@ final class AgentDelegate: NSObject, NSApplicationDelegate {
         for view in views {
             view.apply(settings: settings)
         }
+        refreshPauseState()
         rebuildMenu()
     }
 
