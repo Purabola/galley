@@ -16,7 +16,11 @@ final class AgentDelegate: NSObject, NSApplicationDelegate {
         .flatMap { ($0 as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool } ?? false
     private var displaysAsleep = false
     private var saverRunning = false
-    private var sawVisibleWindow = false
+    /// Per screen (in `windows` order): another app's window lies in front of the wallpaper there. macOS's own
+    /// occlusion state is not enough: a window with a translucent (vibrancy) background does not count as
+    /// covering what is behind it, so a full-screen-sized app window left the wallpaper drawing at full rate.
+    private var covered: [Bool] = []
+    private var coverTimer: Timer?
 
     private var powerSourceRunLoop: CFRunLoopSource?
 
@@ -32,6 +36,7 @@ final class AgentDelegate: NSObject, NSApplicationDelegate {
         buildStatusItem()
         observeSystem()
         observePowerSource()
+        watchWindowsInFront()
 
         NotificationCenter.default.addObserver(
             self, selector: #selector(screensChanged),
@@ -97,6 +102,8 @@ final class AgentDelegate: NSObject, NSApplicationDelegate {
             views.append(view)
         }
 
+        covered = []
+        checkWindowsInFront()
         refreshPauseState()
         // The occlusion state settles just after the window is ordered in.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
@@ -108,17 +115,79 @@ final class AgentDelegate: NSObject, NSApplicationDelegate {
         buildWindows()
     }
 
-    /// Pause every view whose window is hidden or occluded, and every view while
-    /// the machine is locked, asleep or running the screen saver.
+    /// Pause every view whose window is hidden or occluded or has any other app's window in front of it, and
+    /// every view while the machine is locked, asleep or running the screen saver.
     private func refreshPauseState() {
         let stopped = manualPause || screenLocked || displaysAsleep || saverRunning
         for (index, view) in views.enumerated() {
-            let visible = index < windows.count && windows[index].occlusionState.contains(.visible)
-            if visible { sawVisibleWindow = true }
-            // Until a window has been seen visible once, keep drawing: a black
-            // desktop is worse than a little wasted work at launch.
-            view.isPausedForPower = stopped || (!visible && sawVisibleWindow)
+            let inFront = index < covered.count && covered[index]
+            let visible = index < windows.count && windows[index].occlusionState.contains(.visible) && !inFront
+            // A window can be covered from launch. The delayed check in
+            // buildWindows handles the initial AppKit visibility transition.
+            view.isPausedForPower = stopped || !visible
         }
+    }
+
+    // MARK: - Windows in front
+
+    /// Checks twice a second, and at once when the active app or Space changes, whether any other app's window
+    /// lies in front of the wallpaper on each screen. The check is one window-list query (about a millisecond),
+    /// so it costs next to nothing beside the rendering it saves.
+    private func watchWindowsInFront() {
+        let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in self?.checkWindowsInFront() }
+        timer.tolerance = 0.2
+        RunLoop.main.add(timer, forMode: .common)
+        coverTimer = timer
+        let ws = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.didActivateApplicationNotification, NSWorkspace.activeSpaceDidChangeNotification,
+                     NSWorkspace.didHideApplicationNotification, NSWorkspace.didUnhideApplicationNotification,
+                     NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
+            ws.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                self?.checkWindowsInFront()
+                // windows move into place a moment after the app switches
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self?.checkWindowsInFront() }
+            }
+        }
+        checkWindowsInFront()
+    }
+
+    private func checkWindowsInFront() {
+        let now = AgentDelegate.screensWithWindowsInFront(screens: windows.map { $0.screen?.frame ?? $0.frame })
+        guard now != covered else { return }
+        covered = now
+        refreshPauseState()
+    }
+
+    /// For each screen frame (AppKit coordinates), whether an ordinary window of another app overlaps it: a window
+    /// at the normal window level or above (up to, not including, the Dock and the menu bar), visible (alpha
+    /// above 1%), bigger than a few points, on screen now. Desktop icons are not counted.
+    static func screensWithWindowsInFront(screens: [NSRect]) -> [Bool] {
+        let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+        guard let list = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else {
+            return screens.map { _ in false }
+        }
+        let me = ProcessInfo.processInfo.processIdentifier
+        let normal = Int(CGWindowLevelForKey(.normalWindow))
+        let dock = Int(CGWindowLevelForKey(.dockWindow))
+        // CG window bounds are top-left based on the primary screen; convert each screen frame to that
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
+        let targets = screens.map { f in
+            CGRect(x: f.minX, y: primaryHeight - f.maxY, width: f.width, height: f.height)
+        }
+        var result = screens.map { _ in false }
+        for w in list {
+            guard let layer = w[kCGWindowLayer as String] as? Int, layer >= normal, layer < dock else { continue }
+            if let pid = w[kCGWindowOwnerPID as String] as? Int32, pid == me { continue }
+            if let alpha = w[kCGWindowAlpha as String] as? Double, alpha <= 0.01 { continue }
+            guard let dict = w[kCGWindowBounds as String] as? NSDictionary,
+                  let bounds = CGRect(dictionaryRepresentation: dict as CFDictionary),
+                  bounds.width > 40, bounds.height > 40 else { continue }
+            for (i, t) in targets.enumerated() where !result[i] {
+                let overlap = t.intersection(bounds)
+                if !overlap.isNull && overlap.width > 1 && overlap.height > 1 { result[i] = true }
+            }
+        }
+        return result
     }
 
     private func applySettings() {
@@ -138,14 +207,11 @@ final class AgentDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: - Frame rate
 
-    /// Wallpaper frame rate: the configured rate on power, 10 fps on battery or
+    /// Wallpaper frame rate: the configured rate on power, capped at 30 fps on battery or
     /// in Low Power Mode. The screen saver keeps its own 30 fps.
     private var desiredFPS: Int {
-        if isOnBattery || ProcessInfo.processInfo.isLowPowerModeEnabled {
-            return 10
-        }
-        let configured = Int(settings.wallpaperFPS.rounded())
-        return max(1, min(120, configured))
+        let limit = isOnBattery || ProcessInfo.processInfo.isLowPowerModeEnabled ? 30 : 120
+        return Int(min(Double(limit), max(1, settings.wallpaperFPS.rounded())))
     }
 
     private var isOnBattery: Bool {
