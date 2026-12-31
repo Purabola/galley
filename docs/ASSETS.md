@@ -83,10 +83,12 @@ the clip's root does, so the planted feet stay put on the ground.
 
 | Clip | What it does |
 | --- | --- |
-| `turn.L90`, `turn.R90` | Turn on the spot by 90° to the left or right, from `idle` to `idle`, in 4 steps. |
+| `turn.L90`, `turn.R90` | Turn on the spot by 90° to the left or right, from `idle` to `idle`, in short steps. |
 | `turn.L180` | Turn round by 180° to the left (the engine mirrors nothing; add `turn.R180` if the right side differs). |
+| `turn.L45`, `turn.R45`, `turn.L135`, `turn.R135` (optional) | The same by 45° and by 135°. The engine takes the turn that lands nearest the heading it wants, so with these one turn does. |
 | `walk.start` | From `idle` into `walk` at the walk's speed, ending at the phase where `walk` starts. |
 | `walk.stop` | From `walk` (at the phase where `walk` starts) to `idle`, slowing to a stop over 2 to 4 steps. |
+| `walk.stop.half` (optional) | The same from the middle of the `walk` cycle. With it the tiger can stop on every step, not only every second one. |
 | `walk.L`, `walk.R` (optional) | One walk cycle that curves 30° to the left or right, at the walk's speed. |
 
   The old in-place `turn.L` and `turn.R` stay valid but the tiger will stop using them once these exist.

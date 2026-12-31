@@ -54,6 +54,8 @@ final class Flycatcher: ModelCreature {
     private var yaw: Float = 0
     private var pitch: Float = 0
     private var moved = V3.zero
+    /// how far the others have pushed it off its path; it eases back onto it
+    private var aside = V3.zero
     private var placed = false
 
     private var perches: [Landmark] = []
@@ -141,6 +143,9 @@ final class Flycatcher: ModelCreature {
         lk.eyeColor = Flycatcher.eyeRing
         look = lk
         aimLimit = 1.0
+        // a bird's head moves in snaps
+        lookReach = SIMD2(1.5, 1)
+        lookPace = (12, 240)
         for (i, m) in compiled.asset.meshes.enumerated() where m.isLines { lineMeshes.append(i) }
         updateRibbonColour()
         if let rig = compiled.asset.skeleton {
@@ -203,6 +208,7 @@ final class Flycatcher: ModelCreature {
         let n = origin + by
         if n.x.isFinite && n.y.isFinite && n.z.isFinite {
             origin = n
+            aside += by
             place()
         }
     }
@@ -222,9 +228,11 @@ final class Flycatcher: ModelCreature {
         placed = true
         if !(origin.x.isFinite && origin.y.isFinite && origin.z.isFinite && yaw.isFinite && pitch.isFinite) {
             origin = room.fit(room.eye, radius: radius)
+            aside = .zero
             wander(world)
         }
         let was = origin
+        origin -= aside
         legTime += h
         sense(world, h)
         switch leg {
@@ -232,6 +240,8 @@ final class Flycatcher: ModelCreature {
         case .sally: sallying(h, world)
         case .fly: flying(h, world)
         }
+        aside *= simd_length_squared(aside) > 1e-6 ? exp(-h * 10) : 0
+        origin += aside
         place()
         // the room holds it: what is out of it is brought back, so the scene never has to
         let fit = room.contain(room.fit(pos, radius: radius), radius: radius)
@@ -242,19 +252,22 @@ final class Flycatcher: ModelCreature {
         moved = h > 0 ? (origin - was) / h : .zero
         advanceClips(h)
         aimHead(h, world)
+        followLook(h)
     }
 
     // MARK: what is about
 
-    /// Anything much larger than itself that moves near it, or is alarmed near it.
+    /// Anything much larger than itself that moves near it, or is alarmed near it, or a climber coming onto its branch.
     private func sense(_ world: World, _ dt: Float) {
         fearCool = max(fearCool - dt, 0)
         let me = bodySize
         var best: Body? = nil
         var bestD = Float.greatestFiniteMagnitude
-        for b in world.bodies where b.id != myId && b.size > 2.5 * me {
+        for b in world.bodies where b.id != myId && (b.size > 2.5 * me || b.heft > 2 * Flycatcher.flycatcherSpecies.heft) {
             let moving = simd_length(b.vel) > 0.25 * me
             let d = simd_distance(b.pos, pos)
+            // a monkey, not much larger as they are drawn: only when it comes onto its branch
+            if b.size <= 2.5 * me && !(moving && d < 0.4 * k) { continue }
             // a large body that moves near it, or one that bounces and barks right beside it
             let near = moving ? d < 0.8 * k + 0.5 * b.size : (b.alarm > 0.5 && d < 0.5 * k + 0.4 * b.size)
             if near && d < bestD {
@@ -465,6 +478,7 @@ final class Flycatcher: ModelCreature {
         p1 = bug + side * (0.55 * d) - V3(0, 0.05 * k, 0)
         p2 = origin + dir * (0.35 * d) - side * (0.2 * d) + V3(0, 0.06 * k, 0)
         p3 = origin
+        launchYaw = yaw
         playback = 1
         play("sally", fade: 0.15)
     }
@@ -481,7 +495,7 @@ final class Flycatcher: ModelCreature {
         var face = seatYaw
         if t < 0.3 {
             at = seat
-            face = approachAngle(yaw, atan2(dir.x, dir.z), dt * 8)
+            face = launchYaw + wrapAngle(atan2(dir.x, dir.z) - launchYaw) * smooth(0, 0.3, t)
         } else if t < 0.64 {
             let u = smooth(0.3, 0.64, t)
             at = lerp(seat, bug, u) + V3(0, sin(.pi * u) * 0.06 * k, 0)
@@ -782,15 +796,7 @@ final class Flycatcher: ModelCreature {
         } else {
             gazeLeft = 0
         }
-        if let t = target {
-            let local = t
-            if let old = lookTarget, lookWeight > 0.05 {
-                // a bird's head moves in snaps
-                lookTarget = old + (local - old) * min(1, dt * 14)
-            } else {
-                lookTarget = local
-            }
-        }
+        if let t = target { lookTarget = t }
         lookWeight += ((target == nil ? 0 : weight) - lookWeight) * min(1, dt * 8)
         if target == nil && lookWeight < 0.02 {
             lookWeight = 0

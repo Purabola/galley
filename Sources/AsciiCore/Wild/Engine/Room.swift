@@ -22,6 +22,11 @@ public struct Room {
     /// the main hero's close spot, `lm.lookout.0`: where it fills about half the frame height and looks at the
     /// viewer. Nil when the place has no such landmark.
     public let lookoutHero: Landmark?
+    /// where the eye at rest, without sway or drift, shows a world point: shares of the picture from its top left
+    /// corner, 0...1 inside it. Nil when the place does not say.
+    public var view: ((V3) -> SIMD2<Float>)? = nil
+    /// whether solid scenery stands between that eye and a world point. Nil when the place does not say.
+    public var hides: ((V3) -> Bool)? = nil
 
     public init(depth: ClosedRange<Float>, eye: V3, ground: @escaping (Float, Float) -> Float,
                 halfWidthAt: @escaping (Float) -> Float, ceilingAt: @escaping (Float) -> Float,
@@ -50,6 +55,14 @@ public struct Room {
 
     /// The highest a point may be at this depth.
     public func ceiling(_ z: Float) -> Float { ceilingAt(z) }
+
+    /// Whether the picture shows this point: clear of its edges and of the Dock along the bottom, or with no `margin`
+    /// anywhere inside them. True where the place gives no view.
+    public func shows(_ p: V3, margin: Bool = true) -> Bool {
+        guard let view = view else { return true }
+        let q = view(p), m: Float = margin ? 0.03 : 0
+        return q.x >= m && q.x <= 1 - m && q.y >= m && q.y <= 0.95
+    }
 
     /// The landmarks of a kind.
     public func landmarks(_ kind: Landmark.Kind) -> [Landmark] { self.landmarks.filter { $0.kind == kind } }

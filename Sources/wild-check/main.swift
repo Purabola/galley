@@ -946,9 +946,9 @@ do {
         expect(false, "probe and tiger smoothing", "no jungle place in Places.all")
         exit(1)
     }
-    // The tiger is sampled at 10, 20, 30 and 40 s and the counts summed, so the check does not hang on one moment
+    // The tiger is sampled every 10 s for two minutes and the counts summed, so the check does not hang on a few moments
     // of its behaviour (turning on the spot changes its light for real, and smoothing should not remove that).
-    let sampleSteps = [600, 1200, 1800, 2400]
+    let sampleSteps = (1...12).map { $0 * 600 }
     func tigerScenes(_ smoothing: Float?, _ each: (WildScene) -> Void) {
         let s = WildScene(place: jungle, grid: big, seed: 12_345)
         s.smoothingOverride = smoothing
@@ -1010,7 +1010,7 @@ do {
     let alreadySmooth = fillRateOff < 0.15
     let ok = fOn.cells > 0 && ((fOff.changes > 0 && fillDrop >= 0.10) || alreadySmooth) && pOn.changes <= pOff.changes
     expect(ok, "probe and tiger smoothing",
-           "230x75, seed 12345: probe (test place, 90 steps) \(pOn.cells) cells, glyph changes along its body rows \(pOff.changes) -> \(pOn.changes) (drop \(String(format: "%.1f", probeDrop * 100))%); tiger (Jungle, at 10/20/30/40 s summed, \(tOn.cells) cells) all glyph changes \(tOff.changes) -> \(tOn.changes) (drop \(String(format: "%.1f", tigerDrop * 100))%), shaded-fill glyph changes \(fOff.changes) -> \(fOn.changes) (drop \(String(format: "%.1f", fillDrop * 100))%, must be >= 10% or fill already smooth with smoothing off, \(String(format: "%.3f", fillRateOff)) changes per fill cell, must be < 0.15, over \(fOn.rows) rows of \(fOn.cells) fill cells)")
+           "230x75, seed 12345: probe (test place, 90 steps) \(pOn.cells) cells, glyph changes along its body rows \(pOff.changes) -> \(pOn.changes) (drop \(String(format: "%.1f", probeDrop * 100))%); tiger (Jungle, every 10 s to 120 s summed, \(tOn.cells) cells) all glyph changes \(tOff.changes) -> \(tOn.changes) (drop \(String(format: "%.1f", tigerDrop * 100))%), shaded-fill glyph changes \(fOff.changes) -> \(fOn.changes) (drop \(String(format: "%.1f", fillDrop * 100))%, must be >= 10% or fill already smooth with smoothing off, \(String(format: "%.3f", fillRateOff)) changes per fill cell, must be < 0.15, over \(fOn.rows) rows of \(fOn.cells) fill cells)")
 }
 
 // MARK: (n) cost: smoothing in the Jungle at 230x75 with three tigers
@@ -1310,8 +1310,15 @@ runPlaceChecks()
 // MARK: (s) imported-animal foot slide
 
 runFootChecks()
+runLegChecks()
 runLangurChecks()
 runFlycatcherChecks()
+runStandoffChecks()
+runGazeChecks()
+runFramingChecks()
+runWalkChecks()
+runBlockedWalkChecks()
+runPoseJumpChecks()
 
 // MARK: (t) root-motion clips
 
@@ -1321,6 +1328,7 @@ runRootMotionChecks()
 
 runWaterMirrorChecks()
 runHotLoopChecks()
+runCountsInLineCheck()
 
 // MARK: (v) scenery cache
 

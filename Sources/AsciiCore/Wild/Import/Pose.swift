@@ -246,7 +246,8 @@ public struct Pose {
     /// towards the world point `target`, about the joint's own origin. `weight` (0...1) scales how far of the turn is
     /// taken and `limit` caps the angle in radians; the turn is kept in the joint's parent's space, so the joint keeps
     /// its own rest orientation and its parent's motion. A not-a-number or non-positive weight or limit, a target or
-    /// skeleton without the joint, and a target at the joint itself all leave the pose unchanged.
+    /// skeleton without the joint, and a target at the joint itself all leave the pose unchanged. The way round
+    /// changes at once when a target passes behind the joint: a head that follows something uses `turnHead`.
     public mutating func aim(joint name: String, at target: V3, weight: Float, limit: Float, skeleton: ModelSkeleton) {
         guard target.x.isFinite, target.y.isFinite, target.z.isFinite else { return }
         let w = weight.isFinite ? clamp01(weight) : 0
@@ -288,12 +289,65 @@ public struct Pose {
         joints[j].rotation = Pose.sanitized(simd_normalize(q * joints[j].rotation))
     }
 
-    /// Aims the head at a world point, sharing the turn between `neck` and `head`: the neck takes up to 55% of
-    /// `limit` and the head, now carried by the neck, takes up to `limit` more. Both are clamped by `limit` in
-    /// radians and scaled by `weight`. Skeletons without either joint are turned as far as they have them.
+    /// Aims the head at a point in model space, sharing the turn between `neck` and `head` as `turnHead` does, and
+    /// only as far round as `lookAngles` allows.
     public mutating func aimHead(at target: V3, weight: Float = 1, limit: Float = 0.7, skeleton: ModelSkeleton) {
-        aim(joint: "neck", at: target, weight: weight, limit: limit * 0.55, skeleton: skeleton)
-        aim(joint: "head", at: target, weight: weight, limit: limit, skeleton: skeleton)
+        guard let from = worldPosition(ofJoint: "head", skeleton: skeleton) else { return }
+        let to = Pose.lookAngles(toward: target - from)
+        turnHead(yaw: to.x, pitch: to.y, weight: weight * to.z, limit: limit, skeleton: skeleton)
+    }
+
+    /// The way a head looks along `d` (model space): x its yaw (positive to +X) and y its pitch (positive up), held
+    /// within `reach` radians of straight ahead, and z how far the look is worth taking, 0...1. A target past the
+    /// side is held at that side, and let go as it passes behind. Every step of this is gradual: no direction, also
+    /// straight behind, above or below, is next to one with a very different look.
+    public static func lookAngles(toward d: V3, reach: SIMD2<Float> = SIMD2(1.25, 0.75)) -> V3 {
+        let len = simd_length(d)
+        guard len.isFinite, len > 1e-6 else { return .zero }
+        let flat = (d.x * d.x + d.z * d.z).squareRoot() / len
+        let yaw = flat > 1e-6 ? atan2(d.x, d.z) : 0
+        let side = min(reach.x, 1.8)
+        // straight above or below there is no side to turn to
+        let level = smooth(0.1, 0.4, flat)
+        let ahead = 1 - smooth(side + 0.6, side + 1.2, abs(yaw))
+        let heed = lerp(1, ahead, level)
+        return V3(clampf(yaw, -side, side) * ahead * level,
+                  clampf(asin(clampf(d.y / len, -1, 1)), -reach.y, reach.y) * heed, heed)
+    }
+
+    /// Turns the head from where the pose has it towards facing `yaw` and `pitch` (model space, as `lookAngles` gives
+    /// them) with its crown up, `weight` of the way there. The neck leads with up to 55% of `limit` radians, the head
+    /// takes the rest, up to `limit`. A skeleton without a neck turns the head alone.
+    public mutating func turnHead(yaw: Float, pitch: Float, weight: Float, limit: Float, skeleton: ModelSkeleton) {
+        let w = weight.isFinite ? clamp01(weight) : 0
+        let lim = limit.isFinite && limit > 0 ? limit : 0
+        guard yaw.isFinite, pitch.isFinite, w > 0, lim > 0, let head = skeleton.index(of: "head"),
+              head >= 0, head < skeleton.jointCount, head < joints.count else { return }
+        let world = worldMatrices(skeleton)
+        let now = Pose.rotation(of: world[head]) * simd_conjugate(Pose.rotation(of: Pose.restWorld(skeleton)[head]))
+        let want = simd_quatf(angle: yaw, axis: V3(0, 1, 0)) * simd_quatf(angle: -pitch, axis: V3(1, 0, 0))
+        var q = want * simd_conjugate(now)
+        if q.real < 0 { q = simd_quatf(vector: -q.vector) }
+        let s = simd_length(q.imag)
+        guard s.isFinite, s > 1e-5 else { return }
+        let full = 2 * atan2(s, q.real)
+        // Half way round, both ways there are as short. No look asks for it
+        // from a posture that is near it, so let it fade out before that.
+        var turn = full * w * (1 - smooth(2.7, 3.1, full))
+        let axis = q.imag / s
+        func bend(_ j: Int, _ angle: Float) {
+            let p = j < skeleton.parents.count ? skeleton.parents[j] : -1
+            let parent = p >= 0 && p < world.count && p != j ? Pose.rotation(of: world[p]) : simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)
+            let about = simd_conjugate(parent).act(axis)
+            joints[j].rotation = Pose.sanitized(simd_quatf(angle: angle, axis: about) * joints[j].rotation)
+        }
+        if let neck = skeleton.index(of: "neck"), neck >= 0, neck < skeleton.jointCount, neck < joints.count {
+            let part = lim * 0.55 * tanh(turn / (lim * 0.55))
+            bend(neck, part)
+            turn -= part
+        }
+        // the neck turned about the same axis, so the head's own share is the same from either parent
+        bend(head, min(turn, lim))
     }
 
     // MARK: helpers

@@ -1,7 +1,7 @@
 """Step 4 of the tiger: the clips (docs/ASSETS.md), keyed on the rig in work/rig.blend. Writes work/anim.blend.
 
 Every clip but the root-motion ones is in place: the root never moves; the ground slides back under the feet in a
-gait. The root-motion clips (walk.start, walk.stop, walk.L/R, turn.L90/R90/L180/R180) move the bone `root`. A pose is a State:
+gait. The root-motion clips (walk.start, walk.stop, walk.stop.half, walk.L/R, turn.L45 ... turn.R180) move the bone `root`. A pose is a State:
 hips and spine, neck and head, jaw, ears, tail, shoulder roll, and for each foot where its toe stands and which way
 its paw (front) or hock-to-ball bone (hind) points. Feet are placed with IK, then the paw/hock is turned to point.
 """
@@ -69,6 +69,8 @@ class State:
         self.foot = {l: REST_FOOT[l].copy() for l in LEGS}
         self.fdir = {l: REST_DIR[l].copy() for l in LEGS}
         self.toe = {l: 0.0 for l in LEGS}   # hind toes / front paw curl (deg)
+        self.knee = {l: V(0, 0, 0) for l in LEGS if l[0] == "B"}   # the way the hind knee points out from the line hip-hock (0: as at rest)
+        self.splay = {l: 0.0 for l in LEGS if l[0] == "B"}         # yaw of the whole hind leg below the hip (deg, to the left)
 
     def copy(self):
         return copy.deepcopy(self)
@@ -126,6 +128,65 @@ def put_loc(pb, world_delta):
     pb.location = pb.bone.matrix_local.to_3x3().inverted() @ world_delta
 
 
+HIND = {l: (rest_head(f"leg.{l}.0"), rest_tail(f"leg.{l}.0"), rest_tail(f"leg.{l}.1")) for l in LEGS if l[0] == "B"}   # hip, knee, hock
+
+
+def pelvis(s):
+    """The pelvis's turn (as rot() makes it), and where a rest point that moves with it stands."""
+    q = Quaternion(AX_Z, math.radians(s.hy)) @ Quaternion(AX_X, math.radians(-s.hp)) @ Quaternion(AX_Y, math.radians(s.hr))
+    o = rest_head("spine.0")
+    return q, lambda p: o + s.hip + q @ (p - o)
+
+
+def beside(v, u):
+    """The part of v square to u, as a direction."""
+    return (v - u * v.dot(u)).normalized()
+
+
+def pole_twist(l):
+    # the rest pole stands a few degrees beside the plane of the rest leg: keep that angle, so an unmoved leg stays put
+    h, k, a = HIND[l]
+    u = (a - h).normalized()
+    x, y = beside(k - h, u), beside(rest_head(f"pole.{l}") - h, u)
+    return math.atan2(x.cross(y).dot(u), x.dot(y))
+
+
+def pole_move(s, l):
+    q, at = pelvis(s)
+    hip = at(HIND[l][0])
+    u = (s.foot[l] - s.fdir[l] * DIR_LEN[l] - hip).normalized()
+    return q.inverted() @ (hip + Quaternion(u, pole_twist(l)) @ beside(s.knee[l], u) * 0.6 - at(rest_head(f"pole.{l}")))
+
+
+def thigh(s, l):
+    """The way the thigh points in a pose with its knee set: the IK's own triangle."""
+    h, k, a = HIND[l]
+    if s.knee[l].length == 0:
+        return (k - h).normalized()
+    line = s.foot[l] - s.fdir[l] * DIR_LEN[l] - pelvis(s)[1](h)
+    d, u, up = line.length, line.normalized(), (k - h).length
+    along = (up ** 2 - (a - k).length ** 2 + d * d) / (2 * d)
+    return (u * along + beside(s.knee[l], u) * math.sqrt(max(0.0, up ** 2 - along ** 2))) / up
+
+
+def splay(s, l):
+    return Quaternion(AX_Z, math.radians(s.splay.get(l, 0.0)))
+
+
+def fold(s, l, way):
+    """Lay out a hind leg from its thigh: the knee where `way` points, the hock where shin and hock bone meet behind
+    it. So the knee goes where the pose wants it, not where the feet and the IK happen to drive it."""
+    h, k, a = HIND[l]
+    hip = pelvis(s)[1](h)
+    knee = hip + way.normalized() * (k - h).length
+    shin, line = (a - k).length, s.foot[l] - knee
+    u, d = line.normalized(), min(line.length, 0.998 * (shin + DIR_LEN[l]))
+    along = (shin ** 2 - DIR_LEN[l] ** 2 + d * d) / (2 * d)
+    hock = knee + u * along + beside(splay(s, l) @ AX_Y, u) * math.sqrt(max(0.0, shin ** 2 - along ** 2))
+    s.fdir[l] = (s.foot[l] - hock).normalized()
+    s.knee[l] = beside(knee - hip, (hock - hip).normalized())
+
+
 def apply(s, root=None):
     """Pose the rig. root: (x, y, yaw left in radians) of the bone `root` in armature space (root-motion clips);
     the state itself is in the root's own frame."""
@@ -162,10 +223,13 @@ def apply(s, root=None):
         chain_end = s.foot[l] - s.fdir[l] * DIR_LEN[l]
         ik = P[f"ik.{l}"]
         put_loc(ik, chain_end - ik.bone.head_local)
+        if l in s.knee and s.knee[l].length > 0:
+            put_loc(P[f"pole.{l}"], pole_move(s, l))
     bpy.context.view_layer.update()
     for l in LEGS:
         pb = P[dir_bone(l)]
-        q = REST_DIR[l].rotation_difference(s.fdir[l])
+        Z = splay(s, l)                           # yaw first, so the sole of a splayed paw stays level
+        q = Z @ REST_DIR[l].rotation_difference(Z.inverted() @ s.fdir[l])
         Mr = (RZ @ q.to_matrix() @ pb.bone.matrix_local.to_3x3()).to_4x4()
         Mr.translation = pb.matrix.translation
         pb.matrix = Mr
@@ -173,13 +237,13 @@ def apply(s, root=None):
     for l in LEGS:
         if l[0] == "B":                           # hind toes: flat to the ground, plus curl
             pb = P[f"leg.{l}.3"]
-            Mr = (RZ @ Quaternion(AX_X, math.radians(s.toe[l])).to_matrix() @ pb.bone.matrix_local.to_3x3()).to_4x4()
+            Mr = (RZ @ (splay(s, l) @ Quaternion(AX_X, math.radians(s.toe[l]))).to_matrix() @ pb.bone.matrix_local.to_3x3()).to_4x4()
             Mr.translation = pb.matrix.translation
             pb.matrix = Mr
     bpy.context.view_layer.update()
 
 
-KEYED = [pb for pb in P if pb.bone.use_deform or pb.name.startswith("ik.")]
+KEYED = [pb for pb in P if pb.bone.use_deform or pb.name.startswith(("ik.", "pole.B"))]
 
 
 def key(frame):
@@ -274,57 +338,67 @@ def breathe(s, t, amp=1.0, rate=0.32):
     return s
 
 
-def tail_hang(s, t, sway=4.0, rate=0.23, tip=6.0):
+def tail_hang(s, t, sway=4.0, rate=0.23, tip=6.0, tip_rate=None):
     for i in range(6):
         s.tside[i] += sway * (0.3 + 0.15 * i) * math.sin(2 * math.pi * rate * t - 0.5 * i)
-    s.tside[5] += tip * math.sin(2 * math.pi * rate * 2.3 * t)
+    s.tside[5] += tip * math.sin(2 * math.pi * (tip_rate or rate * 2.3) * t)
     return s
 
 
-# SIT: rump down onto the hocks, chest up on straight fore legs, head level
+def sole(l, d):
+    """How high the toe (fore) or the ball (hind) of a paw that points along d stands when its lowest skin touches the
+    ground (measured on the skin). The flatter a paw lies, the more it rests on the pad behind that point."""
+    p = math.degrees(math.asin(max(-1.0, min(1.0, -d.z))))
+    if l[0] == "F":
+        return max(REST_FOOT[l].z, 0.115 - 0.0026 * p)
+    return REST_FOOT[l].z + 0.019 * math.sin(math.radians(90 * max(0.0, min(1.0, (42 - p) / 48))))
+
+
+# SIT: rump on the ground behind the heels, hocks flat, knees up beside the belly, chest up on straight fore legs
 SIT = State()
-SIT.hip = V(0, 0.02, -0.46)
-SIT.hp = 30
-SIT.s1 = [-4, 0, 0]
-SIT.s2 = [-8, 0, 0]
-SIT.neck = [-4, 0, 0]
-SIT.head = [-10, 0, 0]
+SIT.hip = V(0, -0.014, -0.595)
+SIT.hp = 50
+SIT.s1 = [-10, 0, 0]
+SIT.s2 = [-20, 0, 0]
+SIT.neck = [-3, 0, 0]
+SIT.head = [-16, 0, 0]
 for l, sx in (("BL", 1), ("BR", -1)):
-    SIT.foot[l] = REST_FOOT[l] + V(0.02 * sx, -0.06, 0)
-    SIT.fdir[l] = V(0.05 * sx, -1, -0.03).normalized()      # hock bone flat on the ground, pointing forward
-    SIT.toe[l] = 0
+    SIT.foot[l] = V(0.195 * sx, 0.482, 0.089)    # in the plane of the thigh, so knee and hock bend without a twist
+    SIT.splay[l] = 18 * sx
+    fold(SIT, l, V(0.199 * sx, -0.611, 0.766))   # the hocks then lie flat
+    SIT.toe[l] = 10
 for l in ("FL", "FR"):
-    SIT.foot[l] = REST_FOOT[l] + V(0, 0.04, 0)
-SIT.tail = [-55, -30, -10, 0, 8, 14]
-SIT.tside = [0, 10, 25, 30, 30, 25]
+    SIT.foot[l] = REST_FOOT[l] + V(0, 0.10, 0)
+SIT.tail = [-89, -31, -21, -16, 3, 53]
+SIT.tside = [-5, -16, -40, -33, -4, 14]
 
-# LIE: the sphinx: belly down, fore arms flat out in front, hind legs folded under the hips, head up
+# LIE: the sphinx: belly and elbows down, fore arms flat out in front, hind legs folded beside the belly, head up
 LIE = State()
-LIE.hip = V(0, 0.0, -0.38)
-LIE.hp = 2
-LIE.s1 = [2, 0, 0]
-LIE.s2 = [8, 0, 0]
-LIE.neck = [10, 0, 0]
-LIE.head = [-14, 0, 0]
+LIE.hip = V(0, 0.053, -0.500)
+LIE.hp = 14
+LIE.s1 = [-11, 0, 0]
+LIE.s2 = [1, 0, 0]
+LIE.neck = [14, 0, 0]
+LIE.head = [-15, 0, 0]
 for l, sx in (("FL", 1), ("FR", -1)):
-    LIE.foot[l] = V(0.15 * sx, -0.78, 0.03)
-    LIE.fdir[l] = V(0.03 * sx, -1, -0.12).normalized()
+    LIE.fdir[l] = V(0.03 * sx, -1, -0.364).normalized()
+    LIE.foot[l] = V(0.16 * sx, -0.69, sole(l, LIE.fdir[l]))
 for l, sx in (("BL", 1), ("BR", -1)):
-    LIE.foot[l] = V(0.20 * sx, 0.40, 0.03)
-    LIE.fdir[l] = V(0.25 * sx, -1, -0.05).normalized()
-LIE.tail = [-60, -25, -5, 0, 5, 10]
-LIE.tside = [5, 15, 25, 25, 20, 15]
+    LIE.foot[l] = V(0.227 * sx, 0.560, 0.089)
+    LIE.splay[l] = 22 * sx
+    fold(LIE, l, V(0.334 * sx, -0.826, 0.454))
+    LIE.toe[l] = 10
+LIE.tail = [-10, -29, -52, -14, 9, 50]
+LIE.tside = [-3, -10, -25, -52, -14, 13]
 
-# SOAK: in the pool: lower, chin up, so only head and shoulders stand out of the water
+# SOAK: in the pool: the same with the chest and chin up, so head and shoulders stand out of the water
 SOAK = LIE.copy()
-SOAK.hip = V(0, 0.0, -0.47)
-SOAK.s2 = [9, 0, 0]
-SOAK.neck = [16, 0, 0]
-SOAK.head = [-12, 0, 0]
+SOAK.s1 = [-9, 0, 0]
+SOAK.s2 = [3, 0, 0]
+SOAK.neck = [20, 0, 0]
+SOAK.head = [-16, 0, 0]
 for l, sx in (("FL", 1), ("FR", -1)):
-    SOAK.foot[l] = V(0.16 * sx, -0.66, 0.03)
-SOAK.tail = [-70, -10, 0, 0, 0, 0]
-SOAK.tside = [0, 10, 15, 15, 15, 10]
+    SOAK.foot[l] = V(0.16 * sx, -0.69, LIE.foot[l].z)
 
 WALK_HEAD = dict(neck=[-25, 0, 0], head=[15, 0, 0])
 
@@ -472,15 +546,19 @@ def sit_extra(s, t, k):
     return s
 
 
-def held(pose, amp=1.0, look=8.0, ears=True):
+def held(pose, T, amp=1.0, look=8.0, ears=True):
+    """A pose held for a loop of T seconds. Breath, gaze and tail each swing a whole number of times in it, so
+    nothing jumps where the loop starts again."""
+    whole = lambda rate: max(1, round(rate * T)) / T
+
     def f(t):
-        s = breathe(pose.copy(), t, amp)
-        lk = look * math.sin(2 * math.pi * t / 5.0)
+        s = breathe(pose.copy(), t, amp, whole(0.32))
+        lk = look * math.sin(2 * math.pi * whole(0.2) * t)
         s.neck[1] += 0.5 * lk
         s.head[1] += 0.6 * lk
         if ears and 3.1 < t < 3.4:
             s.ears[1] = 22 * math.sin(math.pi * (t - 3.1) / 0.3)
-        s = tail_hang(s, t, sway=2.5, rate=0.2, tip=10)
+        s = tail_hang(s, t, sway=2.5, rate=whole(0.2), tip=10, tip_rate=whole(0.46))
         return s
     return f
 
@@ -512,13 +590,15 @@ def yawn(t):
     return s
 
 
-def step_clip(a, b, T, steps, lift=(0.10, 0.10)):
+def step_clip(a, b, T, steps, lift=(0.10, 0.10), body=None):
     """Pose a to pose b with the feet moved only by deliberate steps. steps = [(leg, t0, t1), ...] or
     [(leg, t0, t1, f0, f1), ...] (seconds; the step carries the foot from the fraction f0 of its way from a's place
     to b's to f1; a foot may step more than once). Between steps a foot stands still, so a planted paw never
-    slides; its angle (paw flattening, hock folding) follows the body, rolling about the point on the ground. Its horizontal move is eased twice, so near
-    the ground (lift-off and landing) it barely moves. The body blends from a to b over the whole clip; with the
-    steps spread so each lands near where the body wants that foot, the legs never stretch far."""
+    slides; its angle (paw flattening, hock folding) follows the body, rolling about the point on the ground, which
+    keeps the height at which its sole touches. Its horizontal move is eased twice, so near
+    the ground (lift-off and landing) it barely moves. body(t) is the body on its way from a to b (default: blended
+    over the whole clip). The thigh turns from its way in a to its way in b by the share of the hip's height gone:
+    so the knee goes straight from its height in a to its height in b, whatever the feet do meanwhile."""
     per = {l: [] for l in LEGS}
     for st in steps:
         l, t0, t1 = st[:3]
@@ -526,42 +606,48 @@ def step_clip(a, b, T, steps, lift=(0.10, 0.10)):
         per[l].append((t0, t1, f0, f1))
     for l in LEGS:
         per[l].sort()
+    way = {l: (thigh(a, l), thigh(b, l)) for l in HIND}
+    hip_z = lambda s, l: pelvis(s)[1](HIND[l][0]).z
 
     def place(l, f):
         return a.foot[l].lerp(b.foot[l], f)
 
+    def swing(s, l):
+        w0, w1 = way[l]
+        w = w0.lerp(w1, (hip_z(a, l) - hip_z(s, l)) / (hip_z(a, l) - hip_z(b, l)))
+        w.y = -math.sqrt(max(0.0, 1 - w.x ** 2 - w.z ** 2))
+        fold(s, l, w)
+
     def f(t):
         kb = smooth(t / T)
-        s = mix(a, b, kb)
+        s = body(t) if body else mix(a, b, kb)
         for l in LEGS:
             # the paw's angle follows the body all the time: a planted paw rolls about its ground point (the hind
             # ball, the fore toes), which does not move it, so the hocks fold and the fore paws flatten as the
             # body goes down
             d_body = a.fdir[l].lerp(b.fdir[l], kb).normalized()
             toe_body = a.toe[l] + (b.toe[l] - a.toe[l]) * kb
-            frac = 0.0
-            moving = None
+            frac, up, curl = 0.0, 0.0, 0.0
             for (t0, t1, f0, f1) in per[l]:
                 if t >= t1:
                     frac = f1
                 elif t > t0:
-                    moving = (t0, t1, f0, f1)
+                    u = (t - t0) / (t1 - t0)
+                    frac = f0 + (f1 - f0) * smooth(smooth(u))
+                    up = (lift[0] if l[0] == "F" else lift[1]) * math.sin(math.pi * u) ** 0.6
+                    curl = (FORE_CURL if l[0] == "F" else HIND_CURL) * math.sin(math.pi * u)      # the paw curls under in the air
                     break
                 else:
                     break
-            if moving is None:
-                s.foot[l], s.fdir[l], s.toe[l] = place(l, frac), d_body, toe_body
-                continue
-            t0, t1, f0, f1 = moving
-            u = (t - t0) / (t1 - t0)
-            h = smooth(smooth(u))
-            p0, p1 = place(l, f0), place(l, f1)
-            p = p0.lerp(p1, h)
-            p.z = p0.z + (p1.z - p0.z) * h + (lift[0] if l[0] == "F" else lift[1]) * math.sin(math.pi * u) ** 0.6
-            s.foot[l] = p
-            curl = (FORE_CURL if l[0] == "F" else HIND_CURL) * math.sin(math.pi * u)      # the paw curls under in the air
+            s.foot[l] = place(l, frac)
             s.fdir[l] = (Quaternion(AX_X, math.radians(curl)) @ d_body).normalized()
             s.toe[l] = toe_body + 0.5 * curl
+            if l in HIND:
+                s.splay[l] = a.splay[l] + (b.splay[l] - a.splay[l]) * frac      # the paw turns out in the air, not on the ground
+                swing(s, l)
+            s.foot[l].z = sole(l, s.fdir[l]) + up
+            if l in HIND:
+                swing(s, l)
         return s
     f.air = {l: [(t0, t1) for (t0, t1, _, _) in per[l]] for l in LEGS}
     return f
@@ -570,35 +656,37 @@ def step_clip(a, b, T, steps, lift=(0.10, 0.10)):
 # how a paw steps while the body goes down or comes up: low and flat, since a high step folds a leg that is
 # already bent into the chest or haunch (skin stretch)
 HIND_CURL = 5.0
-FORE_CURL = 20.0
+FORE_CURL = 14.0
 FORE_LIFT = 0.06
-
-
-def settle_steps(T, order, n=2, width=0.17):
-    """n steps a foot in `order`, each step 1/n of the way, timed to land about where the smoothly moving body
-    wants the foot: the m-th round of steps is centred on the time the body passes (m + 0.5)/n of its way."""
-    out = []
-    inv = lambda k: 0.5 - math.sin(math.asin(1 - 2 * k) / 3)     # the time fraction where smooth(x) == k
-    for m in range(n):
-        centre = inv((m + 0.5) / n)
-        for i, l in enumerate(order):
-            c = centre + (i - 1.5) * width * 0.62
-            c = min(max(c, 0.04 + width / 2), 0.96 - width / 2)
-            out.append((l, (c - width / 2) * T, (c + width / 2) * T, m / n, (m + 1) / n))
-    return out
-
-
-# going down: the fore paws walk out and the hind feet come in under the hips, two short steps each;
-# getting up the same the other way round
 HIND_LIFT = 0.05
 
 
-def down_clip(end, T, n=2, width=0.17):
-    return step_clip(REST, end, T, settle_steps(T, ("FL", "FR", "BL", "BR"), n, width), lift=(FORE_LIFT, HIND_LIFT))
+def shift(a, b, T, fore, rear, dip):
+    """The body's way from a to b: the rump moves over the share `rear` = (from, to) of the clip and the fore end over
+    `fore`; while one is ahead of the other the back tilts, by up to dip degrees nose down as the fore end leads
+    (dip < 0: nose up, for a fore end that leads on the way up)."""
+    def body(t):
+        kf, kr = (smooth((t / T - x) / (y - x)) for x, y in (fore, rear))
+        s = mix(a, b, kr)
+        s.hp -= dip * (kf - kr)
+        s.neck[0] += 0.7 * dip * (kf - kr)      # the head stays about level
+        return s
+    return body
 
 
-def up_clip(start, T, n=2, width=0.17):
-    return step_clip(start, REST, T, settle_steps(T, ("BL", "BR", "FL", "FR"), n, width), lift=(FORE_LIFT, HIND_LIFT))
+def down_clip(end, T):
+    """Down in front first: the fore paws walk out and the elbows fold, then the hind feet step in under the hips and
+    the rump follows."""
+    return step_clip(REST, end, T, [("FL", 0.05 * T, 0.27 * T), ("FR", 0.2 * T, 0.42 * T), ("BL", 0.38 * T, 0.6 * T), ("BR", 0.54 * T, 0.76 * T)],
+                     lift=(FORE_LIFT, HIND_LIFT), body=shift(REST, end, T, (0.0, 0.8), (0.12, 1.0), 20))
+
+
+def up_clip(start, T):
+    """The fore arms press up a beat before the rump leaves the ground; the hind feet step back out once the hips are
+    half way up, so no thigh has to fold over its shin, then the fore feet back in. (The engine adds the small rock
+    forward over the fore paws.)"""
+    return step_clip(start, REST, T, [("BL", 0.34 * T, 0.56 * T), ("BR", 0.5 * T, 0.72 * T), ("FL", 0.6 * T, 0.8 * T), ("FR", 0.76 * T, 0.96 * T)],
+                     lift=(FORE_LIFT, HIND_LIFT), body=shift(start, REST, T, (0.0, 0.82), (0.05, 0.95), -16))
 
 
 # ------------------------------------------------------------ the clips
@@ -617,22 +705,23 @@ clip("trot", TROT["T"], lambda t: gait(t, TROT["T"], TROT["duty"], {"BL": 0.0, "
      contacts=gait_air(TROT["T"], TROT["duty"], {"BL": 0.0, "FR": 0.04, "BR": 0.5, "FL": 0.54}))
 clip("turn.L", 1.2, turn(1))
 clip("turn.R", 1.2, turn(-1))
-clip("sit", 1.3, step_clip(REST, SIT, 1.3, [("BL", 0.15, 0.55), ("BR", 0.45, 0.85), ("FL", 0.8, 1.05), ("FR", 0.95, 1.2)], lift=(0.06, 0.07)))
-clip("sit.idle", 5.0, held(SIT), loop=True)
-clip("stand", 1.0, step_clip(SIT, REST, 1.0, [("FL", 0.05, 0.3), ("FR", 0.2, 0.45), ("BL", 0.4, 0.7), ("BR", 0.6, 0.9)], lift=(0.06, 0.07)))
+clip("sit", 1.3, step_clip(REST, SIT, 1.3, [("BL", 0.15, 0.5), ("BR", 0.42, 0.77), ("FL", 0.72, 0.97), ("FR", 0.92, 1.17)], lift=(0.04, 0.06)))
+clip("sit.idle", 5.0, held(SIT, 5.0), loop=True)
+clip("stand", 1.0, step_clip(SIT, REST, 1.0, [("FL", 0.05, 0.25), ("FR", 0.2, 0.4), ("BL", 0.38, 0.7), ("BR", 0.63, 0.95)], lift=(0.04, 0.06)))
 clip("lie", 2.2, down_clip(LIE, 2.2))
-clip("lie.idle", 6.0, held(LIE, amp=1.3, look=12), loop=True)
+clip("lie.idle", 6.0, held(LIE, 6.0, amp=1.3, look=12), loop=True)
 clip("rise", 2.0, up_clip(LIE, 2.0))
 clip("sniff", 2.6, sniff)
 clip("yawn", 2.4, yawn)
 clip("soak.in", 2.4, down_clip(SOAK, 2.4))
-clip("soak.idle", 6.0, held(SOAK, amp=0.8, look=14), loop=True)
+clip("soak.idle", 6.0, held(SOAK, 6.0, amp=0.8, look=14), loop=True)
 clip("soak.out", 2.0, up_clip(SOAK, 2.0))
 
 # ------------------------------------------------------------ clips that move the body (root motion)
 # docs/ASSETS.md, "Clips that move the body": the bone `root` carries the body's X/Z travel and yaw; a planted foot
 # stays put in the clip's own (world) space. The state of the rig is in the root's frame; `apply(s, root=...)`.
 WALK_BASE = {l: REST_FOOT[l] + (V(0, -0.03, 0) if l[0] == "B" else V(0, 0, 0)) for l in LEGS}
+HIND_GAP = 0.28                                    # between the hind paws as one passes the other; at rest 0.31
 HEEL_T = 0.35 * WALK["duty"] * WALK["T"]          # the hind heel rises over this long before lift-off (as in gait)
 
 
@@ -655,20 +744,17 @@ def walk_local(t_phase):
     return g
 
 
-def turn_lift(k):
-    return math.sin(math.pi * k) ** 1.2
-
-
 class Steps:
     """Footwork of one root-motion clip.
     path(t) -> (x, y, yaw) of the root; swings[l] = [(t_lift, t_down), ...] (may start before 0 or end after T);
     base[l]: a foot's place in the body frame at mid-stance; start[l] / end[l]: the foot in the body frame at t=0 / T
-    (a foot in the air there: its place in the swing at that moment)."""
+    (a foot in the air there: its place in the swing at that moment); lead(l, t) -> (sideways, yaw) moves the print
+    of a stance in the middle of the clip, for a body that bends away from its root."""
 
-    def __init__(self, T, path, swings, base, start, end, lift=(0.11, 0.10), roll=None, from_rest=True):
+    def __init__(self, T, path, swings, base, start, end, lift=(0.11, 0.10), roll=None, from_rest=True, lead=None):
         self.T, self.path, self.swings, self.base, self.start, self.end, self.lift = T, path, swings, base, start, end, lift
         self.walking = roll is None
-        self.straight = self.walking and abs(path(T)[2]) < 1e-6
+        self.stepping = not self.walking or abs(path(T)[2]) < 1e-6     # separate steps, not the strides of a steady curve
         self.roll = FRONT_ROLL if roll is None else roll       # the fore paw's roll onto its toes before lift-off
         self.from_rest = from_rest   # False: the feet at t=0 are mid-walk, so a stance at 0 began before the clip
         self.seg = {}
@@ -688,14 +774,17 @@ class Steps:
                 if sg[0] != "stance":
                     continue
                 t0, t1 = sg[1], sg[2]
+                side, yaw = 0.0, 0.0
                 if t0 <= 1e-9:
                     pose = path(0.0); loc = start[l]
                 elif t1 >= T - 1e-9:
                     pose = path(T); loc = end[l]
                 else:
                     pose = path(0.5 * (t0 + t1)); loc = base[l]
-                w = to_world(pose, loc)
-                sg += [V(w.x, w.y, base[l].z), pose[2]]
+                    if lead:
+                        side, yaw = lead(l, 0.5 * (t0 + t1))
+                w = to_world(pose, loc + V(side, 0, 0))
+                sg += [V(w.x, w.y, base[l].z), pose[2] + yaw]
             self.seg[l] = segs
 
     def contacts(self):
@@ -717,6 +806,17 @@ class Steps:
                 best = sg
         return best
 
+    def go_round(self, l, a, b, A, Bp):
+        """How far sideways a hind foot swings out at mid-stride to pass the standing one, not go through it. A curve
+        starts and ends on the straight walk's prints, so on one side of it the hind prints fall on one line."""
+        t = 0.5 * (a + b)
+        side = 1 if l[1] == "L" else -1
+        for sg in self.seg["BR" if side > 0 else "BL"]:
+            if sg[0] == "stance" and sg[1] <= t <= sg[2]:
+                gap = side * (0.5 * (A.x + Bp.x) - to_local(self.path(t), sg[3]).x)
+                return side * max(0.0, HIND_GAP - gap)
+        return 0.0
+
     def feet(self, s, t):
         pose = self.path(t)
         out = {}
@@ -730,7 +830,8 @@ class Steps:
                 yaw_rel = sg[4] - pose[2]
                 hw = HEEL_T
                 if self.from_rest or sg[1] > 1e-9:
-                    hw = min(HEEL_T, 0.6 * (sg[2] - max(sg[1], 0.0)))     # a short first stance rolls quicker, from flat
+                    # a short first stance rolls quicker, from flat; in a turn the paw stays flat as long as in the walk
+                    hw = min(HEEL_T, (0.6 if self.walking or sg[1] <= 1e-9 else 0.35) * (sg[2] - max(sg[1], 0.0)))
                 # a stance that ends at T exactly ends the clip on flat feet; one that runs on past T (a walk) rolls
                 heel = (22 if l[0] == "B" else self.roll) * smooth((t - (sg[2] - hw)) / max(hw, 1e-3)) \
                     if abs(sg[2] - self.T) > 1e-6 else 0.0
@@ -755,29 +856,32 @@ class Steps:
                     ek, ea, eb = ease(k), ease(ka), ease(kb)
                 f = (ek - ea) / max(eb - ea, 1e-6)
                 loc = A.lerp(Bp, f)
+                yaw_rel = ya + (yb - ya) * f
                 effort = 1.0
-                if self.straight and 0 <= a and b <= self.T and before is not None and after is not None:
+                if self.stepping and 0 <= a and b <= self.T and before is not None and after is not None:
                     # A short step is not a full stride. Ease between the two
                     # prints in world space so the paw has zero ground speed
-                    # at both ends, even as the chest accelerates or brakes.
+                    # at both ends, even as the chest accelerates or brakes, or
+                    # the body turns on over it.
                     loc = to_local(pose, before[3].lerp(after[3], smooth(k)))
+                    yaw_rel = before[4] + (after[4] - before[4]) * smooth(k) - pose[2]
                     distance = (after[3] - before[3]).length
                     effort = min(1.0, math.sqrt(distance / WALK["sweep"]))
+                elif self.walking and l[0] == "B" and a >= 0 and b <= self.T + 1e-9:
+                    loc.x += self.go_round(l, a, b, A, Bp) * math.sin(math.pi * k) ** 2
                 # in-progress ends are given with their own lift: take the lift from the gait's own profile
                 lift = self.lift[0] if l[0] == "F" else self.lift[1]
-                height = carry if self.walking else turn_lift
                 if a >= -1e-9 and b <= self.T + 1e-9:
-                    loc.z = self.base[l].z + effort * lift * height(k)
+                    loc.z = self.base[l].z + effort * lift * carry(k)
                 else:
                     z0 = A.z if a < 0 else self.base[l].z
                     z1 = Bp.z if b > self.T else self.base[l].z
-                    zl = self.base[l].z + lift * height(k)
-                    za = self.base[l].z + lift * height(ka)
-                    zb = self.base[l].z + lift * height(kb)
+                    zl = self.base[l].z + lift * carry(k)
+                    za = self.base[l].z + lift * carry(ka)
+                    zb = self.base[l].z + lift * carry(kb)
                     loc.z = zl + (z0 - za) * (1 - f) + (z1 - zb) * f
-                yaw_rel = ya + (yb - ya) * f
                 heel = (22 if l[0] == "B" else self.roll) * (1 - smooth(k / 0.5))
-                curl = effort * wrist(k) if self.walking else 75 * math.sin(math.pi * min(1, k * 1.15))
+                curl = effort * wrist(k)
             s.foot[l] = loc
             qy = Quaternion(AX_Z, yaw_rel)
             if l[0] == "F":
@@ -899,23 +1003,24 @@ def make_walk_start():
     return T, st, body
 
 
-# --- walk.stop: from walk phase 0 to idle, slowing over a few steps
-def make_walk_stop():
+# --- walk.stop: from walk phase 0 to idle, slowing over a few steps; walk.stop.half: the same from the middle of a
+# stride, on the other feet (the walk's second half mirrors its first), so that a walk can end on every step
+def make_walk_stop(u0=0.0):
     Tw, v = WALK["T"], 1.1
     T = 2.2
     vf = lambda t: v * (1 - smooth((t - 0.2) / 1.25))
     d = integrate(vf, T)
     path = lambda t: (0.0, -d(t), 0.0)
-    u_of_t = lambda t: t / Tw
+    u_of_t = lambda t: u0 + t / Tw
     # Land BL and FL directly on their resting prints. Another cycle
     # would pick them up to move only 7 cm and 1 cm with the body still.
     swings = walk_swings(u_of_t, T, t_to=1.0)
-    start = walk_feet_local(0.0)
+    start = walk_feet_local(u0 * Tw)
     st = Steps(T, path, swings, WALK_BASE, start, {l: REST_FOOT[l].copy() for l in LEGS}, from_rest=False)
 
     def body(t):
         w = vf(t) / v
-        g = walk_local(t)
+        g = walk_local(t + u0 * Tw)
         b = body_mix(REST, g, smooth(w * 1.1 + 0.05 * (t < 0.6)))
         return mix(b, IDLE0, smooth((t - (T - 0.4)) / 0.4))     # settle into idle's first frame
     return T, st, body
@@ -953,58 +1058,73 @@ def make_walk_curve(sign):
     return T, st, body
 
 
-# --- turn on the spot: the body yaws about a point a little behind the middle; each foot steps n times
-def make_turn(sign, deg, n, T, order, pivot=-0.10, roll=20.0, seq=None):
+# --- turn on the spot: the body yaws about a point between the fore and hind feet; each foot steps n times
+def make_turn(sign, deg, n, T, curve=1.0, pivot=0.20, roll=20.0, sw=0.36, wide=0.045, shy=(0.0, 0.0)):
     th = math.radians(deg) * sign
-    piv = V(0, pivot, 0)   # in front of the middle: the fore feet, which reach least sideways, travel least
-    ang = lambda t: th * ease(t / T)
+    piv = V(0, pivot, 0)
+    ramp = 0.75          # the body gets under way during the first round of steps and comes to rest in the last
+    gone = integrate(lambda t: smooth(t / ramp) * smooth((T - t) / ramp), T)
+    ang = lambda t: th * gone(t) / gone(T)
 
     def path(t):
         a = ang(t)
         c, sn = math.cos(a), math.sin(a)
         p = V(-piv.x, -piv.y, 0)
         return (piv.x + c * p.x - sn * p.y, piv.y + sn * p.x + c * p.y, a)
-    sw = 0.36
-    # the feet step in `order`, n rounds; or in an explicit sequence `seq` (a foot may come more than once)
-    seq = list(seq) if seq else [order[i % 4] for i in range(n * 4)]
-    N = len(seq)
+    # The fore feet go round towards the turn and the hind feet away from it. In each pair the foot on the leading
+    # side opens first and the other one closes up to it, so no foot has to pass through its neighbour. An even beat
+    # of fore and hind keeps at least one foot of each pair on the ground.
+    order = ("FL", "BR", "FR", "BL") if sign > 0 else ("FR", "BL", "FL", "BR")
     c0, c1 = 0.12 + sw / 2, T - 0.12 - sw / 2
     swings = {l: [] for l in LEGS}
-    for i in range(N):
-        tc = c0 + (c1 - c0) * i / (N - 1)
-        swings[seq[i]].append((tc - sw / 2, tc + sw / 2))
+    for i in range(n * 4):
+        tc = c0 + (c1 - c0) * i / (n * 4 - 1)
+        swings[order[i % 4]].append((tc - sw / 2, tc + sw / 2))
     rest = {l: REST_FOOT[l].copy() for l in LEGS}
-    st = Steps(T, path, swings, rest, rest, rest, lift=(0.09, 0.08), roll=roll)
+    # between the first and the last prints the feet stand a little wider, as a cat braces when it swings round
+    base = {l: REST_FOOT[l] + V(wide if l[1] == "L" else -wide, 0, 0) for l in LEGS}
+    # the foot that closes up (the third fore, the fourth hind) lands shy of its neighbour, not in it: the body has
+    # turned on since that one landed
+    for l, w in zip(order[2:], shy):
+        base[l].x += w if l[1] == "L" else -w
+    bend = lambda t: curve * math.sin(math.pi * max(0.0, min(1.0, t / T)))     # the body curves into the turn and out again
+
+    def lead(l, t):
+        # The curve carries the chest up to 0.25 m towards the turn: the fore paws step under it, not under the root,
+        # so the fore legs stay upright.
+        return (sign * 0.19 * bend(t), sign * math.radians(12) * bend(t)) if l[0] == "F" else (0.0, 0.0)
+    st = Steps(T, path, swings, base, rest, rest, roll=roll, lead=lead)
 
     def body(t):
-        k = t / T
-        bend = math.sin(math.pi * k) ** 0.8          # the body curves into the turn, the head leads
-        lead = math.sin(math.pi * min(1.0, k * 1.25)) ** 0.8
+        c = bend(t)
+        look = bend(1.25 * t)          # the head leads
         s = breathe(REST.copy(), t, 0.5)
-        s.hy = sign * 5 * bend
-        s.s1[1] = sign * 8 * bend
-        s.s2[1] = sign * 10 * bend
-        s.neck[1] = sign * 16 * lead
-        s.head[1] = sign * 12 * lead
-        s.hr = -sign * 2.5 * bend
-        s.hip = V(0, 0, -0.01 * bend)
+        s.hy = sign * 4.2 * c
+        s.s1[1] = sign * 6.8 * c
+        s.s2[1] = sign * 8.5 * c
+        s.neck[1] = sign * 16 * look
+        s.head[1] = sign * 12 * look
+        s.hr = -sign * 2.5 * c
+        s.hip = V(0, 0, -0.01 * c)
         s = tail_hang(s, t, sway=3)
         for i in range(6):
-            s.tside[i] -= sign * 10 * bend
+            s.tside[i] -= sign * 10 * c
         return mix(s, IDLE0, smooth((t - (T - 0.4)) / 0.4))     # settle into idle's first frame
     return T, st, body
 
 
-T45, P45, R45 = 1.5, -0.10, 20.0     # the 45-degree turns: 1.5 s, the pivot 0.10 m in front of the middle
 for name, maker in (("walk.start", make_walk_start), ("walk.stop", make_walk_stop),
+                    ("walk.stop.half", lambda: make_walk_stop(0.5)),
                     ("walk.L", lambda: make_walk_curve(1)), ("walk.R", lambda: make_walk_curve(-1)),
-                    # 45 degrees: the hind feet, far from the pivot, step twice (early and late), the fore feet once
-                    ("turn.L45", lambda: make_turn(1, 45, 1, T45, None, P45, R45, seq=("BL", "BR", "FL", "FR", "BL", "BR"))),
-                    ("turn.R45", lambda: make_turn(-1, 45, 1, T45, None, P45, R45, seq=("BR", "BL", "FR", "FL", "BR", "BL"))),
-                    ("turn.L90", lambda: make_turn(1, 90, 2, 2.4, ("FL", "BR", "FR", "BL"))),
-                    ("turn.R90", lambda: make_turn(-1, 90, 2, 2.4, ("FR", "BL", "FL", "BR"))),
-                    ("turn.L180", lambda: make_turn(1, 180, 4, 4.2, ("FL", "BR", "FR", "BL"), -0.12, 28.0)),
-                    ("turn.R180", lambda: make_turn(-1, 180, 4, 4.2, ("FR", "BL", "FL", "BR"), -0.12, 28.0))):
+                    # 30 to 36 degrees a round, 22 in the short turn, which bends the body less
+                    ("turn.L45", lambda: make_turn(1, 45, 2, 2.0, curve=0.7)),
+                    ("turn.R45", lambda: make_turn(-1, 45, 2, 2.0, curve=0.7)),
+                    ("turn.L90", lambda: make_turn(1, 90, 3, 2.9, shy=(0.07, 0.0))),
+                    ("turn.R90", lambda: make_turn(-1, 90, 3, 2.9, shy=(0.07, 0.0))),
+                    ("turn.L135", lambda: make_turn(1, 135, 4, 3.9, shy=(0.08, 0.012))),
+                    ("turn.R135", lambda: make_turn(-1, 135, 4, 3.9, shy=(0.08, 0.012))),
+                    ("turn.L180", lambda: make_turn(1, 180, 5, 4.9, shy=(0.085, 0.012))),
+                    ("turn.R180", lambda: make_turn(-1, 180, 5, 4.9, shy=(0.085, 0.012)))):
     T, st, body = maker()
     root_clip(name, st, body)
 

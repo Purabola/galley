@@ -142,7 +142,11 @@ public final class AsciiSceneView: MTKView, MTKViewDelegate {
         let now = CACurrentMediaTime()
         let dt = drawingStill ? 0 : now - lastTick
         lastTick = now
-        accumulated += dt * settings.speed
+        // Hold the current frame in the live wallpaper, preview and saver.
+        // Offline renders still use the requested scene time.
+        if !(plate is BlackHoleScene && NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) {
+            accumulated += dt * settings.speed
+        }
         lastDrawn = accumulated
         renderer.draw(in: view, plate: plate, time: accumulated, glowScale: max(0.05, settings.glow))
         needsFirstFrame = false

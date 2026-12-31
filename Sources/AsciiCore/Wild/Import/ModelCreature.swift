@@ -403,19 +403,48 @@ open class ModelCreature: Creature {
     /// the clip it is in now
     public private(set) var currentClip: String = ""
     /// the clip it is fading out of, "" when not fading
-    public private(set) var previousClip: String = ""
+    public var previousClip: String { outgoing.last?.clip ?? "" }
     /// the weight of the current clip in the cross-fade: 0 is all previous, 1 is all current
     public private(set) var fade: Float = 1
     /// seconds into the current clip
     public var clipTime: Float = 0
     /// seconds into the previous clip while a cross-fade is running
-    public private(set) var previousTime: Float = 0
+    public var previousTime: Float { outgoing.last?.time ?? 0 }
+    /// A clip that is fading out: its clock, the rate it was playing at, and its own fade over the clips below it.
+    private struct Outgoing: Equatable {
+        var clip: String
+        var time: Float
+        var rate: Float
+        var fade: Float
+        var fadeTime: Float
+    }
+    /// The clips fading out, the oldest first. A switch in the middle of a cross-fade keeps the whole mix that is on
+    /// screen under the new clip, so its fade starts from that mix and not from the interrupted clip alone.
+    private var outgoing: [Outgoing] = []
+    /// more unfinished fades than this on top of each other lose the faintest one
+    private static let mostOutgoing = 5
+    /// the rate the current clip last played at, which it keeps while it fades out
+    private var currentRate: Float = 1
+    /// the current clip came in with no fade, or carries the body: its root motion counts in full, whatever the fade
+    private var cutIn = false
+    /// the current clip's pose is on screen alone; what fades out under it is in `fadingPose` only
+    private(set) var planted = false
     /// the world point it looks at with `neck` and `head`, if any
     public var lookTarget: V3? = nil
     /// how much the aim is applied, 0...1
     public var lookWeight: Float = 0
     /// how far the aim may turn `head` (the neck takes up to 55% of that), radians
     public var aimLimit: Float = 0.7
+    /// how far to each side and up or down of straight ahead it looks, radians
+    var lookReach = SIMD2<Float>(1.25, 0.75)
+    /// the fastest the head turns to a look, radians a second, and how hard it starts and stops, radians a second squared
+    var lookPace: (speed: Float, push: Float) = (4, 24)
+    /// The look the head is in: yaw and pitch in the model's space (`Pose.lookAngles`) and how much of the turn there
+    /// is taken. `followLook` moves it; nil while it is not looking at anything.
+    private var gaze: V3? = nil
+    private var gazeRate = V3.zero
+    /// the body's heading when the look last moved
+    private var gazeHeading: Float = 0
     /// Small surface features may need relief to stay visible against a raised brow.
     var featureRelief: Float { 0 }
     /// a multiplier on clip playback (the base behaviour's gait scale is on top of it)
@@ -456,9 +485,8 @@ open class ModelCreature: Creature {
     public var rootMotionActive: Bool {
         let clips = compiled.asset.clips
         let w = fade.isFinite ? clamp01(fade) : 1
-        if w > 0, clips[currentClip]?.rootMotion == true { return true }
-        if w < 1, !previousClip.isEmpty, clips[previousClip]?.rootMotion == true { return true }
-        return false
+        if w > 0 || cutIn, clips[currentClip]?.rootMotion == true { return true }
+        return w < 1 && outgoing.contains { clips[$0.clip]?.rootMotion == true }
     }
 
     /// The total movement a root-motion clip makes over its whole length: its `root` joint's total yaw and its
@@ -566,8 +594,7 @@ open class ModelCreature: Creature {
     private struct SkinKey: Equatable {
         var clip: String
         var time: Float
-        var prev: String
-        var prevTime: Float
+        var outgoing: [Outgoing]
         var fade: Float
         var target: V3
         var weight: Float
@@ -578,6 +605,7 @@ open class ModelCreature: Creature {
         var pitch: Float
         var scale: Float
         var radius: Float
+        var gaze: V3?
     }
     private var skinKey: SkinKey? = nil
     private var skinPos: [[V3]] = []
@@ -638,7 +666,6 @@ open class ModelCreature: Creature {
         modeLeft = dice.range(0.6, 2.2)
         nextLookIn = dice.range(2.5, 7)
         currentClip = resolveClip("idle")
-        previousClip = ""
         fade = 1
         clipTime = 0
         setupVariantAndProps()
@@ -873,18 +900,45 @@ open class ModelCreature: Creature {
 
     public func hasClip(_ name: String) -> Bool { compiled.asset.clips[name] != nil }
 
-    /// Switches to a clip, cross-fading from the one playing over `duration` seconds. The same clip again is a
-    /// no-op. With a duration of zero the switch is immediate.
+    /// Switches to a clip, cross-fading over `duration` seconds from what is on screen: the clip playing, with what is
+    /// left of the fades it interrupts still running out under it. The same clip again is a no-op. With a duration of
+    /// zero the switch is immediate: the clip takes the place of the one playing, in a fade that is still running too.
     public func play(_ name: String, fade duration: Float = 0.22) {
+        switchClip(name, fade: duration)
+    }
+
+    /// Switches to a clip that carries the body: its root motion counts in full from the first frame, not by its weight
+    /// in the fade. `planted`: its pose does too. A stance that faded out under a turn would go round with the body and
+    /// drag the paws; so the clips that were on screen run on in `fadingPose`, to ease what is above the legs out of.
+    func playCarrying(_ name: String, fade duration: Float, planted alone: Bool) {
+        guard switchClip(name, fade: duration) else { return }
+        cutIn = true
+        planted = alone
+    }
+
+    @discardableResult
+    private func switchClip(_ name: String, fade duration: Float) -> Bool {
         let resolved = resolveClip(name)
-        if resolved == currentClip { return }
-        previousClip = currentClip
-        previousTime = clipTime
+        if resolved == currentClip { return false }
+        let d = duration.isFinite ? max(duration, 0) : 0
+        cutIn = d == 0
+        if d > 0, !currentClip.isEmpty {
+            // a clip that has not begun to show leaves nothing behind
+            if fade > 0 || outgoing.isEmpty {
+                outgoing.append(Outgoing(clip: currentClip, time: clipTime, rate: currentRate, fade: planted ? 1 : fade,
+                                         fadeTime: fadeTime))
+                if outgoing.count > ModelCreature.mostOutgoing,
+                   let faint = outgoing.indices.dropFirst().min(by: { outgoing[$0].fade < outgoing[$1].fade }) {
+                    outgoing.remove(at: faint)
+                }
+            }
+            fade = 0
+            fadeTime = d
+        }
+        planted = false
         currentClip = resolved
         clipTime = 0
-        let d = duration.isFinite ? max(duration, 0) : 0
-        fadeTime = d
-        fade = (d > 0 && !previousClip.isEmpty) ? 0 : 1
+        return true
     }
 
     /// The clip the base behaviour picks for what the animal is doing now; subclasses override to choose their own.
@@ -942,7 +996,20 @@ open class ModelCreature: Creature {
         return r.isFinite && r > 0 ? r : 0
     }
 
-    /// Advances the current and previous clip clocks by `dt` seconds and the cross-fade weight. When a
+    /// The blend weight of a fade: eased at both ends, so that no joint starts or stops with a jerk.
+    private static func eased(_ fade: Float) -> Float { fade.isFinite ? smooth(0, 1, fade) : 1 }
+
+    /// The clock of `clip` moved on from `time` by `dt` clip seconds: wrapped when it loops, else held at its end.
+    private static func clock(_ time: Float, by dt: Float, in clip: ModelClip) -> Float {
+        var t = time + dt
+        if !t.isFinite { t = 0 }
+        guard clip.duration.isFinite, clip.duration > 0 else { return t }
+        guard clip.loop else { return clampf(t, 0, clip.duration) }
+        t -= (t / clip.duration).rounded(.down) * clip.duration
+        return t < 0 || t >= clip.duration ? 0 : t
+    }
+
+    /// Advances the current and outgoing clip clocks by `dt` seconds and the cross-fade weight. When a
     /// root-motion clip is playing (or fading out), this also applies that clip's movement to the body over
     /// the step: the change of its `root` joint's X/Z translation and yaw between the clip times before and
     /// after the advance (each clip's own playback rate and looping or clamping honoured by sampling), weighted
@@ -954,68 +1021,51 @@ open class ModelCreature: Creature {
     public func advanceClips(_ dt: Float) {
         let h = dt.isFinite && dt > 0 ? dt : 0
         let clips = compiled.asset.clips
-        let curName = currentClip
-        let prevName = previousClip
-        let curBefore = clipTime
-        let prevBefore = previousTime
-        let fadeBefore = fade.isFinite ? clamp01(fade) : 1
-        let curClip = clips[curName]
-        let prevClip = prevName.isEmpty ? nil : clips[prevName]
-        let rmCurrent = curClip?.rootMotion == true
-        let rmPrevious = prevClip?.rootMotion == true
-        if let clip = curClip {
-            clipTime += h * clipRate(currentClip)
-            if !clipTime.isFinite { clipTime = 0 }
-            if clip.duration.isFinite && clip.duration > 0 {
-                if clip.loop {
-                    clipTime -= (clipTime / clip.duration).rounded(.down) * clip.duration
-                    if clipTime < 0 || clipTime >= clip.duration { clipTime = 0 }
-                } else {
-                    clipTime = clampf(clipTime, 0, clip.duration)
-                }
-            }
-        } else {
-            clipTime += h
-        }
-        if fade < 1 {
-            previousTime += h
-            if let pclip = compiled.asset.clips[previousClip], pclip.duration.isFinite, pclip.duration > 0 {
-                if pclip.loop {
-                    previousTime -= (previousTime / pclip.duration).rounded(.down) * pclip.duration
-                    if previousTime < 0 || previousTime >= pclip.duration { previousTime = 0 }
-                } else {
-                    previousTime = clampf(previousTime, 0, pclip.duration)
-                }
-            }
-            fade = fadeTime > 0 ? min(1, fade + h / fadeTime) : 1
-            if fade >= 1 {
-                fade = 1
-                previousClip = ""
-            }
-        }
-        guard h > 0, rmCurrent || rmPrevious, let skel = compiled.asset.skeleton,
-              let rootJoint = skel.index(of: "root") else { return }
-        // the blend weight over this step is the mean of its ends, so a clip fading in or out contributes the
-        // middle of its travel for the step rather than all or nothing
-        let fadeAfter = fade.isFinite ? clamp01(fade) : 1
-        let wMid = (fadeBefore + fadeAfter) * 0.5
         var dYaw: Float = 0
         var dModel = V3.zero
         var anyWeight = false
-        if rmCurrent, let clip = curClip, wMid > 0,
-           let start = rootTransform(of: clip, at: 0, skeleton: skel, joint: rootJoint),
-           let d = rootDelta(of: clip, from: curBefore, to: clipTime, skeleton: skel, joint: rootJoint, start: start) {
-            dYaw += d.dYaw * wMid
-            dModel += d.dXZ * wMid
+        // one clip's movement over the step, by its blend weight
+        func carry(_ clip: ModelClip?, from t0: Float, to t1: Float, weight: Float) {
+            guard h > 0, weight > 0, let clip, clip.rootMotion, let skel = compiled.asset.skeleton,
+                  let rootJoint = skel.index(of: "root"),
+                  let start = rootTransform(of: clip, at: 0, skeleton: skel, joint: rootJoint),
+                  let d = rootDelta(of: clip, from: t0, to: t1, skeleton: skel, joint: rootJoint, start: start) else { return }
+            dYaw += d.dYaw * weight
+            dModel += d.dXZ * weight
             anyWeight = true
         }
-        if rmPrevious, let clip = prevClip, wMid < 1,
-           let start = rootTransform(of: clip, at: 0, skeleton: skel, joint: rootJoint),
-           let d = rootDelta(of: clip, from: prevBefore, to: previousTime,
-                             skeleton: skel, joint: rootJoint, start: start) {
-            dYaw += d.dYaw * (1 - wMid)
-            dModel += d.dXZ * (1 - wMid)
-            anyWeight = true
+        let curBefore = clipTime
+        currentRate = clipRate(currentClip)
+        if let clip = clips[currentClip] {
+            clipTime = ModelCreature.clock(clipTime, by: h * currentRate, in: clip)
+        } else {
+            clipTime += h
+        }
+        // the blend weight over this step is the mean of its ends, so a clip fading in or out contributes the
+        // middle of its travel for the step rather than all or nothing
+        func fadeOn(_ fade: inout Float, over seconds: Float) -> Float {
+            let before = ModelCreature.eased(fade)
+            fade = seconds > 0 && fade.isFinite ? clamp01(fade + h / seconds) : 1
+            return (before + ModelCreature.eased(fade)) * 0.5
+        }
+        var shown: Float = fade < 1 ? fadeOn(&fade, over: fadeTime) : 1
+        if cutIn { shown = 1 }
+        carry(clips[currentClip], from: curBefore, to: clipTime, weight: shown)
+        // down through the clips fading out: each shows through what the ones above it leave
+        var left = 1 - shown
+        for i in outgoing.indices.reversed() {
+            let before = outgoing[i].time
+            let clip = clips[outgoing[i].clip]
+            outgoing[i].time = clip.map { ModelCreature.clock(before, by: h * outgoing[i].rate, in: $0) } ?? before + h
+            shown = i > 0 && outgoing[i].fade < 1 ? fadeOn(&outgoing[i].fade, over: outgoing[i].fadeTime) : 1
+            carry(clip, from: before, to: outgoing[i].time, weight: left * shown)
+            left *= 1 - shown
+        }
+        // a fade that is done covers all that is below it
+        if fade >= 1 {
+            outgoing.removeAll(keepingCapacity: true)
+        } else if let top = outgoing.lastIndex(where: { $0.fade >= 1 }), top > 0 {
+            outgoing.removeFirst(top)
         }
         guard anyWeight, dYaw.isFinite, dModel.x.isFinite, dModel.z.isFinite else { return }
         applyRootMotion(dYaw: dYaw, dModel: dModel, h: h)
@@ -1059,16 +1109,22 @@ open class ModelCreature: Creature {
     /// Y, pitch and roll): `advanceClips` has applied that movement to the body instead, so the planted feet
     /// stay put. Clips without root motion pose exactly as sampled.
     public func currentPose() -> Pose {
-        let skel = compiled.asset.skeleton ?? ModelSkeleton()
-        var pose = Pose.sample(clip: compiled.asset.clips[currentClip], at: clipTime, rest: skel)
-        pose = strippedForRootMotion(pose, clipName: currentClip)
-        let w = fade.isFinite ? clamp01(fade) : 0
-        if w < 1, !previousClip.isEmpty {
-            var prev = Pose.sample(clip: compiled.asset.clips[previousClip], at: previousTime, rest: skel)
-            prev = strippedForRootMotion(prev, clipName: previousClip)
-            pose = Pose.blend(prev, pose, weight: w)
+        let pose = clipPose(currentClip, at: clipTime)
+        guard !planted, let under = fadingPose() else { return pose }
+        return Pose.blend(under, pose, weight: ModelCreature.eased(fade))
+    }
+
+    /// The mix of the clips that are fading out, as if the current one were not there; nil when none are.
+    func fadingPose() -> Pose? {
+        guard fade < 1, let first = outgoing.first else { return nil }
+        return outgoing.dropFirst().reduce(clipPose(first.clip, at: first.time)) {
+            Pose.blend($0, clipPose($1.clip, at: $1.time), weight: ModelCreature.eased($1.fade))
         }
-        return pose
+    }
+
+    private func clipPose(_ name: String, at time: Float) -> Pose {
+        strippedForRootMotion(Pose.sample(clip: compiled.asset.clips[name], at: time,
+                                          rest: compiled.asset.skeleton ?? ModelSkeleton()), clipName: name)
     }
 
     /// `pose` with its root held at `clipName`'s start values, for a root-motion clip; the pose unchanged for
@@ -1082,16 +1138,64 @@ open class ModelCreature: Creature {
         return out
     }
 
-    /// The pose drawn now: the clips' pose with the aim toward `lookTarget` applied at `lookWeight`.
+    /// The pose drawn now: the clips' pose with the head turned to the look `followLook` has reached. A creature that
+    /// has not been stepped since it was given a `lookTarget` is aimed straight at it, at `lookWeight`.
     public func posedForDraw() -> Pose {
         var pose = currentPose()
-        if let skel = compiled.asset.skeleton, let target = lookTarget {
-            let w = lookWeight.isFinite ? clamp01(lookWeight) : 0
+        if let skel = compiled.asset.skeleton, let g = gaze {
+            pose.turnHead(yaw: g.x, pitch: g.y, weight: g.z, limit: aimLimit, skeleton: skel)
+        } else if let skel = compiled.asset.skeleton, let target = lookTarget {
+            let short = 1 - (lookWeight.isFinite ? clamp01(lookWeight) : 0)
+            let w = 1 - short * short
             if w > 0.001 {
                 pose.aimHead(at: modelPoint(fromWorld: target), weight: w, limit: aimLimit, skeleton: skel)
             }
         }
         return pose
+    }
+
+    /// Moves the look one step towards `lookTarget` at `lookWeight`, or back to the clips' own head when there is none,
+    /// never faster than `lookPace`, whatever the target does. Call it once a step, after the body has moved.
+    func followLook(_ dt: Float) {
+        guard dt.isFinite, dt > 0, let skel = compiled.asset.skeleton, lookPace.speed > 0, lookPace.push > 0 else { return }
+        let heading = atan2(faceDir.x, faceDir.z)
+        var goal = V3(gaze?.x ?? 0, gaze?.y ?? 0, 0)
+        if let target = lookTarget, target.x.isFinite, target.y.isFinite, target.z.isFinite,
+           let head = skel.index(of: "head"), head < skel.restTranslation.count,
+           let from = posedForDraw().worldPosition(ofJoint: "head", skeleton: skel) {
+            let to = modelPoint(fromWorld: target) - from
+            goal = Pose.lookAngles(toward: to, reach: lookReach)
+            // The neck goes `lookWeight` of the way and the head as much of what is left. There is
+            // nothing to turn to in what is already at its nose.
+            let short = 1 - (lookWeight.isFinite ? clamp01(lookWeight) : 0)
+            let neck = max(simd_length(skel.restTranslation[head]), 1e-3)
+            goal.z *= (1 - short * short) * smooth(0.4, 1.1, simd_length(to) / neck)
+        }
+        guard var g = gaze else {
+            if lookTarget != nil {
+                gaze = V3(goal.x, goal.y, 0)
+                gazeRate = .zero
+                gazeHeading = heading
+            }
+            return
+        }
+        // The eyes stay on their point while the body turns under them. A body that whips round
+        // carries the head with it, so the head's own turn waits for it.
+        let most = lookPace.speed * dt
+        let turned = clampf(wrapAngle(heading - gazeHeading), -most, most)
+        g.x = clampf(g.x - turned, -lookReach.x, lookReach.x)
+        gazeHeading = heading
+        let speed = lookPace.speed * (1 - 0.85 * abs(turned) / most)
+        let way = goal - g
+        let far = simd_length(way)
+        let want = far > 1e-6 ? way * min(lookPace.push / lookPace.speed, speed / far) : .zero
+        let change = want - gazeRate
+        let hard = simd_length(change)
+        gazeRate += hard > lookPace.push * dt ? change * (lookPace.push * dt / hard) : change
+        g += gazeRate * dt
+        g.z = clamp01(g.z)
+        let done = lookTarget == nil && g.z < 0.001
+        gaze = done || !(g.x.isFinite && g.y.isFinite && g.z.isFinite) ? nil : g
     }
 
     /// A world point in the model's own space, where `Pose.aimHead` wants its target: the inverse of the drawing
@@ -1334,6 +1438,7 @@ open class ModelCreature: Creature {
         }
         advanceClips(h)
         updateLook(dt: h, world: world)
+        followLook(h)
     }
 
     // MARK: drawing
@@ -1392,11 +1497,11 @@ open class ModelCreature: Creature {
         let target = lookTarget ?? .zero
         // the body transform only matters for the pose while the aim is applied; without it the key ignores it
         let aiming = lookTarget != nil && lookWeight.isFinite && lookWeight > 0.001
-        let key = SkinKey(clip: currentClip, time: clipTime, prev: previousClip, prevTime: previousTime, fade: fade,
+        let key = SkinKey(clip: currentClip, time: clipTime, outgoing: outgoing, fade: fade,
                           target: target, weight: lookWeight, limit: aimLimit,
                           pos: aiming ? pos : .zero, facing: aiming ? faceDir : V3(0, 0, 1),
                           pitch: aiming ? bodyPitch : 0, scale: aiming ? modelScale : 1,
-                          radius: aiming ? radius : 0)
+                          radius: aiming ? radius : 0, gaze: gaze)
         if skinKey == key, skinPos.count == compiled.asset.meshes.count { return (skinPos, skinNrm) }
         let asset = compiled.asset
         let pose = posedForDraw()

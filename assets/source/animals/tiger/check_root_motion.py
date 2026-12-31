@@ -15,9 +15,9 @@ END = {l: (f"leg.{l}.3" if l[0] == "F" else f"leg.{l}.2") for l in LEGS}
 DEFORM = [pb for pb in P if pb.bone.use_deform and pb.name != "root"]
 
 
-def play(name, f):
+def play(name, f, sub=0.0):
     rig.animation_data.action = bpy.data.actions[name]
-    sc.frame_set(f)
+    sc.frame_set(f, subframe=sub)
 
 
 def feet():
@@ -60,6 +60,7 @@ print("WALK paw speed against the body in stance: median %.3f m/s, p10 %.3f, p90
 
 play("idle", 0); idle0 = local_pose()
 play("walk", 0); walk0 = local_pose()
+n = int(bpy.data.actions["walk"].frame_end); play("walk", n // 2, n / 2 % 1); walk5 = local_pose()  # half a cycle on
 for name, ex in clips.items():
     if not ex.get("rootMotion"):
         continue
@@ -83,7 +84,7 @@ for name, ex in clips.items():
         worst[l] = w
     play(name, 0); first = local_pose()
     play(name, n); last = local_pose()
-    want_first = walk0 if name in ("walk.stop", "walk.L", "walk.R") else idle0
+    want_first = walk5 if name == "walk.stop.half" else walk0 if name in ("walk.stop", "walk.L", "walk.R") else idle0
     want_last = walk0 if name in ("walk.start", "walk.L", "walk.R") else idle0
     r0, r1 = roots[0], roots[-1]
     travel = (r1[0] - r0[0]); yaw = math.degrees(r1[1] - r0[1])

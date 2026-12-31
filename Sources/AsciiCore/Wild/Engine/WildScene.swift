@@ -80,6 +80,8 @@ public final class WildScene {
     private var guestTags: [(key: String, id: Int, heft: Float, onGround: Bool, k: Int)] = []
     private var trunks: [(facing: V3, radius: Float, reach: Float, heft: Float, walks: Bool, leash: Room.Leash)] = []
     private var spots: [V3] = []
+    /// where they were before anyone pushed them on this tick
+    private var stood: [V3] = []
     /// who draws with each object id: an index into `owners`, -1 for nobody
     private var ownerAt: [Int32] = []
     private var owners: [Creature] = []
@@ -156,6 +158,8 @@ public final class WildScene {
             drift = newDrift
             time = 0
             stepCount = 0
+            settled = false
+            settleBy = 30
             acc = 0
             charCount = 0
             for i in 0..<glyphs.count {
@@ -192,7 +196,12 @@ public final class WildScene {
                 result.append(existing)
             } else {
                 let t = Troupe(type, seed: seed, slot: idx, kind: kind, options: sp) { [unowned self] in self.makeWorld() }
-                if !initial { t.wake() }
+                if !initial {
+                    t.wake()
+                    // the new ones may stand in the others
+                    settled = false
+                    settleBy = stepCount + 30
+                }
                 result.append(t)
             }
         }
@@ -337,13 +346,18 @@ public final class WildScene {
             spots.append(at)
         }
         for i in guests.indices { putBack(i) }
-        for _ in 0..<12 {
+        stood = spots
+        for n in 0..<12 {
             var pushed = false
             for i in guests.indices {
                 for j in (i + 1)..<guests.count where part(i, j, leashed: true) { pushed = true }
             }
-            if !pushed { break }
+            if !pushed {
+                if n == 0 { settled = true }
+                break
+            }
         }
+        if stepCount >= settleBy { settled = true }
         for tag in guestTags { kept[tag.k].check() }
     }
 
@@ -387,6 +401,11 @@ public final class WildScene {
         let all = away * (room - WildScene.skin - dist)
         let both = a.heft + b.heft
         let share = both > 0 ? b.heft / both : 0.5
+        // a small flier gives way by itself, or sits where it sits: it does not push a heavy animal off its feet
+        if a.walks != b.walks && min(a.heft, b.heft) < 0.5 * max(a.heft, b.heft) && a.walks == (a.heft > b.heft) {
+            let rest = a.walks ? shove(j, all, leashed: leashed) - all : shove(i, -all, leashed: leashed) + all
+            return simd_length_squared(rest) > 1e-12
+        }
         let left = shove(i, all * -share, leashed: leashed)
         let back = shove(j, all * (1 - share) - left, leashed: leashed)
         if simd_length_squared(back) > 1e-12 { _ = shove(i, -back, leashed: leashed) }
@@ -395,11 +414,27 @@ public final class WildScene {
 
     /// how far two may be in one another and stay as they are
     private static let skin: Float = 0.002
+    /// The furthest one is pushed on a tick: a bird that lands at a tiger's back moves it aside, it does not throw it.
+    /// Only at the start, where they may be put down in one another, are they taken all the way apart.
+    private static let nudge: Float = 0.03
+    /// they have all been clear of one another since the start, or had half a second for it
+    private var settled = false
+    /// the step that half second is over at
+    private var settleBy = 30
 
     /// Moves one by this much as far as it lets itself be moved and the room lets it go; what it did not move.
     private func shove(_ i: Int, _ by: V3, leashed: Bool) -> V3 {
         let was = spots[i]
-        guests[i].shove(by)
+        var go = by
+        if settled {
+            // one that walks is not lifted off its feet
+            if trunks[i].walks { go.y = min(go.y, WildScene.skin) }
+            var off = was + go - stood[i]
+            if trunks[i].walks { off.y = 0 }
+            let far = simd_length(off)
+            if far > WildScene.nudge { go -= off * (1 - WildScene.nudge / far) }
+        }
+        guests[i].shove(go)
         spots[i] = kept[guestTags[i].k].pos
         putBack(i, leashed: leashed)
         return by - (spots[i] - was)

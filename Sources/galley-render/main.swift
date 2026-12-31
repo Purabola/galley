@@ -7,7 +7,7 @@ func usage() -> Never {
     print("""
     galley-render — render one still frame, a sheet or a sequence, read a scene as text, or measure it
 
-      --scene <id>      reef | understory | rooftop (V1) | test | stage (V2)
+      --scene <id>      reef | understory | rooftop | blackhole (V1) | test | stage (V2)
       --time <seconds>  scene time (default 12; 0 for --frames)
       --width <pt>      logical width (default 1512)
       --height <pt>     logical height (default 982)

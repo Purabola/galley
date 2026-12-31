@@ -2,11 +2,12 @@
 
 ASCII plates for the Mac desktop, the screen saver and the wallpaper.
 
-Three scenes, drawn as character grids and composited on the GPU:
+Scenes, drawn as character grids and composited on the GPU:
 
 - **Reef** — a small school crossing a coral shelf at 04:12.
 - **Understory** — fog, trunks and a mycelium pulse at 05:40.
 - **Rooftop** — rain over a low skyline at 01:30.
+- **Black Hole** — a tilted accretion disk bent round its shadow, blinking stars and short meteor showers. Repeats every 144 seconds.
 
 ## Build
 

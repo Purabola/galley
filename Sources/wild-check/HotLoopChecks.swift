@@ -183,6 +183,7 @@ func runHotLoopChecks() {
     // check). They hold animals' behaviour out of the hash, so re-take them only when the place's art, its assets,
     // the test dog fixture or the scenery cache's tolerance changes the frames on purpose.
     // Re-sampled the place alone for the First Light bank, canopy and pool.
+    // Re-sampled t = 5 of both dogs, where the dog looks at the eye, for the head turn of `Pose.turnHead`.
     let expectedJungle: [(Double, UInt64)] = [
         (0, 0x5211_54a4_b9b0_f9b9),
         (5, 0x162c_2c25_598f_84d3),
@@ -191,13 +192,13 @@ func runHotLoopChecks() {
     ]
     let expectedDog: [(Double, UInt64)] = [
         (0, 0xd8a6_6930_16b5_ebfe),
-        (5, 0x6d9d_8249_2a7b_f189),
+        (5, 0x29fa_eaed_ae4d_e420),
         (20, 0xf0d7_ae2a_11dc_fbfe),
         (60, 0x8fc5_e897_d6d4_195a),
     ]
     let expectedTest: [(Double, UInt64)] = [
         (0, 0x7d9b_c860_d8e7_b3b6),
-        (5, 0xe775_ab9c_5e70_4667),
+        (5, 0x187e_5733_a471_32d1),
         (20, 0x900c_96b9_a35c_3c2d),
         (60, 0x8fc5_e897_d6d4_195a),
     ]
@@ -258,4 +259,28 @@ func runHotLoopChecks() {
         expect(ok, "hot loops identical raster",
                "synthetic CellBuffer 24x12 (tri, thread, dot, stroke, rim, clear), all arrays: \(String(got, radix: 16)), \(ok ? "ok" : "want \(wantText)")")
     }
+}
+
+/// A `weak` reference to the place, anywhere, moves its reference counts out of line for good. The renderer retains the
+/// place at every cell, so each frame of the Jungle was 1 ms slower for one. Bit 63 of the word after the type of a
+/// Swift object is set when that has happened.
+func runCountsInLineCheck() {
+    let label = "the place's counts are in line"
+    guard let jungle = Places.all.first(where: { $0.place.key == "jungle" }) else {
+        expect(false, label, "missing jungle")
+        return
+    }
+    let scene = WildScene(place: jungle, grid: Grid(cols: 336, rows: 130, cellAspect: 10 / 6 as Float), seed: 1,
+                          options: SceneOptions())
+    // long enough for the tiger to plan with what the room hides
+    for _ in 0..<60 * 60 { scene.advance(1 / 60) }
+    scene.render()
+    func outOfLine(_ object: AnyObject) -> Bool {
+        Unmanaged.passUnretained(object).toOpaque().load(fromByteOffset: 8, as: UInt64.self) >> 63 == 1
+    }
+    let before = outOfLine(scene.place)
+    weak var watcher: AnyObject? = scene.place
+    let after = outOfLine(scene.place)
+    expect(!before && after && watcher != nil, label,
+           "after 60 s in the Jungle: a weak reference to the place = \(before) (must be false); the check sees one that is made = \(after)")
 }

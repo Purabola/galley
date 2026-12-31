@@ -108,6 +108,7 @@ public enum PlateCatalog {
             PlateInfo(id: ReefScene.id, title: ReefScene.title, subtitle: ReefScene.subtitle) { ReefScene(seed: $0) },
             PlateInfo(id: UnderstoryScene.id, title: UnderstoryScene.title, subtitle: UnderstoryScene.subtitle) { UnderstoryScene(seed: $0) },
             PlateInfo(id: RooftopScene.id, title: RooftopScene.title, subtitle: RooftopScene.subtitle) { RooftopScene(seed: $0) },
+            PlateInfo(id: BlackHoleScene.id, title: BlackHoleScene.title, subtitle: BlackHoleScene.subtitle) { BlackHoleScene(seed: $0) },
         ]
         for type in Places.all where type.place.listed {
             list.append(type.plateInfo())

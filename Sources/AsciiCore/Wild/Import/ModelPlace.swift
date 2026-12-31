@@ -183,13 +183,49 @@ open class ModelPlace: Habitat, SceneryCaching {
                                                       field: self.heights, eyeZ: self.eye.z,
                                                       forwardZ: self.roomForwardZ, range: range,
                                                       halfWidthAt: self.roomHalfWidth, ceilingAt: self.roomCeiling)
-        return Room(depth: range, eye: self.eye,
-                    ground: self.roomGround,
-                    halfWidthAt: self.roomHalfWidth,
-                    ceilingAt: self.roomCeiling,
-                    landmarks: converted.marks,
-                    lookoutHero: converted.hero)
+        var room = Room(depth: range, eye: self.eye,
+                        ground: self.roomGround,
+                        halfWidthAt: self.roomHalfWidth,
+                        ceilingAt: self.roomCeiling,
+                        landmarks: converted.marks,
+                        lookoutHero: converted.hero)
+        // a picture taller than it is wide cannot hold a big animal from nose to tail: nothing is said of it then, and
+        // the animals go about as if there were none
+        guard self.grid.aspect >= 1 else { return room }
+        var still = self.firstEye
+        still.pos = self.eye
+        let whole = SIMD2(Float(self.grid.cols), Float(self.grid.rows))
+        room.view = { p in
+            let q = still.project(p)
+            return q.z > 0.05 ? SIMD2(q.x, q.y) / whole : SIMD2(-1, -1)
+        }
+        // the trunks, roots and rocks as that eye sees them, a map of depths drawn when it is first asked for
+        var map: CellBuffer?
+        let owner = self.owner
+        owner.place = self
+        room.hides = { p in
+            let q = still.project(p)
+            guard q.z > 0.05, q.x >= 0, q.y >= 0, q.x < whole.x, q.y < whole.y else { return false }
+            if map == nil, let self = owner.place {
+                let empty = CellBuffer(depths: self.grid.cols, rows: self.grid.rows)
+                let flown = self.cam
+                self.cam = still
+                self.drawStatic(empty)
+                self.cam = flown
+                map = empty
+            }
+            guard let seen = map else { return false }
+            return seen.depth[Int(q.y) * seen.cols + Int(q.x)] < q.z - 0.1
+        }
+        return room
     }()
+
+    /// The place, for the closures of its `room`, which may outlive it. Not a `weak` reference: one of those moves the
+    /// reference counts of the whole place out of line, and the renderer, which counts at every cell, was 1 ms a frame
+    /// slower for it.
+    private final class Owner { unowned var place: ModelPlace? }
+    private let owner = Owner()
+    deinit { owner.place = nil }
 
     /// how far up the flight may take the eye without it going into the ground in front
     private let sink: Float

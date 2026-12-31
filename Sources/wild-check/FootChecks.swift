@@ -13,6 +13,7 @@ func runFootChecks() {
         return
     }
     checkOpeningFootwork(jungle)
+    checkTigerBalance(jungle)
     var opts = SceneOptions()
     for type in Creatures.all {
         let k = type.species.key
@@ -68,6 +69,69 @@ func runFootChecks() {
            "jungle tiger, 60 s at 1/60 s, seed \(seedVal): classify boundaries = \(classifyOK), feet \(report.pawJoints.count) (\(report.pawJoints.joined(separator: ", "))), contact < \(String(format: "%.3f", report.contactHeight)) m; straight walk \(fmt(straight)); standing \(fmt(standing)); turning \(fmt(turning)); \(strideText); all finite = \(report.allFinite)")
 }
 
+/// A tiger that breaks off a sniff to pivot, sits, lies down and gets up
+/// again should not twist on seated hips. Compare the corrected feet against
+/// the authored tracks. The length of every clip moves what a seed does and
+/// when, so play one seed after the other until each of these has been seen.
+private func checkTigerBalance(_ jungle: Habitat.Type) {
+    let label = "tiger turns and rests"
+    var jump: Float = 0, twist: Float = 0, error: Float = 0
+    var entries = 0, sits = 0, samples = 0
+    var seen: Set<String> = []
+    var complete: Bool {
+        entries > 0 && sits >= 2 && seen.isSuperset(of: ["stand", "lie", "rise"]) && samples > 4000
+    }
+    for seed: UInt64 in [17, 22, 1, 2, 3, 4, 5, 6, 7, 8] where !complete {
+        let scene = WildScene(place: jungle, grid: Grid(cols: 600, rows: 233, cellAspect: 10 / 6 as Float),
+                              seed: seed, options: SceneOptions())
+        scene.clock = Clock(hour: 9, day: 172)
+        guard let tiger = scene.troupe("tiger")?.animals.first as? ModelCreature,
+              let sk = tiger.compiled.asset.skeleton, let root = sk.index(of: "root") else {
+            expect(false, label, "missing tiger rig")
+            return
+        }
+        let feet = ["leg.FL.3", "leg.FR.3", "leg.BL.3", "leg.BR.3"].compactMap { sk.index(of: $0) }
+        var facing = V3.zero
+        for _ in 0..<300 * 60 {
+            let nose = tiger.currentClip == "sniff" ? tiger.worldJointPositions()["head"] : nil
+            let previous = tiger.currentClip
+            scene.advance(1 / 60)
+            let name = tiger.currentClip
+            let pivot = name.hasPrefix("turn.")
+            if pivot, let nose, let head = tiger.worldJointPositions()["head"] {
+                entries += 1
+                jump = max(jump, simd_distance(nose, head))
+            }
+            guard pivot || ["sit", "stand", "lie", "rise"].contains(name) else { continue }
+            if !pivot {
+                if name != previous {
+                    facing = tiger.facing
+                    if name == "sit" { sits += 1 }
+                }
+                twist = max(twist, simd_distance(facing, tiger.facing))
+            }
+            guard tiger.fade >= 1, let clip = tiger.compiled.asset.clips[name] else { continue }
+            seen.insert(name)
+            var authored = Pose.sample(clip: clip, at: tiger.clipTime, rest: sk)
+            if clip.rootMotion {
+                let start = Pose.sample(clip: clip, at: 0, rest: sk).joints[root]
+                authored.stripRootMotion(joint: root, startTranslation: start.translation, startRotation: start.rotation)
+            }
+            let reference = authored.worldMatrices(sk)
+            let actual = tiger.posedForDraw().worldMatrices(sk)
+            for foot in feet {
+                let d = simd_distance(Pose.point(actual[foot], .zero), Pose.point(reference[foot], .zero))
+                error = d.isFinite ? max(error, d) : .infinity
+                samples += 1
+            }
+        }
+    }
+    expect(complete
+           && jump < 0.025 && twist < 0.001 && error < 0.0001, label,
+           String(format: "%d sniff exits, %.1f mm head step, %d sits, %.4f facing change, %d paw samples, %.3f mm peak deviation",
+                  entries, jump * 1000, sits, twist, samples, error * 1000))
+}
+
 /// The first crossing with all the animals present. Follow the centre of each
 /// skinned sole from touchdown to lift, including fades and clip boundaries.
 /// A wrist joint alone moves several centimetres when the paw rolls forward.
@@ -114,7 +178,7 @@ private func checkOpeningFootwork(_ jungle: Habitat.Type) {
                 let drift = simd_distance(point, anchor)
                 worst = drift.isFinite ? max(worst, drift) : .infinity
                 if tiger.currentClip == "walk.start" { launch = max(launch, drift) }
-                if tiger.currentClip == "walk.stop" { finish = max(finish, drift) }
+                if tiger.currentClip.hasPrefix("walk.stop") { finish = max(finish, drift) }
             } else {
                 prints[name] = point
                 touches += 1

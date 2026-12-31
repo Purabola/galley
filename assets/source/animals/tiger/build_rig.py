@@ -234,6 +234,134 @@ for side, sign in (("L", 1), ("R", -1)):
     Wt *= (1-w[:,None])
     Wt[:,j] += w
 
+# The hindquarters. A crouch folds both thighs and both knees, and weights by distance alone cannot
+# follow that: the skin breaks at the knee and flank, and the groin stays behind on the hips and hangs
+# between the hind legs. So the skin settles over a few such folds together: each vertex takes the mix
+# of joints that strains its edges and creases its triangles least (as rigid as possible), evened out
+# along the connected skin. The hips stand still in these poses, everything else turns against them.
+HIND = ["spine.0", "spine.1", "spine.2", "tail.0"] + [f"leg.B{s}.{i}" for s in "LR" for i in range(3)]
+# share | thigh x y z, knee, hock (degrees, left leg; the right is its mirror) | the other leg, None = alike | back, chest, tail
+FOLDS = ((2, (-52, -27, 11, 87, -52), None, (10, 20, 85)),                       # sit
+         (2, (-61, -40, 37, 67, -55), None, (11, 0, 10)),                        # lie, soak
+         (1, (-32, -1, 6, 55, -35), None, (5, 10, 45)),                          # halfway down
+         (.7, (-37, -63, -11, 80, -12), (-43, -13, 15, 61, -40), (8, 0, 9)),     # up, one foot steps out
+         (.7, (-55, 0, -4, 30, 40), (44, 0, 2, -26, 0), (0, 0, 13)),             # walk, foot in the air
+         (.7, (-49, 0, 0, -12, 55), (26, 0, 0, -12, -8), (0, 0, 13)),            # walk, foot down
+         (.7, (-37, -28, -17, -9, 49), (0, -5, 0, 0, 0), (0, 0, 0)))             # turn, foot out to the side
+
+
+def hind_poses():
+    """The poses of FOLDS and their mirrors: [pose, joint, 3, 4], and each pose's share."""
+    def turned(x, y=0, z=0):
+        return np.array((Matrix.Rotation(math.radians(y), 3, 'Y') @ Matrix.Rotation(math.radians(x), 3, 'X')
+                         @ Matrix.Rotation(math.radians(z), 3, 'Z')))
+    out, share = [], []
+    for part, one, two, (back, chest, tail) in FOLDS:
+        for left, right in ([(one, one)] if two is None else [(one, two), (two, one)]):
+            pose = {"spine.0": np.eye(3, 4)}
+            def joint(name, parent, r):
+                at = np.array(spec.BONES[name][0]); m = pose[parent]; r = m[:, :3] @ r
+                pose[name] = np.c_[r, m[:, :3] @ at + m[:, 3] - r @ at]
+            joint("spine.1", "spine.0", turned(back)); joint("spine.2", "spine.1", turned(chest)); joint("tail.0", "spine.0", turned(tail))
+            for s, (tx, ty, tz, knee, hock), k in (("L", left, 1), ("R", right, -1)):
+                joint(f"leg.B{s}.0", "spine.0", turned(tx, k*ty, k*tz))
+                joint(f"leg.B{s}.1", f"leg.B{s}.0", turned(knee)); joint(f"leg.B{s}.2", f"leg.B{s}.1", turned(hock))
+            out.append([pose[n] for n in HIND]); share.append(part)
+    return np.array(out), np.array(share)/sum(share)
+
+
+def nearest_mix(v, may):
+    """The nearest weights to v that are not negative, sum to one and use only the joints in may."""
+    v = np.where(may, v, -1e6); u = -np.sort(-v, 1); c = np.cumsum(u, 1) - 1
+    n = (u - c/np.arange(1, v.shape[1]+1) > 0).sum(1)
+    return np.maximum(v - (c[np.arange(len(v)), n-1]/n)[:, None], 0)
+
+
+def settle_hind(W, steps=300, even=.3, crease=.3, bend=math.radians(45)):
+    x, y, z = co.T
+    gh = [col[n] for n in HIND]
+    W = W/np.maximum(W.sum(1, keepdims=True), 1e-9)
+    # What settles: the skin behind the ribs and above the hock. The rump and the tail root keep their weights.
+    rump = (abs(x) < .10) & (((z > .93) & (y > .45)) | ((z > .76) & (y > .86)))
+    free = (y > .06) & (z > .22) & (W[:, gh].sum(1) > .98) & ~rump
+    may = W[:, gh] > .02
+    may[:, 0] = y > .2; may[:, 1] = (y > -.1) & (y < .85); may[:, 2] = y < .2
+    for j, k in ((4, 1), (7, -1)):
+        may[:, j] = (y > .08) & (k*x > -.045) & (z < .95) & ~((y > .80) & (z > .68) & (abs(x) < .10))
+        may[:, j+1] = (y > .3) & (k*x > -.01) & (z < .72)
+    may |= W[:, gh] > 1e-3
+    # the free skin and two rings around it, numbered from 0; every edge both ways, sorted by its first end
+    zone = free.copy()
+    for _ in range(2):
+        zone[a[zone[b]]] = True
+    at = np.where(zone)[0]; num = np.full(nv, -1); num[at] = np.arange(len(at)); m = len(at)
+    e = zone[a] & zone[b]; i, j = num[a[e]], num[b[e]]; o = np.argsort(i, kind='stable'); i, j = i[o], j[o]
+    first = np.searchsorted(i, np.arange(m)).clip(0, len(i)-1); count = np.bincount(i, minlength=m)
+    def gather(v):      # sum over the edges of each vertex
+        return np.add.reduceat(v, first, axis=-2)*(count > 0)[:, None]
+    p, free, may, w = co[at], free[at], may[at], W[at][:, gh]
+    w /= np.maximum(w.sum(1, keepdims=True), 1e-9)
+    # mirrored vertices share one result
+    d = ((p[:, None]*(-1, 1, 1) - p[None])**2).sum(-1); twin = d.argmin(1)
+    paired = (d.min(1) < .002**2) & (twin[twin] == np.arange(m)) & free & free[twin]
+    swap = [0, 1, 2, 3, 7, 8, 9, 4, 5, 6]
+    may[paired] |= may[twin][paired][:, swap]
+    # where each joint alone would take each vertex, seen from the middle of those places
+    joints, share = hind_poses()
+    alone = np.einsum('kbij,vj->kvbi', joints, np.c_[p, np.ones(m)]); centre = alone.mean(2); alone -= centre[:, :, None]
+    edge = p[i] - p[j]; stiff = 1/np.maximum((edge**2).sum(1), .006**2); total = np.maximum(gather(stiff[:, None])[:, 0], 1e-9)
+    # the shin holds on to its bone a little, more so near the hock
+    hold = np.clip((.40-z[at])/.10, 0, 1); hold = .05*hold*hold*(3-2*hold)
+    before = np.einsum('vb,kvbi->kvi', w, alone) + centre
+    H = np.einsum('k,kvbi,kvci->vbc', share, alone, alone)*(total*(1+hold))[:, None, None]
+    rate = 1/(np.trace(H, axis1=1, axis2=2) + even*count + 1e-9)
+    # neighbouring triangles, and how far each pair may close before it counts as a crease
+    tri = np.array([p_.vertices[:] for p_ in me.polygons]); tri = num[tri[zone[tri].all(1)]]; over = {}
+    for n, t in enumerate(tri):
+        for q in ((t[0], t[1]), (t[1], t[2]), (t[2], t[0])):
+            over.setdefault((min(q), max(q)), []).append(n)
+    pair = np.array([q for q in over.values() if len(q) == 2])
+    def normals(X):
+        A, B, C = (X[..., tri[:, n], :] for n in range(3)); n = np.cross(B-A, C-A)
+        size = np.linalg.norm(n, axis=-1, keepdims=True) + 1e-9; return n/size, size
+    n0 = normals(p)[0]; limit = np.minimum(np.arccos(np.clip((n0[pair[:, 0]]*n0[pair[:, 1]]).sum(-1), -1, 1)) + bend, 3.05)
+    last = w
+    for step in range(steps):
+        pace = min(1, (steps-step)/(.3*steps))      # comes to rest over the last third
+        now = np.where(free[:, None], w + (.9*pace if step > 3 else 0)*(w-last), w); last = w
+        X = np.einsum('vb,kvbi->kvi', now, alone) + centre
+        # the turn of the skin around each vertex, then the place its neighbours want it in
+        S = gather(((stiff[:, None]*(X[:, i]-X[:, j]))[..., None]*edge[:, None]).reshape(len(X), len(i), 9)).reshape(len(X), m, 3, 3)
+        U, _, V = np.linalg.svd(S + 1e-9*np.eye(3)); U[..., 2] *= np.sign(np.linalg.det(U@V))[..., None]; R = U@V
+        want = gather(stiff[:, None]*(X[:, j] + .5*np.einsum('keij,ej->kei', R[:, i]+R[:, j], edge)))/total[:, None]
+        if step > steps*.2:     # open the creases
+            N, size = normals(X); push = np.zeros_like(X)
+            for f, g in ((0, 1), (1, 0)):
+                t = tri[pair[:, f]]; nf, ng = N[:, pair[:, f]], N[:, pair[:, g]]; c = np.clip((nf*ng).sum(-1, keepdims=True), -1, 1)
+                h = ng - c*nf; h *= np.clip(np.arccos(c)-limit[:, None], 0, 1)/(np.linalg.norm(h, axis=-1, keepdims=True)+1e-6)/size[:, pair[:, f]]
+                A, B, C = (X[:, t[:, n]] for n in range(3)); gb, gc = np.cross(C-A, h), np.cross(h, B-A)
+                for n, v in ((0, -gb-gc), (1, gb), (2, gc)):
+                    np.add.at(push, (slice(None), t[:, n]), v)
+            want += crease*push/total[:, None]
+        want = (want + hold[:, None]*before)/(1+hold[:, None])
+        # the mix of joints that comes nearest to it, and near the neighbours' mix
+        goal = np.einsum('k,kvbi,kvi->vb', share, alone, want-centre)*(total*(1+hold))[:, None] + even*gather(now[j])
+        new = now
+        for _ in range(4):
+            new = nearest_mix(new - (np.einsum('vbc,vc->vb', H, new) + (even*count)[:, None]*new - goal)*rate[:, None], may)
+        w = np.where(free[:, None], now + pace*(new-now), w)
+        w[paired] = .5*(w[paired] + w[twin[paired]][:, swap])
+        if step == int(steps*.6):       # from here on at most four joints a vertex
+            may &= np.argsort(np.argsort(-w, 1, kind='stable'), 1) < 4
+            may[paired] &= may[twin][paired][:, swap]
+    print("WEIGHTS hindquarters settled:", int(free.sum()), "verts, last step", round(float(abs(w-last).max()), 5))
+    W[at[free]] = 0
+    W[np.ix_(at[free], gh)] = np.round(w[free], 4)
+    return W
+
+
+Wt = settle_hind(Wt)
+
 # at most four joints a vertex
 order = np.argsort(-Wt, 1)
 for i in range(nv):
